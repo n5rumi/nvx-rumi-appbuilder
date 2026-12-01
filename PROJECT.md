@@ -1323,3 +1323,34 @@ places that do not reference each other. Bump one side and every check that
 reads only that side will agree with you. **When a change rests on a claim
 about another part of the system ("it runs on 17"), the claim is what to test,
 not the change.**
+
+### The app that only worked from where you created it (RUMI-531)
+
+`rumi quickstart app` defaults its target to `.`, and App Builder wrote that
+`"."` into the app's `.rumi` file exactly as typed. Every later call read the
+file back and rebuilt the app's location from it, resolving `.` against
+whatever directory the caller happened to be standing in. So the app worked
+perfectly from the folder you created it in, and from nowhere else.
+`cd my-app/rumi-quickstart && rumi dev service add probe -a "$PWD"` failed with
+`.../my-app/rumi-quickstart/my-app/rumi-quickstart is not a valid Rumi
+application root`: the location doubled, because the caller had already walked
+into the app. The read-only commands kept working, which is what hid it. They
+list what is in the folder they were handed and never ask the record where
+that folder is.
+
+Making the stored value absolute fixes new apps and nothing else. An app that
+is moved, cloned onto another machine or has its folder renamed carries a
+perfectly absolute path to somewhere it no longer is. The real mistake was
+asking the record where the app lives when the caller had just told us: you
+cannot read `.rumi` without already knowing which folder it is in. `AppParams.read`
+now remembers the root it was read from, and that root *is* the app's location.
+The stored `appDir` is still written, absolute now, but nothing in App Builder
+trusts it any more.
+
+The pattern is worth recognising elsewhere. **A record that stores its own
+location is a cache, and it goes stale the moment anyone runs `mv`.** When the
+location is already in your hand, because it is how you found the record,
+that is the authority. The defect was found by the CLI developer, proving
+something unrelated in a clean-room run, which is the usual way: a path that
+only fails from somewhere other than where the author stands is invisible to
+the author.
