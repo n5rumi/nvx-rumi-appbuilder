@@ -70,6 +70,9 @@ public class AppLocationTest {
         assertEquals(appRoot.toAbsolutePath().normalize().toString(), params.getAppRoot());
         assertEquals(appRoot.toAbsolutePath().normalize().getParent().toString(), params.getAppDir());
 
+        assertEquals("the AppDir token follows the real location, not the stored value",
+                     params.getAppDir(), params.getTokenMap().get(TokenUtils.toToken("AppDir")));
+
         TestAppFactory.addProcessor(appRoot, "probe");
         AppBuilderAssertions.assertServiceExists(appRoot, "probe");
     }
@@ -95,6 +98,19 @@ public class AppLocationTest {
 
         String stored = readStoredJson(appRoot).get("appDir").getAsString();
         assertEquals(tempDir.resolve("y").toAbsolutePath().normalize().toString(), stored);
+    }
+
+    @Test
+    public void anEmptyRumiFileIsRefusedByName() throws Exception {
+        Path appRoot = Files.createDirectories(tempDir.resolve("truncated"));
+        Files.createFile(appRoot.resolve(".rumi"));
+        try {
+            ApplicationBuilder.AppParams.read(appRoot);
+            fail("expected IllegalArgumentException");
+        }
+        catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(".rumi is empty or unreadable"));
+        }
     }
 
     private static JsonObject readStoredJson(Path appRoot) throws IOException {

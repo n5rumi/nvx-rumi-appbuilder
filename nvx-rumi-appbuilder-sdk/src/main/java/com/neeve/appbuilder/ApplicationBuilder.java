@@ -364,7 +364,16 @@ public class ApplicationBuilder {
             try (BufferedReader reader = Files.newBufferedReader(configFile)) {
                 params = gson.fromJson(reader, ApplicationBuilder.AppParams.class);
             }
+            if (params == null) {
+                // Gson returns null for an empty file (an interrupted write, say).
+                throw new IllegalArgumentException(configFile.toAbsolutePath().normalize() + " is empty or unreadable");
+            }
             params.location = appRoot.toAbsolutePath().normalize();
+            if (params.tokenMap != null) {
+                // The persisted token map carries the stored appDir too; keep it
+                // in step with getAppDir() so nothing renders the stale value.
+                params.tokenMap.put(TokenUtils.toToken("AppDir"), params.getAppDir());
+            }
             return params;
         }
 
@@ -378,7 +387,11 @@ public class ApplicationBuilder {
          * {@code appDir} (see {@link #location}).
          */
         public String getAppDir() {
-            return location != null ? location.getParent().toString() : appDir;
+            // An app root at a filesystem root (a container mount at "/") has no
+            // parent; the root itself is then the nearest directory there is.
+            return location == null ? appDir
+                : location.getParent() == null ? location.toString()
+                : location.getParent().toString();
         }
 
         /**

@@ -215,8 +215,10 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.5`.
   from the `appDir` stored in `.rumi`: it is what the creator typed (the CLI quickstart default is
   `"."`) or where the app used to be before it was moved, cloned or renamed. Resolving it again
   makes every write depend on the caller's working directory.
-- `.rumi` still records `appDir`, absolute and normalised since RUMI-531, for tools that read the
-  file directly. Treat it as informational. `AppLocationTest` pins both halves.
+- `.rumi` still records `appDir`, absolute and normalised for apps created since RUMI-531. Apps
+  created earlier keep whatever was typed (often `"."`), because reading never rewrites the file.
+  So the stored value is informational only, never a location to resolve: `read()` also overwrites
+  the `AppDir` token with the real parent. `AppLocationTest` pins this.
 
 ## Sample-free scaffolds (RUMI-382)
 
