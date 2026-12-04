@@ -138,12 +138,12 @@ Maven repositories (`<repositories>` and `<pluginRepositories>`) point at
 `https://nexus.n5corp.com/repository/maven-public/`. This must be **https**:
 the release builds inside a Maven 3.9 container whose default
 http-blocker (Maven 3.8.1+) refuses plain-http repos. Parent of the App
-Builder parent POM is `com.neeve:nvx-os-parent:1.1.5`.
+Builder parent POM is `com.neeve:nvx-os-parent:1.1.6`.
 
 ## Conventions
 
 - **Maven group**: `com.neeve` throughout.
-- **Parent POM**: `com.neeve:nvx-os-parent:1.1.5` directly, not an
+- **Parent POM**: `com.neeve:nvx-os-parent:1.1.6` directly, not an
   inherited higher-level POM.
 - **Sub-module naming**: `nvx-rumi-appbuilder-<role>` (e.g. `-sdk`,
   `-rest`, `-mcp`).
@@ -194,6 +194,28 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.5`.
   grep is in the class javadoc. Only **no-arg** getters count: `getTag(int)` and
   `setTag(int, Object)` take arguments, so a field named `tag` produces legal
   overloads and is NOT reserved, despite folklore to the contrary.
+- ⚠️ **`ReservedNames` has TWO sources, and the second one is invisible to the
+  inherited-getter grep** (RUMI-520). Every generated `Pojo` also carries a
+  lifecycle bitmask whose private `setX`/`isX`/`clearX` accessors are generated
+  **into** the class, so a derivation that reads only `RogNode` and
+  `MessageViewImpl` never sees them: `created`, `pooled`, `private`, `wasRun`,
+  `wasSet`, `onlyPojos` (`FLG_CREATED FLG_POOLED FLG_PRIVATE FLG_WASRUN
+  FLG_WASSET FLG_ONLY_POJOS` at 4.0.667). `created` is the one that bites —
+  `createTs` was already covered while `created` was not, and `created` is the
+  obvious name both for a timestamp and for the did-this-create-a-record flag on
+  an upsert response. The two sets are kept **separate** so a refusal can name
+  the right one: `ReservedNames.collisionSourceOf(name)` returns the clause to
+  quote, and blaming an inherited final method for a generated flag accessor
+  sends the author to read the wrong file. Re-derive the flag names on a
+  milestone bump too:
+  ```bash
+  grep -oE 'FLG_[A-Z_]+' <module>/target/generated-sources/rumi/adm/**/*.java | sort -u
+  ```
+- ⚠️ **A rejection from the validator is trustworthy; an acceptance is not.** It
+  knows about name collisions, not about everything the ADM generator can
+  refuse. **Compile after a model change, before writing the Java that depends
+  on it** — otherwise the model's defect surfaces as a javac error in the
+  handler you just wrote.
 - **An api.xml operation is validated against the model the api.xml NAMES**
   (RUMI-393), read from its `<messages modelFile>` — never assumed to be ROE,
   since the file is the user's and can point anywhere. It resolves that path
@@ -252,6 +274,18 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.5`.
   namespace from the model that declares it (service model, then ROE) — the
   wildcards used to cover that for free. A type no model declares gets no
   import rather than a guessed one.
+- ⚠️ **The handled message was not the only type the body names** (RUMI-520).
+  Importing just the handler's parameter left the *response* type unimported, and
+  a request handler almost always builds one — so the generated `Main.java` named
+  a type it had not imported and would not compile. `add_handler` had no
+  `imports` parameter either, unlike `add_rest_endpoint`, so there was no way to
+  supply it from the call. Now `addHandler` **resolves the model types the body
+  names from the models and imports them**, and takes an `imports` list for types
+  outside the models (a `java.util` collection, say). Same rule as above: a name
+  that resolves to no model is **skipped, never guessed**. The 7-arg overload is
+  the one with `imports`; the 6-arg form is preserved for existing callers, and
+  the field is wired through `AddHandlerRequest`, `Handlers.add()` and the MCP
+  tool.
 - **Bare keeps the wiring and the javadoc**, and drops only compilable sample
   artifacts. The webservice keeps a `/health` endpoint on purpose — a JAX-RS
   resource stripped to zero resource methods is not a shape worth shipping, and
@@ -279,6 +313,50 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.5`.
   TeamCity's *downloadable* build log replaces ESC with a space, so it is not the
   bytes the gate saw; and under `set -o pipefail`, `sed … | grep -q` can fail on a
   match (grep exits early, sed takes SIGPIPE), so feed grep by process substitution.
+
+## ⚠️ A lookup must accept the name the CALLER used (RUMI-520)
+
+`ServiceBuilder` derives a service's Maven module through
+`TokenUtils.toKebabCase`, so a service added as `Greeting` is **listed** as
+`greeting`. `ServiceIntrospector.getService` matched `name.equals(serviceName)`,
+so a lookup on the name the caller had just supplied found nothing.
+
+That is not a cosmetic miss, because `Services.add()` does exactly that lookup
+immediately after creating the service. The chain:
+
+```
+add_service(name="Greeting")
+  → service created on disk, as module "greeting"
+  → Services.add() returns getService(root, "Greeting") → null
+  → JAX-RS maps null to 204 with an empty body
+  → MCP tool (declared `-> dict`) fails validating its own result:
+      1 validation error for DictModel … input_value=None
+```
+
+**Every `add_service` call failed after succeeding** — the worst shape, because
+the natural response is to retry and the retry fails identically. `GET
+/v1/services/{name}` had the same miss, as a 404 for a service plainly present
+in the listing. An already-kebab name did not reproduce it, which made it read
+as intermittent.
+
+Two rules fall out, both wider than this one method:
+
+- **Match the caller's name OR its derived form**, and fix it in the **SDK** so
+  REST, MCP and the CLI all benefit. Any introspector that looks up a name the
+  builder transformed on the way in has this bug latent.
+- ⚠️ **A read that can return null is a trap directly after a write.** JAX-RS
+  turns null into a **204 with no body**, and every MCP tool here is declared
+  `-> dict`, so an empty body becomes a validation error inside the tool rather
+  than a clean failure. A write endpoint that reads back its own result must
+  treat "not found" as a bug, not as a 404 to pass along.
+
+**Already handled — do not re-report these two.** Verified live on a generated
+app: `remove_service` *does* remove the config instances that reference the
+removed template (`collectInstancesToRemove` covers apps, xvms and buses), and
+`add_config_fragment` *does* replace in place rather than appending (RUMI-442) —
+it returns a `reason` saying it "replaced the existing `<app>` … it differed from
+the fragment supplied", and it replaces only at the named scope, leaving the
+profile copies alone.
 
 ## REST endpoints and service clients (RUMI-457)
 
@@ -361,6 +439,62 @@ Neither carries a `SKIP_` flag, deliberately: skipping either lets through exact
 it exists to catch. The MCP gate is proven to gate — reintroducing the RUMI-412 scope bug
 makes it fail.
 
+## The Dev MCP surface: tools, annotations, resources, prompts
+
+Verified over the wire, not read off the source:
+
+| Primitive | Count | Notes |
+|---|---|---|
+| Tools | **59** | all 59 annotated |
+| — read-only | 27 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
+| — write, idempotent | 19 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_` |
+| — destructive | 12 | `remove_`/`delete_` |
+| — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
+| Resources | **1** | `rumi-dev://guide/web-tier` |
+| Prompts | **0** | RUMI-524 |
+
+- **Annotations are derived from the tool NAME**, in `_annotations_for`, not
+  written per tool: 59 hand-written blocks is 59 chances to drift, and the verb
+  convention is already enforced by
+  `test_mutating_tools_use_a_mutating_http_method`. A new verb belongs in **both**
+  prefix lists (`server.py` and that test) — neither can derive itself. A tool
+  outside the convention gets the conservative answer (not read-only, not
+  idempotent): a wrong `readOnlyHint` invites a client to freely call something
+  that writes to the user's app. `openWorldHint` is `False` throughout — every
+  tool acts on one app directory on this machine.
+- ⚠️ **Annotations, prompts and resources are different kinds of thing.** This is
+  easy to get wrong. Annotations are **per-tool** metadata. Prompts and resources
+  are **server-level primitives**, listed through `prompts/list` and
+  `resources/list`. **You cannot attach a prompt to a tool.**
+- **Guidance belongs in a resource, not in the consumer's prompt.** The web-tier
+  guide was headed for the Sutra and Support Agent prompts (SUT-187): two copies,
+  in two repos, of something this server owns, paid for on every turn whether or
+  not the turn builds a web tier, and free to drift. It is a **summary with
+  pointers** on purpose — the full covered/not-covered table lives in every
+  generated app's README (RUMI-417), and a test asserts the two agree on the
+  load-bearing claims. Do not copy that table into the resource.
+- **Discovery by listing is proven.** On a cold Sutra box with the agent's memory
+  emptied, the agent called `ListMcpResourcesTool`, read
+  `rumi-dev://guide/web-tier` 15 calls before its first project write, and applied
+  it. So **one prompt pointer serves the whole resource surface** — new guides need
+  no prompt change in the consumers. That is what unblocks RUMI-523 (move ~450
+  always-on tokens of server-owned prompt blocks into resources).
+- ⚠️ **A guide must say what it does NOT cover.** The web-tier guide's
+  "what it does not cover" section is why the agent stopped hunting for a
+  static-asset tool and wrote the page itself. A guide that lists only
+  capabilities sends the model looking for commands that do not exist.
+- **Serve a browser page from a JAX-RS resource at `@Path("/")`**, leaving the
+  scaffolded `HttpServer.java` byte-identical. The guide's own advice to add a
+  static-content registration is worse: rewriting `HttpServer` is how the
+  `127.0.0.1` bind gets reintroduced (502 through a preview), and this shape
+  removes that hazard entirely. RUMI-526 fixes the guide.
+
+Open work on this surface is **epic RUMI-521 (AppBuilder MCP Tuning)**:
+RUMI-523 (prompt blocks → resources), RUMI-524 (add prompts), RUMI-525 (more
+guides), RUMI-526 (the `@Path("/")` recommendation). RUMI-522, under RUMI-514,
+covers `apply_model` discarding a whole batch for one bad key and reporting only
+the first.
+
 ## Key Design Decisions
 
 - **Three modules, not one.** Each serves a different consumer shape.
@@ -406,7 +540,7 @@ makes it fail.
 - `develop` — active development
 - `main` — stable releases
 - `1.0` — the current release line; 1.0.x releases are cut here
-  (released `1.0.16` as of this writing). Release tags are
+  (released `1.0.28` as of this writing). Release tags are
   `rumi-appbuilder-<version>`.
 - **The three branches are kept in lockstep.** After pushing to `develop`,
   fast-forward `1.0` and `main` to it and push both.

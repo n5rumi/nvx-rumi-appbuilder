@@ -19,9 +19,11 @@ path into Rumi application scaffolding and modification:
   REST service. Every MCP tool maps 1:1 to a REST endpoint. Runs
   alongside the REST service as a sibling process.
 
-The SDK exists today (it was `nvx-rumi-appbuilder` before the rename and
-restructure). The REST service and MCP wrapper are both new work,
-tracked under RUMI-282.
+All three ship today. The SDK was `nvx-rumi-appbuilder` before the rename and
+restructure; the REST service and the MCP wrapper were the RUMI-282 downstream
+track and are now what Sutra and the Rumi Support Agent build through. The MCP
+surface is **59 tools, 1 resource and no prompts** — see "The Dev MCP surface"
+in CLAUDE.md for the breakdown.
 
 ## Why Three Modules?
 
@@ -88,21 +90,21 @@ and returns a structured change set.
 
 | SDK | REST | MCP tool |
 |---|---|---|
-| `ApplicationBuilder.createApplication` | `POST /v1/apps` | `app_create` |
-| `ApplicationBuilder.AppParams.read` | `GET /v1/apps/{app_root}` | `app_get` |
-| `AppIntrospector.listRumiApps` (new, A2) | `GET /v1/apps?under={parent_dir}` | `app_list` |
+| `ApplicationBuilder.createApplication` | `POST /v1/apps` | `create_app` |
+| `ApplicationBuilder.AppParams.read` | `GET /v1/apps/{app_root}` | `get_app` |
+| `AppIntrospector.listRumiApps` (new, A2) | `GET /v1/apps?under={parent_dir}` | `list_apps` |
 
 ### Service operations
 
 | SDK | REST | MCP tool |
 |---|---|---|
-| `ServiceIntrospector.listServices` (new, B3) | `GET /v1/apps/{app_root}/services` | `service_list` |
-| `ServiceIntrospector.getService` (new, B3) | `GET /v1/apps/{app_root}/services/{name}` | `service_get` |
+| `ServiceIntrospector.listServices` (new, B3) | `GET /v1/apps/{app_root}/services` | `list_services` |
+| `ServiceIntrospector.getService` (new, B3) | `GET /v1/apps/{app_root}/services/{name}` | `get_service` |
 | `ServiceBuilder.createService` (processor) | `POST /v1/services` (type=processor) | `add_service` (type=processor) |
 | `ServiceBuilder.createService` (driver) | `POST /v1/services` (type=driver) | `add_service` (type=driver) |
 | `ServiceBuilder.createService` (connector) | `POST /v1/services` (type=connector) | `add_service` (type=connector) |
 | `ServiceBuilder.createService` (webservice) | `POST /v1/services` (type=webservice) | `add_service` (type=webservice) |
-| `ServiceRemover.removeService` (new, D5) | `DELETE /v1/apps/{app_root}/services/{name}` | `service_remove` |
+| `ServiceRemover.removeService` (new, D5) | `DELETE /v1/apps/{app_root}/services/{name}` | `remove_service` |
 
 > The four service types are: **processor** (stateful, clusterable), **driver**
 > (stateless source), **connector** (a generic Rumi message-bus binding to an
@@ -115,10 +117,15 @@ and returns a structured change set.
 
 | SDK | REST | MCP tool |
 |---|---|---|
-| `HandlerIntrospector.listHandlers` (new, C2) | `GET /v1/apps/{app_root}/services/{s}/handlers` | `handler_list` |
-| `HandlerIntrospector.getHandler` (new, C2) | `GET /v1/apps/{app_root}/services/{s}/handlers/{m}` | `handler_get` |
-| `JavaSourceEditor.addHandler` (new, C3) | `POST /v1/apps/{app_root}/services/{s}/handlers` | `handler_add` |
-| `JavaSourceEditor.removeHandler` (new, C3) | `DELETE /v1/apps/{app_root}/services/{s}/handlers/{m}` | `handler_remove` |
+| `HandlerIntrospector.listHandlers` (new, C2) | `GET /v1/apps/{app_root}/services/{s}/handlers` | `list_handlers` |
+| `HandlerIntrospector.getHandler` (new, C2) | `GET /v1/apps/{app_root}/services/{s}/handlers/{m}` | `get_handler` |
+| `JavaSourceEditor.addHandler` (new, C3) | `POST /v1/apps/{app_root}/services/{s}/handlers` | `add_handler` |
+| `JavaSourceEditor.removeHandler` (new, C3) | `DELETE /v1/apps/{app_root}/services/{s}/handlers/{m}` | `remove_handler` |
+
+A handler's body is the caller's Java code. `add_handler` imports the handled
+message type **and** whichever model types the body names, resolved from the
+models rather than guessed, plus an optional `imports` list for types outside
+them (RUMI-520).
 
 ### Connector operations *(new — snap custom connectors into any service)*
 
@@ -174,36 +181,36 @@ refused there too.
 
 | SDK | REST | MCP tool |
 |---|---|---|
-| `MessageIntrospector.listMessages` (new, B1) | `GET /v1/apps/{app_root}/services/{s}/messages` | `message_list` |
-| `MessageIntrospector.getMessage` (new, B1) | `GET /v1/apps/{app_root}/services/{s}/messages/{m}` | `message_get` |
-| `MessageEditor.addMessage` (new, D1) | `POST /v1/apps/{app_root}/services/{s}/messages` | `message_add` |
-| `MessageEditor.removeMessage` (new, D1) | `DELETE /v1/apps/{app_root}/services/{s}/messages/{m}` | `message_remove` |
+| `MessageIntrospector.listMessages` (new, B1) | `GET /v1/apps/{app_root}/services/{s}/messages` | `list_messages` |
+| `MessageIntrospector.getMessage` (new, B1) | `GET /v1/apps/{app_root}/services/{s}/messages/{m}` | `get_message` |
+| `MessageEditor.addMessage` (new, D1) | `POST /v1/apps/{app_root}/services/{s}/messages` | `add_message` |
+| `MessageEditor.removeMessage` (new, D1) | `DELETE /v1/apps/{app_root}/services/{s}/messages/{m}` | `remove_message` |
 
 ### State entity operations *(new — not in CLI today)*
 
 | SDK | REST | MCP tool |
 |---|---|---|
-| `StateIntrospector.listStateEntities` (new, B2) | `GET /v1/apps/{app_root}/services/{s}/state-entities` | `state_entity_list` |
-| `StateIntrospector.getStateEntity` (new, B2) | `GET /v1/apps/{app_root}/services/{s}/state-entities/{e}` | `state_entity_get` |
-| `StateEditor.addStateEntity` (new, D2) | `POST /v1/apps/{app_root}/services/{s}/state-entities` | `state_entity_add` |
-| `StateEditor.removeStateEntity` (new, D2) | `DELETE /v1/apps/{app_root}/services/{s}/state-entities/{e}` | `state_entity_remove` |
+| `StateIntrospector.listStateEntities` (new, B2) | `GET /v1/apps/{app_root}/services/{s}/state-entities` | `list_state_entities` |
+| `StateIntrospector.getStateEntity` (new, B2) | `GET /v1/apps/{app_root}/services/{s}/state-entities/{e}` | `get_state_entity` |
+| `StateEditor.addStateEntity` (new, D2) | `POST /v1/apps/{app_root}/services/{s}/state-entities` | `add_state_entity` |
+| `StateEditor.removeStateEntity` (new, D2) | `DELETE /v1/apps/{app_root}/services/{s}/state-entities/{e}` | `remove_state_entity` |
 
 ### Config fragment operations *(new — not in CLI today)*
 
 | SDK | REST | MCP tool |
 |---|---|---|
-| `ConfigIntrospector.listFragments` (new, B4) | `GET /v1/apps/{app_root}/config/fragments` | `config_list` |
-| `ConfigIntrospector.getConfig` (new, B4) | `GET /v1/apps/{app_root}/config` | `config_get` |
-| `ConfigFragmentEditor.addFragment` (new, D3) | `POST /v1/apps/{app_root}/config/fragments` | `config_fragment_add` |
-| `ConfigFragmentEditor.removeFragment` (new, D3) | `DELETE /v1/apps/{app_root}/config/fragments` | `config_fragment_remove` |
-| `ConfigValidator.validate` (new, D4) | `POST /v1/apps/{app_root}/config/validate` | `config_validate` |
+| `ConfigIntrospector.listFragments` (new, B4) | `GET /v1/apps/{app_root}/config/fragments` | `list_config_fragments` |
+| `ConfigIntrospector.getConfig` (new, B4) | `GET /v1/apps/{app_root}/config` | `get_config` |
+| `ConfigFragmentEditor.addFragment` (new, D3) | `POST /v1/apps/{app_root}/config/fragments` | `add_config_fragment` |
+| `ConfigFragmentEditor.removeFragment` (new, D3) | `DELETE /v1/apps/{app_root}/config/fragments` | `remove_config_fragment` |
+| `ConfigValidator.validate` (new, D4) | `POST /v1/apps/{app_root}/config/validate` | `validate_config` |
 
 ### Factory ID operations
 
 | SDK | REST | MCP tool |
 |---|---|---|
-| `FactoryIdCollector.listUsedIds` (extend, A3) | `GET /v1/apps/{app_root}/factory-ids` | `factory_id_list` |
-| `FactoryIdCollector.nextAvailableId` (extend, A3) | `GET /v1/apps/{app_root}/factory-ids/next?kind={k}` | `factory_id_next_available` |
+| `FactoryIdCollector.listUsedIds` (extend, A3) | `GET /v1/apps/{app_root}/factory-ids` | `list_factory_ids` |
+| `FactoryIdCollector.nextAvailableId` (extend, A3) | `GET /v1/apps/{app_root}/factory-ids/next?kind={k}` | `next_factory_id` |
 
 ## Mutation Semantics
 
@@ -360,13 +367,21 @@ Tracked under RUMI-282 with additional tickets to be filed. High-level:
 
 ## Open Work Summary
 
-- RUMI-282 epic, RUMI-284..299 tickets — SDK gap-fill (Phases A–E).
-- New tickets (to file): REST service scaffold, Python MCP scaffold,
-  packaging bundle, CI publish job. All under the same epic.
-- Rumi Agent installer update — step 10 fetches the bundle and installs
-  both sibling systemd services.
-- Rumi Agent prompt update — reference the concrete MCP tool names
-  (`mcp__rumi-dev__service_list`, etc.) and prefer-MCP rules.
+The RUMI-282 epic (SDK gap-fill, phases A–E) and its downstream track are
+done: all three modules ship, the agent installer fetches the bundle, and the
+agents' prompts name the real tools (`mcp__rumi-dev__list_services`, etc.).
+What is left splits into two epics:
+
+- **RUMI-514** — defects found by building real apps through the surface.
+  RUMI-522 is the live one: `apply_model` discards a whole batch for one bad
+  key and reports only the first failure.
+- **RUMI-521, AppBuilder MCP Tuning** — the shape of the MCP surface rather
+  than its correctness. RUMI-523 moves ~450 always-on tokens of server-owned
+  prompt text out of the consumers' prompts and into resources; RUMI-524 adds
+  prompts, of which there are currently none; RUMI-525 adds more guides;
+  RUMI-526 corrects the web-tier guide's static-asset advice. See
+  "Reading the room: what a cold agent actually did" below for why these are
+  now cheap.
 
 ## Lessons Learned (SDK)
 
@@ -943,6 +958,42 @@ schemas. It was judged more machinery than this check is worth today: the base
 classes are stable across milestones in a way an XSD is not, and the cost of
 being one milestone behind is a missed rejection, not a wrong one.
 
+#### The third source the derivation could not see (RUMI-520)
+
+The paragraph above is confident about where the names come from, and it was
+wrong about the boundary. "Final no-arg getters on `RogNode` and
+`MessageViewImpl`" is a *derivation*, and a derivation answers only the question
+it asks. Every generated `Pojo` **also** carries a lifecycle bitmask whose
+`setX` / `isX` / `clearX` accessors are generated **into the class** rather than
+inherited — so no amount of reading those two base classes would ever have found
+them. Six more names: `created`, `pooled`, `private`, `wasRun`, `wasSet`,
+`onlyPojos`, read off a real generated `GreetRequest.java` at 4.0.667.
+
+The one that actually bites is `created`, and the reason is almost funny.
+`createTs` was already on the list. The neighbour was guarded, so anybody
+scanning the list saw the area was covered and moved on — which is exactly how
+the gap survived a ticket written *about* this list. And `created` is a name
+people reach for twice over: once for a timestamp, once for the
+did-this-create-a-new-record flag on an upsert response.
+
+Adding the names made the refusal correct and its explanation wrong, which was
+the follow-up fix and the more interesting half. The message told the author
+their field collided with a final method inherited from `RogNode` /
+`MessageViewImpl` — true of 70 names, false of these six — and sent them to open
+a base class that does not mention `created` anywhere. So the two sets are now
+stored separately and `ReservedNames.collisionSourceOf(name)` reports which one
+fired. **A correct refusal with a wrong reason is a worse bug than a missing
+refusal**, because the author trusts it and spends the next twenty minutes in the
+wrong file. There is no credit for rejecting the right thing if you name the
+wrong cause.
+
+The general rule this earns is about what the validator's silence means. **A
+rejection from here is trustworthy; an acceptance is not.** The class knows about
+name collisions, not about everything the ADM generator can refuse, and nothing
+in the surface will tell you the difference. So: **compile after a model change,
+before writing the Java that depends on it.** Writing the handler first means the
+model's defect arrives dressed as an error in code you just wrote.
+
 ### Validate against the model the file names, not the one convention expects (RUMI-393)
 
 `ApiOperationEditor` let you name any message in an operation's `inMessage` or
@@ -1011,6 +1062,33 @@ actually proved this work was `ci/verify-generated-app.sh` — both scaffold mod
 built and run against 4.0.640. A template change cannot show up in a compile of
 the scaffolder, so the SDK build going green says nothing at all about it; the
 gate is the only witness.
+
+#### …and it imported one type where the body named two (RUMI-520)
+
+The fix above replaced a wildcard that covered *every* message in the app with
+an import of exactly *one* — the handler's parameter. That is the type the editor
+knew about, and it is not the set of types the method uses. A request handler
+almost always builds a response, so the generated `Main.java` named a second
+type it had never imported, and the app did not compile. `add_handler` had no
+`imports` parameter either, unlike `add_rest_endpoint`, so the author could not
+even supply the missing one from the call: the only remedy was to hand-edit a
+file the tool had just written, in a surface whose whole promise is that you do
+not.
+
+The editor now resolves the model types the body names and imports those too,
+and takes an `imports` list for types outside the models. The resolution rule
+from RUMI-389 is kept exactly: a name that resolves to no model is **skipped**,
+never guessed, because a missing import is a compile error that names your type
+while a wrong one names a package nobody has heard of.
+
+What this pair of bugs is really about is scope. The wildcard removal was
+reasoned through carefully — the lesson above records the care — and it drew its
+replacement from the *signature*, which is the part of a handler the editor
+authors. The body is the part the caller authors, and it was simply not in the
+frame. **When you replace something broad with something precise, the question
+is not "is the precise thing correct?" but "is it the same shape as what it
+replaced?"** A wildcard covered the body for free. One import does not, and
+nothing failed until a human wrote a handler that did the ordinary thing.
 
 ### Accept the spelling the platform prints (RUMI-388)
 
@@ -1323,6 +1401,157 @@ places that do not reference each other. Bump one side and every check that
 reads only that side will agree with you. **When a change rests on a claim
 about another part of the system ("it runs on 17"), the claim is what to test,
 not the change.**
+
+## One small greeting app, three real bugs (RUMI-520)
+
+The tests were green. 400-odd of them, plus two release gates that scaffold an
+app, build it and run it. And then somebody built a greeting app on a Sutra box
+— `add_service`, a couple of messages, a handler, a web page — and three things
+broke in the first twenty minutes.
+
+None of them were subtle. All three sat in the most-travelled part of the
+surface. The reason the suite never saw them is the same reason in each case:
+**the tests called the SDK the way the SDK's author would, and an agent calls it
+the way the documentation reads.** A fixture passes `"greeting"`. A caller
+passes `"Greeting"`, because that is the name of the thing. A fixture adds a
+handler with an empty body, because the body is not what is under test. A caller
+adds a handler that does what handlers do, which is build a reply.
+
+So the real finding is methodological, and it is the reason this section exists
+at all: **build something end to end, then read what the builder had to work
+around.** Not what it failed at — what it *worked around*, quietly, without
+filing anything. That list is the bug list.
+
+### The call that failed after it succeeded
+
+`add_service(name="Greeting")` returned an error. The error was:
+
+```
+1 validation error for DictModel … input_value=None
+```
+
+Which is the MCP tool failing to validate *its own result*. Nothing about
+services, nothing about names.
+
+Here is the chain. `ServiceBuilder` runs the requested name through
+`TokenUtils.toKebabCase` to derive the Maven module, so `Greeting` becomes
+`greeting` — sensible, documented, and the reason the service listing shows
+lowercase names. `ServiceIntrospector.getService` then compared
+`name.equals(serviceName)`. And `Services.add()`, immediately after creating the
+service, calls `getService(root, req.getName())` to build its response. So it
+looked up `Greeting` in a list containing `greeting`, found nothing, returned
+null; JAX-RS turned null into a **204 No Content**; and the MCP tool, declared
+`-> dict`, got `None` and fell over validating it.
+
+Every `add_service` call in the product's history with a non-kebab name did
+this. The service was created correctly each time — the failure is entirely in
+the report of the success. Which is the expensive kind, because the obvious
+response to a failed create is to create it again, and the retry fails
+identically while the app on disk quietly accumulates nothing. `GET
+/v1/services/{name}` had the same miss, showing up as a 404 for a service
+plainly listed two calls earlier. And an already-kebab name worked fine, so for
+a while it looked intermittent, which is the worst possible first impression.
+
+Three things worth keeping:
+
+- **If you transform a name on the way in, accept both forms on the way out.**
+  The fix matches the caller's name or its kebab form, in the **SDK**, so REST,
+  MCP and the CLI all get it. Any introspector that looks up a name the builder
+  normalised has this bug latent; it is a shape, not an incident.
+- ⚠️ **A nullable read is a trap directly behind a write.** "Not found" is a
+  reasonable 404 when a user asks about something that may not exist. It is
+  never reasonable when the thing was created three lines ago — there it is a
+  bug, and mapping it to an empty 204 launders the bug into a type error one
+  layer up, where nobody can see what happened.
+- **An error that arrives after success is worse than a plain failure.** It
+  reads as a rejection, so the caller undoes work that was fine and redoes work
+  that already happened. Report-building code deserves the same scepticism as
+  the mutation it reports on.
+
+### Two bugs that weren't
+
+Also on the list from that build: `remove_service` leaves config instances
+pointing at a template it deleted, and `add_config_fragment` appends instead of
+replacing. Both had been reported. Both were checked against a live app, and
+both are **fixed already** — `collectInstancesToRemove` covers apps, xvms and
+buses, and RUMI-442 made the fragment editor replace in place, at the named
+scope only, leaving the profile copies alone and returning a `reason` that says
+it "replaced the existing `<app>` … it differed from the fragment supplied".
+
+Worth writing down because a stale bug report costs almost as much as a real
+bug. It is indistinguishable from a live one until someone spends the afternoon
+reproducing it, and it keeps costing that afternoon until somebody records the
+verification. Notes about behaviour expire; the fix does not announce itself to
+the note.
+
+### Reading the room: what a cold agent actually did
+
+The other half of this work was the MCP surface itself, and it got its proof
+from an experiment rather than an argument.
+
+The server had just been given two things it did not have before: annotations on
+every one of its 59 tools — 27 read-only, 19 write-and-idempotent, 12
+destructive, and exactly one write that is honestly *not* idempotent
+(`next_factory_id`, since every call reserves a fresh id) — and a single
+resource, `rumi-dev://guide/web-tier`, carrying the guidance about the web tier
+that would otherwise have been pasted into the Sutra and Support Agent prompts.
+
+The annotations are derived from each tool's name rather than hand-written,
+which deserves a sentence of its own: 59 hand-maintained annotation blocks is 59
+chances to drift, and this surface's naming convention is already load-bearing
+and already tested — a tool whose verb disagrees with its HTTP method fails a
+test. Deriving from the name makes the annotation a *restatement* of something
+enforced, rather than a second, unenforced copy of it. A tool the convention
+does not describe gets the conservative answer, because a wrong `readOnlyHint`
+is worse than no hint: it invites a client to freely call something that writes
+to the user's app.
+
+The resource was the gamble. A resource is only useful if a client goes looking
+for it, and nothing makes it. So: a cold Sutra box, the agent's memory emptied,
+and a request to build a web tier. The agent called `ListMcpResourcesTool`,
+read the guide, and applied it — **15 calls before its first project write.**
+
+That single data point changes the economics of everything behind it. If an
+agent will enumerate resources unprompted, then **one pointer in a prompt serves
+the entire resource surface**, forever, and every guide added later is free. It
+is what makes RUMI-523 worth doing — ~450 tokens of server-owned prose currently
+paid for on every turn of every conversation, web tier or not, in two repos that
+can drift from the surface they describe. The server owns that text. It should
+hand it over on request, not have it recited at the top of every conversation.
+
+⚠️ One distinction to get right, because it is easy to get wrong and the names
+sound interchangeable: **annotations are per-tool; prompts and resources are
+separate server-level primitives**, listed through `prompts/list` and
+`resources/list`. You cannot attach a prompt to a tool. (This server currently
+has zero prompts — RUMI-524.)
+
+### The section of the guide that did the work was the one about absence
+
+The guide tells the agent what the REST endpoint tools cover. It also has a
+short section headed **what it does not cover** — static assets, streaming,
+auth filters, the browser app itself — with the instruction not to go looking
+for a command.
+
+That is the section that earned its keep. Asked for a browser page, the agent
+did not spend ten calls hunting for `add_static_asset`; it wrote the page. **A
+guide that lists only capabilities sends the model shopping for commands that do
+not exist**, and a model shopping for a non-existent command does not conclude
+it is absent — it concludes it is searching badly, and tries harder. Documenting
+the edge of a surface is not an apology for the surface. It is the most
+actionable thing in the document.
+
+And then the agent did something better than the guide told it to. The guide
+says to add a static-content registration to `HttpServer.java`. The agent served
+the page from a JAX-RS resource at `@Path("/")` and left `HttpServer.java`
+**byte-identical** — which is the better shape, because the standing hazard with
+that file is that rewriting it loses the engine wiring and reintroduces a
+`127.0.0.1` bind, making the app unreachable through a preview with a 502. The
+agent's route removes the hazard instead of warning about it. RUMI-526 moves the
+guide to recommending it.
+
+Guidance you wrote gets read by someone with no stake in your assumptions. Worth
+watching what they do with it, because sometimes the advice is the thing that
+needs fixing.
 
 ### The app that only worked from where you created it (RUMI-531)
 
