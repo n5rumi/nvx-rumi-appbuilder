@@ -60,9 +60,18 @@ public final class Main {
      */
     public static final String NAME = "rumi.appbuilder.rest";
 
+    /**
+     * RUMI-532: loopback unless configured otherwise. The service is a local
+     * tool, and every consumer calls it on 127.0.0.1.
+     * Keep this and the
+     * {@code conf/config.xml} default in step: {@code LoopbackDefaultTest}
+     * checks both.
+     */
+    static final String DEFAULT_HOST = "127.0.0.1";
+
     public Main() {
         _tracer = Tracer.get(NAME);
-        final String host = Config.getValue("rumi.appbuilder.rest.host", "0.0.0.0");
+        final String host = Config.getValue("rumi.appbuilder.rest.host", DEFAULT_HOST);
         final int port = Config.getValue("rumi.appbuilder.rest.port", 3200);
         _httpServer = new HttpServer(host, port, new ResourceConfig());
     }

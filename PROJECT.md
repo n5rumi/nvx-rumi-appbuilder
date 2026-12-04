@@ -1651,3 +1651,24 @@ Every handler the new editor wrote would have been listed with no message type.
 Worse, the check that stops you removing a message a handler still takes would
 quietly have stopped seeing them. When you change the shape of something you
 generate, find everything that *reads* that shape.
+
+### A default is a decision you make for everyone (RUMI-532)
+
+The REST service was configured to listen on `0.0.0.0`, every network
+interface. Nobody chose that for a reason. It was the value in the template
+the service was modelled on, and it never got a second look, because the
+service worked and every caller talked to it on `127.0.0.1` anyway.
+
+That was also the argument for changing it. Before flipping a default you have
+to know who depends on the old one, so the first step was finding every
+caller: the Dev MCP's default URL, both installers, and the Sutra and Support
+agent installers. All of them use loopback. A local tool now listens on loopback, and the Rumi acceptor that the stop
+command connects to does too.
+
+Two habits made the change safe. The default is checked where it is
+*declared*: `config.xml` and the code fallback, which had to agree and
+previously could drift apart unnoticed. And it is checked where it *takes
+effect*: the install smoke reads the sockets of the really installed REST and MCP processes,
+then proves `xvm.sh stop` still reaches the process over the loopback-only
+acceptor before cleanup's `pkill` could hide a hang. A test that only reads
+configuration would have passed on a service that could no longer be stopped.

@@ -30,7 +30,9 @@ TARBALL="$(ls "${MODULE_DIR}/target/${ARTIFACT}"-*.tar.gz | head -1)"
 # 2. Throwaway install prefix.
 PREFIX="$(mktemp -d)"
 cleanup() {
-    pkill -9 -f "rumi_appbuilder_mcp" 2>/dev/null || true
+    # Only this run's server (module + this run's port): every MCP on the
+    # machine matches "rumi_appbuilder_mcp" alone.
+    pkill -9 -f "rumi_appbuilder_mcp.*--port ${PORT}" 2>/dev/null || true
     rm -rf "${PREFIX}"
 }
 trap cleanup EXIT

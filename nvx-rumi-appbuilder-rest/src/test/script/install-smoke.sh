@@ -47,7 +47,9 @@ TARBALL="$(ls "${MODULE_DIR}/target/${ARTIFACT}"-*-"${ARCH}.tar.gz" | head -1)"
 
 # ---- Throwaway install prefix ---------------------------------------
 PREFIX="$(mktemp -d)"
-trap 'echo "==> Cleaning up"; pkill -9 -f "com.neeve.server.Main" 2>/dev/null || true; rm -rf "${PREFIX}"' EXIT
+# Kill only what this run installed (its processes carry ${PREFIX}); matching
+# com.neeve.server.Main would kill every Rumi container on the machine.
+trap 'echo "==> Cleaning up"; pkill -9 -f "${PREFIX}/" 2>/dev/null || true; rm -rf "${PREFIX}"' EXIT
 
 # Clean any stale NVJRE from the shell.
 unset NVJRE
