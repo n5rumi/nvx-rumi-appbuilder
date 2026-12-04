@@ -171,4 +171,38 @@ public class HandlerStateParameterTest {
         assertNull(handlers.get(1).getMessageType());
         assertNull(handlers.get(2).getMessageType());
     }
+
+    @Test
+    public void updateHandlerRefusesAnOldStyleBodyToo() throws Exception {
+        TestAppFactory.addProcessor(appRoot, "orders");
+        MessageEditor.addMessage(appRoot, "orders", "Order",
+            List.of(new com.neeve.appbuilder.model.FieldDef("sym", "String", java.util.Map.of())), false);
+        JavaSourceEditor.addHandler(appRoot, "orders", "onOrder", "Order", null, false);
+        final String before = mainOf("orders");
+        try {
+            JavaSourceEditor.updateHandler(appRoot, "orders", "onOrder",
+                "final Repository r = _engine.<Repository>getApplicationState(message);", false);
+            fail("expected IllegalArgumentException");
+        }
+        catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("'repository' parameter"));
+        }
+        assertEquals("nothing written", before, mainOf("orders"));
+        assertTrue("a comment naming it is fine", JavaSourceEditor.updateHandler(appRoot, "orders", "onOrder",
+            "// state arrives as a parameter, no getApplicationState needed\nrepository.setCount(1);", false).isApplied());
+    }
+
+    @Test
+    public void aProcessorBodyCanStillUseTheEngine() throws Exception {
+        TestAppFactory.addProcessor(appRoot, "orders");
+        assertTrue(mainOf("orders").contains("public void setEngine(AepEngine engine)"));
+    }
+
+    @Test
+    public void aQualifiedStateTypeIsStillTheState() {
+        final String cls = "@AppHAPolicy(value = AepEngine.HAPolicy.StateReplication) class Main {\n" + FACTORY +
+            "    @EventHandler public void a(Order o, com.example.state.Repository r) {}\n}";
+        assertEquals("Order", HandlerIntrospector.parseHandlers(com.github.javaparser.StaticJavaParser.parse(cls))
+            .get(0).getMessageType());
+    }
 }

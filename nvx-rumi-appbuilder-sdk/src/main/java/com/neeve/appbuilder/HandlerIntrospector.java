@@ -236,11 +236,16 @@ public final class HandlerIntrospector {
         String type = null;
         final int n = method.getParameters().size();
         final boolean stateShaped = n == 2
-            && (stateType == null || stateType.equals(method.getParameters().get(1).getType().asString()));
+            && (stateType == null || simpleName(stateType).equals(simpleName(method.getParameters().get(1).getType().asString())));
         if (n == 1 || stateShaped) {
             Parameter p = method.getParameters().get(0);
             type = p.getType().asString();
         }
         return type;
+    }
+
+    /** {@code com.example.state.Repository} and {@code Repository} name the same root. */
+    private static String simpleName(String type) {
+        return type.substring(type.lastIndexOf('.') + 1);
     }
 }

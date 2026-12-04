@@ -298,7 +298,8 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.6`.
   assumed from the service type. A body that declares `repository` or calls
   `getApplicationState` is **refused** for such a handler, naming the fix: old-style bodies
   live in agents' memories and would otherwise fail javac minutes later. The sample handlers
-  use the same form, so the processor template no longer injects `AepEngine` at all.
+  use the same form. The processor still injects `AepEngine`, for what a body needs beyond its
+  parameters (scheduling a message); removing it broke such bodies (review of #36).
   ⚠️ `HandlerIntrospector` reads the message from one parameter, or the first of two when
   the second is the state root: when it required exactly one, every two-parameter handler
   was listed without a type, and the check that refuses to remove a message a handler still

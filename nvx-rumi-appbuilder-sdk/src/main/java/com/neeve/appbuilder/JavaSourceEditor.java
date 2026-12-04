@@ -31,6 +31,7 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.MarkerAnnotationExpr;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.MemberValuePair;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Name;
@@ -220,6 +221,14 @@ public final class JavaSourceEditor {
         if (target.isEmpty()) {
             return ChangeSet.noop("no handler named '" + methodName + "' found in " + mainJava.getFileName());
         }
+
+        // A handler that receives its state (it declares 'repository') gets the
+        // same refusal add_handler applies: add_handler(body=None) followed by
+        // update_handler is the common path, and must not be the way round it.
+        target.get().getParameters().stream()
+            .filter(p -> "repository".equals(p.getNameAsString()))
+            .findFirst()
+            .ifPresent(p -> refuseStateFetch(p.getType().asString(), newBody));
 
         BlockStmt block = target.get().getBody().orElse(null);
         if (block == null) {
@@ -484,15 +493,18 @@ public final class JavaSourceEditor {
      */
     private static void refuseStateFetch(String stateType, String body) {
         if (stateType != null && body != null) {
-            boolean declaresRepository = false;
+            boolean fetches = false;
             try {
-                declaresRepository = StaticJavaParser.parseBlock("{" + body + "}")
-                    .findAll(VariableDeclarator.class).stream()
-                    .anyMatch(v -> "repository".equals(v.getNameAsString()));
+                final BlockStmt parsed = StaticJavaParser.parseBlock("{" + body + "}");
+                fetches = parsed.findAll(VariableDeclarator.class).stream()
+                              .anyMatch(v -> "repository".equals(v.getNameAsString()))
+                          || parsed.findAll(MethodCallExpr.class).stream()
+                              .anyMatch(c -> "getApplicationState".equals(c.getNameAsString()));
             } catch (Exception unparsable) {
-                // buildHandlerMethod reports an unparsable body its own way
+                // An unparsable body is reported by the caller's own parse step;
+                // only a real declaration or call is refused here, never a comment.
             }
-            if (declaresRepository || body.contains("getApplicationState")) {
+            if (fetches) {
                 throw new IllegalArgumentException(
                     "this handler receives the service state as its 'repository' parameter (" + stateType
                     + " repository); use it directly. Remove the line that declares 'repository' or calls "

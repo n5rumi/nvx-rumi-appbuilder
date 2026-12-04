@@ -24,9 +24,11 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.EchoResponse;
  *
  * <p>Its REST endpoints (added with {@code rumi dev rest-endpoint add}) turn
  * HTTP requests into Rumi messages. One that injects into this engine via
- * {@code injectRequestAndWaitForReply} is answered here: the {@code @EventHandler} methods below
+ * {@code injectRequestAndWaitForReply} is answered here: the request handlers below
  * run on the engine thread, receive the replicated {@link Repository} state as
- * their second parameter, and reply via {@code sendReply}. This is the same
+ * their second parameter, and reply via {@code sendReply}. The lifecycle
+ * handlers ({@code onMessagingPrestart}, {@code onEngineStopped}) take their
+ * event only. This is the same
  * shape as the nvx-accounts service.
  */
 @AppHAPolicy(value = AepEngine.HAPolicy.{{ServiceHAModel}})

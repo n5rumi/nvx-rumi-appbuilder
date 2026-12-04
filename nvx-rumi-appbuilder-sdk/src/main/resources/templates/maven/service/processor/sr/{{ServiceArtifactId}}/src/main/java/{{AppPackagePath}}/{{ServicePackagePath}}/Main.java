@@ -17,6 +17,7 @@ import {{AppPackageName}}.roe.{{ServiceClassPrefix}}EchoResponse;
 
 @AppHAPolicy(value = AepEngine.HAPolicy.{{ServiceHAModel}})
 public class Main {
+    private AepEngine _engine;
     private AepMessageSender _messageSender;
 
     @AppStateFactoryAccessor
@@ -27,6 +28,16 @@ public class Main {
                 return Repository.create();
             }
         };
+    }
+
+    /**
+     * The engine, for what a handler body needs beyond its parameters
+     * (scheduling a message, say). State is not one of them: a handler
+     * receives the service's {@link Repository} as its second parameter.
+     */
+    @AppInjectionPoint
+    public void setEngine(AepEngine engine) {
+        _engine = engine;
     }
 
     @AppInjectionPoint
