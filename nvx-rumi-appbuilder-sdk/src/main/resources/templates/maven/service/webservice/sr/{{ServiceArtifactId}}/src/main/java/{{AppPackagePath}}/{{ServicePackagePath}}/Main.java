@@ -25,8 +25,8 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.EchoResponse;
  * <p>Its REST endpoints (added with {@code rumi dev rest-endpoint add}) turn
  * HTTP requests into Rumi messages. One that injects into this engine via
  * {@code injectRequestAndWaitForReply} is answered here: the {@code @EventHandler} methods below
- * run on the engine thread with exclusive access to the replicated
- * {@link Repository} state, and reply via {@code sendReply}. This is the same
+ * run on the engine thread, receive the replicated {@link Repository} state as
+ * their second parameter, and reply via {@code sendReply}. This is the same
  * shape as the nvx-accounts service.
  */
 @AppHAPolicy(value = AepEngine.HAPolicy.{{ServiceHAModel}})
@@ -92,8 +92,7 @@ public class Main implements AepEngineProvider {
      * README shows the command that adds one.
      */
     @EventHandler
-    final public void onEchoRequest(final EchoRequest request) {
-        final Repository repository = _engine.<Repository>getApplicationState(request);
+    final public void onEchoRequest(final EchoRequest request, final Repository repository) {
         final long count = repository.getCount() + 1;
         repository.setCount(count);
 
@@ -106,12 +105,11 @@ public class Main implements AepEngineProvider {
     // @bare-begin
 
     // Request handlers go here. Each one takes a message declared in this
-    // service's messages.xml, reads and mutates the replicated Repository via
-    // _engine.getApplicationState(request), and answers a REST endpoint body
-    // waiting in injectRequestAndWaitForReply with
-    // _messageSender.sendReply(request, response):
+    // service's messages.xml and, as its second parameter, the replicated
+    // Repository it reads and mutates. It answers a REST endpoint body waiting
+    // in injectRequestAndWaitForReply with _messageSender.sendReply(request, response):
     //
     //     @EventHandler
-    //     final public void onMyRequest(final MyRequest request) { ... }
+    //     final public void onMyRequest(final MyRequest request, final Repository repository) { ... }
     // @bare-end
 }

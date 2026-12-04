@@ -144,7 +144,7 @@ public final class JavaSourceEditor {
             cu.addImport(explicit);
         }
 
-        MethodDeclaration method = buildHandlerMethod(methodName, messageType, body);
+        MethodDeclaration method = buildHandlerMethod(methodName, messageType, stateTypeForHandlers(clazz), body);
         clazz.addMember(method);
         // LexicalPreservingPrinter setup happens in parse() before any
         // modification. Calling setup() again after adding a programmatically-
@@ -401,7 +401,40 @@ public final class JavaSourceEditor {
         return null;
     }
 
-    private static MethodDeclaration buildHandlerMethod(String methodName, String messageType, String body) {
+    /**
+     * RUMI-533: the state root a handler on this class should receive as its
+     * second parameter, or {@code null} for a one-parameter handler.
+     *
+     * <p>Rumi passes a state-replication service's state to a handler as an
+     * optional second parameter, typed as the root its state factory creates.
+     * That is the form we generate: the alternative,
+     * {@code _engine.<Repository>getApplicationState(message)} inside the body,
+     * works but is not how a Rumi handler is meant to read state, and an agent
+     * using {@code add_handler} then {@code update_handler} had no way to reach
+     * the right form because the signature is fixed at add time.
+     *
+     * <p>Both conditions are read off the class, never assumed from the service
+     * type: an {@code @AppHAPolicy} naming {@code StateReplication}, and a
+     * {@code createState} method whose return type is the root. A class with
+     * either missing (a driver, a connector, a hand-written class, an
+     * event-sourced service) gets the one-parameter form.
+     */
+    static String stateTypeForHandlers(ClassOrInterfaceDeclaration clazz) {
+        String stateType = null;
+        final boolean stateReplicated = clazz.getAnnotations().stream()
+            .filter(a -> a.getNameAsString().endsWith("AppHAPolicy"))
+            .anyMatch(a -> a.toString().contains("StateReplication"));
+        if (stateReplicated) {
+            stateType = clazz.findAll(MethodDeclaration.class, m -> "createState".equals(m.getNameAsString())).stream()
+                .map(m -> m.getType().asString())
+                .filter(t -> !"Object".equals(t) && !t.contains("<"))
+                .findFirst()
+                .orElse(null);
+        }
+        return stateType;
+    }
+
+    private static MethodDeclaration buildHandlerMethod(String methodName, String messageType, String stateType, String body) {
         MethodDeclaration method = new MethodDeclaration();
         method.setName(methodName);
         method.setType(new VoidType());
@@ -415,6 +448,13 @@ public final class JavaSourceEditor {
         p.addModifier(Modifier.Keyword.FINAL);
         NodeList<Parameter> params = new NodeList<>();
         params.add(p);
+        if (stateType != null) {
+            Parameter state = new Parameter();
+            state.setName("repository");
+            state.setType(new ClassOrInterfaceType(null, stateType));
+            state.addModifier(Modifier.Keyword.FINAL);
+            params.add(state);
+        }
         method.setParameters(params);
 
         BlockStmt blockStmt = new BlockStmt();

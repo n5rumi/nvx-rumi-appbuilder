@@ -223,12 +223,19 @@ public final class HandlerIntrospector {
 
     /**
      * Extract the message type from an {@code @EventHandler} method: the
-     * sole parameter's type. Returns {@code null} if the method has zero or
-     * multiple parameters (atypical but handled rather than thrown).
+     * FIRST parameter's type. A state-replication handler takes the service's
+     * state root as an optional second parameter (RUMI-533), and every handler
+     * {@code add_handler} writes for such a service has one, so requiring a
+     * single parameter would hide all of them from the listing and from the
+     * check that refuses to remove a message a handler still takes. Returns
+     * {@code null} only for a method with no parameters.
      */
     static String extractMessageType(MethodDeclaration method) {
-        if (method.getParameters().size() != 1) return null;
-        Parameter p = method.getParameters().get(0);
-        return p.getType().asString();
+        String type = null;
+        if (!method.getParameters().isEmpty()) {
+            Parameter p = method.getParameters().get(0);
+            type = p.getType().asString();
+        }
+        return type;
     }
 }

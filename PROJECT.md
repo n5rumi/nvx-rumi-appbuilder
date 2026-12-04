@@ -1620,3 +1620,34 @@ now checks every `rumi dev` command the README shows, in either scaffold mode,
 names the app root as `-a "$PWD"`. It is a text check, not a run: review found
 two `get` commands with no `-a` at all, which a check for the literal `-a .`
 would never have seen.
+
+### Code that works is not the same as code we should generate (RUMI-533)
+
+Our sample handlers fetched state like this:
+
+```java
+final Repository repository = _engine.<Repository>getApplicationState(request);
+```
+
+It compiles, it runs and it passed every gate. It is also not how a Rumi handler
+is meant to read state. A state-replication handler can declare the state as a
+second parameter, `onEcho(final EchoRequest request, final Repository repository)`,
+and Rumi hands it over. Nothing caught this, because nothing was broken. A
+clean-room docs run noticed the generated code didn't match the docs, and Girish
+made the call. The lesson isn't really about Rumi: **a scaffolder teaches.** Every
+generated handler becomes the example the next developer, or the next agent,
+copies. "It works" is the floor for generated code, not the bar.
+
+The fix had to reach further than the templates. `add_handler` fixes a
+handler's signature when it writes it, and `update_handler` deliberately
+replaces only the body, so an agent that got the one-parameter form had no tool
+that could correct it. The editor now reads two facts off the class, the
+`@AppHAPolicy` and what `createState` returns, and writes the second parameter
+when both say state replication.
+
+Then a small change broke something out of sight: `HandlerIntrospector` took a
+handler's message from its *only* parameter, and gave up on any method with two.
+Every handler the new editor wrote would have been listed with no message type.
+Worse, the check that stops you removing a message a handler still takes would
+quietly have stopped seeing them. When you change the shape of something you
+generate, find everything that *reads* that shape.

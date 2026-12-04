@@ -18,9 +18,6 @@ import {{AppPackageName}}.roe.{{ServiceClassPrefix}}EchoResponse;
 @AppHAPolicy(value = AepEngine.HAPolicy.{{ServiceHAModel}})
 public class Main {
     private AepMessageSender _messageSender;
-    // @sample-begin
-    private AepEngine _engine;
-    // @sample-end
 
     @AppStateFactoryAccessor
     public IAepApplicationStateFactory getStateFactory() {
@@ -38,20 +35,17 @@ public class Main {
     }
     // @sample-begin
 
-    @AppInjectionPoint
-    public void setEngine(AepEngine engine) {
-        _engine = engine;
-    }
-
     /**
      * Sample request-reply operation, the {@code echo} operation in this
      * service's api.xml: counts the calls in replicated state and replies. A
      * webservice calls it through this service's generated client, after
      * {@code rumi dev service-client add}; see the app's README.
+     *
+     * <p>Rumi passes the service's state as the second parameter.
      */
     @EventHandler
-    final public void on{{ServiceClassPrefix}}EchoRequest(final {{ServiceClassPrefix}}EchoRequest request) {
-        final Repository repository = _engine.<Repository>getApplicationState(request);
+    final public void on{{ServiceClassPrefix}}EchoRequest(final {{ServiceClassPrefix}}EchoRequest request,
+                                                          final Repository repository) {
         final long count = repository.getCount() + 1;
         repository.setCount(count);
 

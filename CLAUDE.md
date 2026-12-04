@@ -286,6 +286,19 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.6`.
   the one with `imports`; the 6-arg form is preserved for existing callers, and
   the field is wired through `AddHandlerRequest`, `Handlers.add()` and the MCP
   tool.
+- ⚠️ **A state-replication handler receives its state; it never fetches it** (RUMI-533).
+  Rumi passes an SR service's state root to a handler as an optional second parameter,
+  `onX(final X message, final Repository repository)`, and that is the only form we generate
+  or teach. **Never generate `_engine.<Repository>getApplicationState(message)`**: it works,
+  but it is not how a Rumi handler reads state (Girish, 2026-12-01). `addHandler` adds the
+  parameter when the class carries `@AppHAPolicy(StateReplication)` and a `createState`
+  method, typed as what `createState` returns; anything else (driver, connector,
+  event-sourced, hand-written) gets `message` only. Both are read off the class, never
+  assumed from the service type. The sample handlers use the same form, so the processor
+  template no longer injects `AepEngine` at all. ⚠️ `HandlerIntrospector` takes the message
+  from the **first** parameter: when it required exactly one, every two-parameter handler
+  was listed without a type, and the check that refuses to remove a message a handler still
+  takes could not see it. `HandlerStateParameterTest` pins all of this.
 - **Bare keeps the wiring and the javadoc**, and drops only compilable sample
   artifacts. The webservice keeps a `/health` endpoint on purpose — a JAX-RS
   resource stripped to zero resource methods is not a shape worth shipping, and
