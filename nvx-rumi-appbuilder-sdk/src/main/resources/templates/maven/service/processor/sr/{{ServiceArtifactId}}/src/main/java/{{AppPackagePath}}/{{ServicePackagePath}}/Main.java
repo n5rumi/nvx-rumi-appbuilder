@@ -17,10 +17,8 @@ import {{AppPackageName}}.roe.{{ServiceClassPrefix}}EchoResponse;
 
 @AppHAPolicy(value = AepEngine.HAPolicy.{{ServiceHAModel}})
 public class Main {
-    private AepMessageSender _messageSender;
-    // @sample-begin
     private AepEngine _engine;
-    // @sample-end
+    private AepMessageSender _messageSender;
 
     @AppStateFactoryAccessor
     public IAepApplicationStateFactory getStateFactory() {
@@ -32,26 +30,33 @@ public class Main {
         };
     }
 
+    /**
+     * The engine, for what a handler body needs beyond its parameters
+     * (scheduling a message, say). State is not one of them: a handler
+     * receives the service's {@link Repository} as its second parameter.
+     */
+    @AppInjectionPoint
+    public void setEngine(AepEngine engine) {
+        _engine = engine;
+    }
+
     @AppInjectionPoint
     public void setMessageSender(AepMessageSender messageSender) {
         _messageSender = messageSender;
     }
     // @sample-begin
 
-    @AppInjectionPoint
-    public void setEngine(AepEngine engine) {
-        _engine = engine;
-    }
-
     /**
      * Sample request-reply operation, the {@code echo} operation in this
      * service's api.xml: counts the calls in replicated state and replies. A
      * webservice calls it through this service's generated client, after
      * {@code rumi dev service-client add}; see the app's README.
+     *
+     * <p>Rumi passes the service's state as the second parameter.
      */
     @EventHandler
-    final public void on{{ServiceClassPrefix}}EchoRequest(final {{ServiceClassPrefix}}EchoRequest request) {
-        final Repository repository = _engine.<Repository>getApplicationState(request);
+    final public void on{{ServiceClassPrefix}}EchoRequest(final {{ServiceClassPrefix}}EchoRequest request,
+                                                          final Repository repository) {
         final long count = repository.getCount() + 1;
         repository.setCount(count);
 

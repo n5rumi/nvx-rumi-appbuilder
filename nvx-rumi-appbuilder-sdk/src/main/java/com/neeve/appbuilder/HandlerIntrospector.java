@@ -23,6 +23,7 @@ package com.neeve.appbuilder;
 
 import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.body.Parameter;
@@ -119,7 +120,8 @@ public final class HandlerIntrospector {
         cu.findAll(MethodDeclaration.class).forEach(method -> {
             if (!hasEventHandlerAnnotation(method)) return;
             String name = method.getNameAsString();
-            String messageType = extractMessageType(method);
+            String messageType = extractMessageType(method,
+                JavaSourceEditor.stateTypeForHandlers(method.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null)));
             String returnType = method.getType().asString();
             int startLine = method.getBegin().map(p -> p.line).orElse(-1);
             out.add(new HandlerDef(name, messageType, returnType, startLine,
@@ -222,13 +224,28 @@ public final class HandlerIntrospector {
     }
 
     /**
-     * Extract the message type from an {@code @EventHandler} method: the
-     * sole parameter's type. Returns {@code null} if the method has zero or
-     * multiple parameters (atypical but handled rather than thrown).
+     * Extract the message type from an {@code @EventHandler} method. Rumi
+     * dispatches a message to a handler that takes it alone, or, in a
+     * state-replication service, followed by the state root (RUMI-533). So:
+     * one parameter, its type; two, the first, unless the class's state root is
+     * known and the second is not it; anything else, {@code null}. Requiring
+     * exactly one parameter, as this did, hid every handler add_handler writes
+     * for such a service from the listing and from the remove-message check.
      */
-    static String extractMessageType(MethodDeclaration method) {
-        if (method.getParameters().size() != 1) return null;
-        Parameter p = method.getParameters().get(0);
-        return p.getType().asString();
+    static String extractMessageType(MethodDeclaration method, String stateType) {
+        String type = null;
+        final int n = method.getParameters().size();
+        final boolean stateShaped = n == 2
+            && (stateType == null || simpleName(stateType).equals(simpleName(method.getParameters().get(1).getType().asString())));
+        if (n == 1 || stateShaped) {
+            Parameter p = method.getParameters().get(0);
+            type = p.getType().asString();
+        }
+        return type;
+    }
+
+    /** {@code com.example.state.Repository} and {@code Repository} name the same root. */
+    private static String simpleName(String type) {
+        return type.substring(type.lastIndexOf('.') + 1);
     }
 }

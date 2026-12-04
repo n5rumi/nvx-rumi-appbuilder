@@ -29,6 +29,11 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.MarkerAnnotationExpr;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.MemberValuePair;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Name;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
@@ -144,7 +149,9 @@ public final class JavaSourceEditor {
             cu.addImport(explicit);
         }
 
-        MethodDeclaration method = buildHandlerMethod(methodName, messageType, body);
+        final String stateType = stateTypeForHandlers(clazz);
+        refuseStateFetch(stateType, body);
+        MethodDeclaration method = buildHandlerMethod(methodName, messageType, stateType, body);
         clazz.addMember(method);
         // LexicalPreservingPrinter setup happens in parse() before any
         // modification. Calling setup() again after adding a programmatically-
@@ -214,6 +221,14 @@ public final class JavaSourceEditor {
         if (target.isEmpty()) {
             return ChangeSet.noop("no handler named '" + methodName + "' found in " + mainJava.getFileName());
         }
+
+        // A handler that receives its state (it declares 'repository') gets the
+        // same refusal add_handler applies: add_handler(body=None) followed by
+        // update_handler is the common path, and must not be the way round it.
+        target.get().getParameters().stream()
+            .filter(p -> "repository".equals(p.getNameAsString()))
+            .findFirst()
+            .ifPresent(p -> refuseStateFetch(p.getType().asString(), newBody));
 
         BlockStmt block = target.get().getBody().orElse(null);
         if (block == null) {
@@ -401,7 +416,104 @@ public final class JavaSourceEditor {
         return null;
     }
 
-    private static MethodDeclaration buildHandlerMethod(String methodName, String messageType, String body) {
+    /**
+     * RUMI-533: the state root a handler on this class should receive as its
+     * second parameter, or {@code null} for a one-parameter handler.
+     *
+     * <p>Rumi passes a state-replication service's state to a handler as an
+     * optional second parameter, typed as the root its state factory creates.
+     * That is the form we generate: the alternative,
+     * {@code _engine.<Repository>getApplicationState(message)} inside the body,
+     * works but is not how a Rumi handler is meant to read state, and an agent
+     * using {@code add_handler} then {@code update_handler} had no way to reach
+     * the right form because the signature is fixed at add time.
+     *
+     * <p>Both conditions are read off the class, never assumed from the service
+     * type: an {@code @AppHAPolicy} naming {@code StateReplication}, and a
+     * {@code createState} method whose return type is the root. A class with
+     * either missing (a driver, a connector, a hand-written class, an
+     * event-sourced service) gets the one-parameter form.
+     */
+    static String stateTypeForHandlers(ClassOrInterfaceDeclaration clazz) {
+        String stateType = null;
+        if (clazz != null && isStateReplicated(clazz)) {
+            // createState only from the factory the @AppStateFactoryAccessor
+            // method returns, never from an unrelated nested class.
+            stateType = clazz.getMethods().stream()
+                .filter(m -> m.getAnnotations().stream().anyMatch(a -> a.getNameAsString().endsWith("AppStateFactoryAccessor")))
+                .flatMap(m -> m.findAll(MethodDeclaration.class, c -> "createState".equals(c.getNameAsString())).stream())
+                .map(c -> c.getType().asString())
+                .filter(t -> !"Object".equals(t) && !t.contains("<"))
+                .findFirst()
+                .orElse(null);
+        }
+        return stateType;
+    }
+
+    /** The {@code @AppHAPolicy} value, read as an expression, names {@code StateReplication}. */
+    private static boolean isStateReplicated(ClassOrInterfaceDeclaration clazz) {
+        return clazz.getAnnotations().stream()
+            .filter(a -> a.getNameAsString().endsWith("AppHAPolicy"))
+            .map(JavaSourceEditor::annotationValue)
+            .anyMatch(v -> v != null && "StateReplication".equals(lastNameOf(v)));
+    }
+
+    private static Expression annotationValue(AnnotationExpr a) {
+        Expression value = null;
+        if (a.isSingleMemberAnnotationExpr()) {
+            value = a.asSingleMemberAnnotationExpr().getMemberValue();
+        } else if (a.isNormalAnnotationExpr()) {
+            value = a.asNormalAnnotationExpr().getPairs().stream()
+                .filter(pair -> "value".equals(pair.getNameAsString()))
+                .map(MemberValuePair::getValue)
+                .findFirst()
+                .orElse(null);
+        }
+        return value;
+    }
+
+    private static String lastNameOf(Expression e) {
+        String name = null;
+        if (e.isFieldAccessExpr()) {
+            name = e.asFieldAccessExpr().getNameAsString();
+        } else if (e.isNameExpr()) {
+            name = e.asNameExpr().getNameAsString();
+        }
+        return name;
+    }
+
+    /**
+     * A handler that receives its state must not also fetch or declare it.
+     * Bodies in the old style ({@code final Repository repository =
+     * _engine.<Repository>getApplicationState(message);}) are in agents'
+     * memories and older docs; written into a handler that already takes
+     * {@code repository}, they fail javac on a duplicate variable, and in a
+     * processor scaffolded since RUMI-533 on a missing {@code _engine} too.
+     * Refuse up front, naming the fix, rather than minutes later in a build.
+     */
+    private static void refuseStateFetch(String stateType, String body) {
+        if (stateType != null && body != null) {
+            boolean fetches = false;
+            try {
+                final BlockStmt parsed = StaticJavaParser.parseBlock("{" + body + "}");
+                fetches = parsed.findAll(VariableDeclarator.class).stream()
+                              .anyMatch(v -> "repository".equals(v.getNameAsString()))
+                          || parsed.findAll(MethodCallExpr.class).stream()
+                              .anyMatch(c -> "getApplicationState".equals(c.getNameAsString()));
+            } catch (Exception unparsable) {
+                // An unparsable body is reported by the caller's own parse step;
+                // only a real declaration or call is refused here, never a comment.
+            }
+            if (fetches) {
+                throw new IllegalArgumentException(
+                    "this handler receives the service state as its 'repository' parameter (" + stateType
+                    + " repository); use it directly. Remove the line that declares 'repository' or calls "
+                    + "getApplicationState from the body.");
+            }
+        }
+    }
+
+    private static MethodDeclaration buildHandlerMethod(String methodName, String messageType, String stateType, String body) {
         MethodDeclaration method = new MethodDeclaration();
         method.setName(methodName);
         method.setType(new VoidType());
@@ -415,6 +527,13 @@ public final class JavaSourceEditor {
         p.addModifier(Modifier.Keyword.FINAL);
         NodeList<Parameter> params = new NodeList<>();
         params.add(p);
+        if (stateType != null) {
+            Parameter state = new Parameter();
+            state.setName("repository");
+            state.setType(new ClassOrInterfaceType(null, stateType));
+            state.addModifier(Modifier.Keyword.FINAL);
+            params.add(state);
+        }
         method.setParameters(params);
 
         BlockStmt blockStmt = new BlockStmt();

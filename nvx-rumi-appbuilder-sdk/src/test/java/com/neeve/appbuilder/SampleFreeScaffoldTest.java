@@ -247,7 +247,9 @@ public class SampleFreeScaffoldTest {
         final String roe = read(appRoot, "test-samples-roe/src/main/models/com/example/samples/roe/messages.xml");
         assertTrue(roe.contains("name=\"ProcessorEchoRequest\"") && roe.contains("name=\"ProcessorEchoResponse\""));
         final String processorMain = read(appRoot, "test-samples-processor/src/main/java/com/example/samples/processor/Main.java");
-        assertTrue(processorMain.contains("onProcessorEchoRequest(final ProcessorEchoRequest request)"));
+        assertTrue("RUMI-533: the sample handler receives the Repository",
+                   processorMain.replaceAll("\\s+", " ")
+                       .contains("onProcessorEchoRequest(final ProcessorEchoRequest request, final Repository repository)"));
         final String webMain = read(appRoot,
             "test-samples-webservice/src/main/java/com/example/samples/webservice/resources/WebMain.java");
         assertFalse("endpoints are added by command now", webMain.contains("/echo"));

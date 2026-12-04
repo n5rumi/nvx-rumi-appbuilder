@@ -114,18 +114,23 @@ public class HandlerIntrospectorTest {
         assertTrue(HandlerIntrospector.listHandlers(appRoot, "feeder").isEmpty());
     }
 
+    /**
+     * RUMI-533: the message is the FIRST parameter. A state-replication
+     * handler takes the state root as its second, so a two-parameter handler
+     * is the normal case, not an atypical one to report without a type.
+     */
     @Test
-    public void listHandlers_nullMessageTypeForZeroOrMultipleParams() throws Exception {
+    public void listHandlers_messageTypeIsTheFirstParameter_nullOnlyWithNone() throws Exception {
         writeMainJava("feeder",
             "package com.example.trading.feeder;\n" +
             "public class Main {\n" +
             "    @EventHandler public final void noParams() {}\n" +
-            "    @EventHandler public final void twoParams(String a, int b) {}\n" +
+            "    @EventHandler public final void withState(final Order message, final Repository repository) {}\n" +
             "}\n");
         List<HandlerDef> handlers = HandlerIntrospector.listHandlers(appRoot, "feeder");
         assertEquals(2, handlers.size());
         assertNull(handlers.get(0).getMessageType());
-        assertNull(handlers.get(1).getMessageType());
+        assertEquals("Order", handlers.get(1).getMessageType());
     }
 
     @Test
