@@ -456,8 +456,9 @@ Rules that fail silently if broken:
 - ⚠️ **A test's cleanup kills only what that test started.** The smoke's EXIT trap was
   `pkill -9 -f "com.neeve.server.Main\|rumi_appbuilder_mcp"`. On macOS `\|` is not alternation,
   so it matched nothing and leaked the service it meant to kill; where it does match, it kills
-  **every** Rumi container on the box, other sessions' included. It now kills by the run's own
-  install prefix.
+  **every** Rumi container on the box, other sessions' included. All three install smokes now
+  kill by the run's own install prefix (REST) or module plus port (MCP, whose command line
+  does not carry the prefix), and the bundle smoke inspects only processes it started.
 
 ## ⚠️ Two release gates, neither with a skip flag
 

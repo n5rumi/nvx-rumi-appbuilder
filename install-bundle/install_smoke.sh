@@ -66,13 +66,17 @@ fi
 # orchestration contract.
 
 PREFIX="$(mktemp -d)"
+readonly REST_MATCH="${PREFIX}/rumi-appbuilder-rest"
+readonly MCP_MATCH="rumi_appbuilder_mcp.*--port ${MCP_PORT}"
 cleanup() {
     # Only what THIS run installed: every process it started carries ${PREFIX}
     # in its command line (the REST JVM via -DNVROOT and its classpath, checked
-    # on a leaked one; the MCP via its install path). A pattern on the main class instead would kill every
+    # on a leaked one). The MCP's does not: its venv python resolves to the
+    # system interpreter, so it is matched by module and this run's port. A pattern on the main class instead would kill every
     # Rumi container on the machine (and \| is not alternation in macOS pkill,
     # so it also matched nothing and leaked the service it meant to kill).
     pkill -9 -f "${PREFIX}/" 2>/dev/null || true
+    pkill -9 -f "${MCP_MATCH}" 2>/dev/null || true
     rm -rf "${PREFIX}"
 }
 trap cleanup EXIT
@@ -91,18 +95,29 @@ curl -fsS -m 5 "http://127.0.0.1:${REST_PORT}/health" >/dev/null \
 # on (REST's HTTP port and Rumi acceptor, the MCP's port) may be bound beyond
 # loopback. [::1] is loopback too.
 command -v lsof >/dev/null || { echo "FAIL: lsof is needed to check the bind address"; exit 1; }
+# The pid must be THIS run's process (its command line matches), not whatever
+# else happens to hold the port.
+own_listener_on() {
+    local port="$1" match="$2" candidate
+    for candidate in $(lsof -nP -t -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null || true); do
+        if ps -o command= -p "${candidate}" | grep -Eq -- "${match}"; then
+            echo "${candidate}"; return 0
+        fi
+    done
+    return 0
+}
 assert_loopback_only() {
-    local label="$1" port="$2" pid listeners
+    local label="$1" port="$2" match="$3" pid listeners
     echo "==> Confirming ${label} listens on loopback only"
-    pid="$(lsof -nP -t -iTCP:"${port}" -sTCP:LISTEN | head -1)"
-    [[ -n "${pid}" ]] || { echo "FAIL: nothing listening on ${port}"; exit 1; }
+    pid="$(own_listener_on "${port}" "${match}")"
+    [[ -n "${pid}" ]] || { echo "FAIL: this run's ${label} is not listening on ${port}"; exit 1; }
     listeners="$(lsof -nP -a -p "${pid}" -iTCP -sTCP:LISTEN | awk 'NR>1 {print $9}')"
     echo "${listeners}" | sed 's/^/    /'
     if echo "${listeners}" | grep -Eqv '^(127\.0\.0\.1|\[::1\]):'; then
         echo "FAIL: ${label} listens beyond loopback"; exit 1
     fi
 }
-assert_loopback_only "REST" "${REST_PORT}"
+assert_loopback_only "REST" "${REST_PORT}" "${REST_MATCH}"
 
 echo "==> Installing MCP into ${PREFIX}, wired to REST on ${REST_PORT}"
 "${MCP_MODULE}/install/install_template.sh" \
@@ -114,7 +129,7 @@ echo "==> Installing MCP into ${PREFIX}, wired to REST on ${REST_PORT}"
 python3 -c "import socket; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1', ${MCP_PORT})); s.close()" \
     || { echo "FAIL: MCP port ${MCP_PORT} not listening"; exit 1; }
 
-assert_loopback_only "MCP" "${MCP_PORT}"
+assert_loopback_only "MCP" "${MCP_PORT}" "${MCP_MATCH}"
 
 echo "==> Confirming MCP-configured REST URL"
 grep -q "RUMI_APPBUILDER_REST_URL=http://127.0.0.1:${REST_PORT}" \
@@ -128,14 +143,15 @@ echo "==> Uninstalling MCP then REST (reverse order)"
 # The uninstall stops REST with xvm.sh, which reaches it through discovery and
 # the acceptor, both on loopback now: prove the stop worked before the EXIT
 # trap's pkill could hide a hang.
-# A graceful stop may still be closing Jetty when the uninstall returns, so
-# give it a bounded moment before calling it a failure.
+# The PROCESS must exit, not just the HTTP port close: Jetty can stop while
+# the container hangs with its acceptor open. A graceful stop may still be
+# finishing when the uninstall returns, so allow it a bounded moment.
 for _ in $(seq 1 30); do
-    lsof -nP -iTCP:"${REST_PORT}" -sTCP:LISTEN >/dev/null 2>&1 || break
+    pgrep -f "${REST_MATCH}" >/dev/null 2>&1 || break
     sleep 0.5
 done
-if lsof -nP -iTCP:"${REST_PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "FAIL: REST still listening on ${REST_PORT} 15 s after uninstall (stop did not reach it)"; exit 1
+if pgrep -f "${REST_MATCH}" >/dev/null 2>&1; then
+    echo "FAIL: REST process still running 15 s after uninstall (stop did not reach it)"; exit 1
 fi
 [[ -d "${PREFIX}/rumi-appbuilder-rest/data" ]] || { echo "FAIL: REST data/ removed without --purge"; exit 1; }
 [[ -d "${PREFIX}/rumi-appbuilder-mcp/data"  ]] || { echo "FAIL: MCP data/ removed without --purge"; exit 1; }
