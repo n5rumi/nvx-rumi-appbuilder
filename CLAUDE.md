@@ -446,10 +446,12 @@ Rules that fail silently if broken:
   `RUMI_APPBUILDER_REST_HOST`) and the Rumi acceptor (`RUMI_APPBUILDER_ACCEPTOR_HOST`). It is a
   local tool, and every consumer reaches it on loopback: the Dev MCP's
   default `RUMI_APPBUILDER_REST_URL`, the bundle and MCP installers, and the Sutra and Support
-  agent installers. Do not widen it to a network interface.
+  agent installers. Do not widen it to a network interface. ⚠️ The acceptor default is not
+  profile-scoped: a profile whose discovery spans hosts must set `RUMI_APPBUILDER_ACCEPTOR_HOST`,
+  or remote admin cannot connect.
 - The default lives in **two** places, `conf/config.xml` and `Main.DEFAULT_HOST`;
   `LoopbackDefaultTest` checks both. `install-bundle/install_smoke.sh` checks the live sockets
-  (every listener on `127.0.0.1`), and that the uninstall's `xvm.sh stop`, which reaches the
+  (every listener of the installed REST and MCP processes on loopback), and that the uninstall's `xvm.sh stop`, which reaches the
   process through discovery and the acceptor, still stops it.
 - ⚠️ **A test's cleanup kills only what that test started.** The smoke's EXIT trap was
   `pkill -9 -f "com.neeve.server.Main\|rumi_appbuilder_mcp"`. On macOS `\|` is not alternation,

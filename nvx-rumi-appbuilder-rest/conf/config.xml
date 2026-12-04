@@ -49,7 +49,11 @@
             <acceptors>
                 <!-- Loopback too (RUMI-532): the admin client that stops the
                      service (xvm.sh stop) finds it by discovery, which the
-                     standalone profile already binds to 127.0.0.1. -->
+                     standalone profile already binds to 127.0.0.1. This default
+                     is not profile-scoped: a profile whose discovery spans
+                     hosts (a Rumi private cloud) must set
+                     RUMI_APPBUILDER_ACCEPTOR_HOST, or remote admin cannot
+                     connect. -->
                 <acceptor descriptor="tcp://${RUMI_APPBUILDER_ACCEPTOR_HOST::127.0.0.1}:${RUMI_APPBUILDER_ACCEPTOR_PORT::0}"/>
             </acceptors>
             <apps>

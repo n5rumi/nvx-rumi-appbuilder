@@ -1668,7 +1668,7 @@ command connects to does too.
 Two habits made the change safe. The default is checked where it is
 *declared*: `config.xml` and the code fallback, which had to agree and
 previously could drift apart unnoticed. And it is checked where it *takes
-effect*: the install smoke reads the sockets of a really installed service,
+effect*: the install smoke reads the sockets of the really installed REST and MCP processes,
 then proves `xvm.sh stop` still reaches the process over the loopback-only
 acceptor before cleanup's `pkill` could hide a hang. A test that only reads
 configuration would have passed on a service that could no longer be stopped.
