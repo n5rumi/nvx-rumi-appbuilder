@@ -50,6 +50,16 @@ public class AppParamsRequestDefaultsTest {
     }
 
     @Test
+    public void aBlankVersionIsTreatedAsUnset() {
+        ApplicationBuilder.AppParams params = request(" ", "").toSdk();
+        assertEquals(BuildVersions.rumiVersion(), params.getRumiVersion());
+        assertEquals(BuildVersions.rumiVersion(), params.getRumiBindingsVersion());
+        ApplicationBuilder.AppParams mgmt = new AppParamsRequest("demo", System.getProperty("java.io.tmpdir"), "com.demo",
+                                                                 "com.demo", "demo", null, null, "", null, null, null, null, null).toSdk();
+        assertEquals(BuildVersions.managementVersion(), mgmt.getRumiMgmtVersion());
+    }
+
+    @Test
     public void anExplicitRumiVersionIsKept() {
         ApplicationBuilder.AppParams params = request("4.0.640", null).toSdk();
         assertEquals("4.0.640", params.getRumiVersion());

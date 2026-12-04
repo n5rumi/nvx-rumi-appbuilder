@@ -95,13 +95,20 @@ if [[ ! -x "${VENV}/bin/python" ]]; then
   "${VENV}/bin/pip" -q install -e "${REPO_DIR}/nvx-rumi-appbuilder-mcp"
 fi
 
+# Read the pin once, before anything scaffolds. drive_tools.py checks that an
+# app created WITHOUT rumi_version defaults to it (RUMI-534); the apply_model
+# build passes it explicitly. Neither has a fallback, so a missing value fails.
+RUMI_VERSION="$("${MVN}" -q -B -Dstyle.color=never -N -DforceStdout \
+  help:evaluate -Dexpression=nvx.rumi.version -f "${REPO_DIR}/pom.xml" | tr -d '\r' | sed 's/\x1b\[[0-9;]*m//g' | tail -1)"
+[[ "${RUMI_VERSION}" =~ ^[0-9][0-9A-Za-z.+_-]*$ ]] \
+  || { echo "nvx.rumi.version resolved to '${RUMI_VERSION}', which is not a version"; exit 1; }
+export RUMI_VERSION
+
 say "Driving the real MCP tools against the real service"
 BASE="${BASE_URL}" "${VENV}/bin/python" "${REPO_DIR}/ci/mcp-e2e/drive_tools.py"
 
 say "Building a model through apply_model, then compiling the generated app"
-RUMI_VERSION="$("${MVN}" -q -B -Dstyle.color=never -N -DforceStdout \
-  help:evaluate -Dexpression=nvx.rumi.version -f "${REPO_DIR}/pom.xml" | tr -d '\r' | sed 's/\x1b\[[0-9;]*m//g' | tail -1)"
-APP="$(BASE="${BASE_URL}" RUMI_VERSION="${RUMI_VERSION}" \
+APP="$(BASE="${BASE_URL}" \
   "${VENV}/bin/python" "${REPO_DIR}/ci/mcp-e2e/build_model_and_compile.py" 2>/dev/null | tail -1)"
 # `test`, not `package`: package pulls the xar plugin, which is not what this
 # check is about (ci/verify-generated-app.sh does the same for the same reason).

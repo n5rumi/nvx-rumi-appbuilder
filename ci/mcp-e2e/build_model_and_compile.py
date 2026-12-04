@@ -20,7 +20,7 @@ async def main():
         return r[1] if isinstance(r, tuple) else r
 
     await call("create_app", app_name="demo", app_dir=d, package_name="com.demo",
-               group_id="com.demo", artifact_prefix="demo", rumi_version=os.environ.get("RUMI_VERSION", "4.0.660"))
+               group_id="com.demo", artifact_prefix="demo", rumi_version=os.environ["RUMI_VERSION"])
     root = os.path.join(d, "demo-demo")
     await call("add_service", app_root=root, name="proc", type="processor",
                clustered=False, partitions=1)

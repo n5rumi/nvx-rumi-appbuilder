@@ -90,7 +90,7 @@ public final class AppParamsRequest {
      * had to supply one went searching the docs and picked 4.0.4.
      */
     public ApplicationBuilder.AppParams toSdk() {
-        final String rumi = rumiVersion != null ? rumiVersion : BuildVersions.rumiVersion();
+        final String rumi = isUnset(rumiVersion) ? BuildVersions.rumiVersion() : rumiVersion.trim();
         return new ApplicationBuilder.AppParams(
             appName,
             appDir,
@@ -98,14 +98,24 @@ public final class AppParamsRequest {
             groupId,
             artifactPrefix,
             rumi,
-            rumiBindingsVersion != null ? rumiBindingsVersion : rumi,
-            rumiMgmtVersion != null ? rumiMgmtVersion : BuildVersions.managementVersion(),
+            isUnset(rumiBindingsVersion) ? rumi : rumiBindingsVersion.trim(),
+            isUnset(rumiMgmtVersion) ? BuildVersions.managementVersion() : rumiMgmtVersion.trim(),
             encodingType != null ? ApplicationBuilder.EncodingType.valueOf(encodingType.toUpperCase()) : ApplicationBuilder.EncodingType.QUARK,
             messagingProvider != null ? ApplicationBuilder.MessagingProvider.valueOf(messagingProvider.toUpperCase()) : ApplicationBuilder.MessagingProvider.ACTIVEMQ,
             buildTool != null ? ApplicationBuilder.BuildTool.valueOf(buildTool.toUpperCase()) : ApplicationBuilder.BuildTool.MAVEN,
             includeSamples == null || includeSamples,
             artifactId
         );
+    }
+
+    /**
+     * Blank counts as unset. An agent fills an optional string with {@code ""}
+     * as readily as it leaves it out, and a blank version passes the SDK's null
+     * check, scaffolds {@code <nvx.rumi.version></nvx.rumi.version>}, and fails
+     * only at the generated app's first build.
+     */
+    private static boolean isUnset(final String version) {
+        return version == null || version.trim().isEmpty();
     }
 
     public String getAppName() { return appName; }
