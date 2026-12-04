@@ -123,7 +123,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
         package_name: str,
         group_id: str,
         artifact_prefix: str,
-        rumi_version: str,
+        rumi_version: str | None = None,
         rumi_bindings_version: str | None = None,
         rumi_mgmt_version: str | None = None,
         encoding_type: str = "QUARK",
@@ -168,6 +168,12 @@ def build_server(base_url: str | None = None) -> FastMCP:
         verification step rather than a preview; `cloud` is the real deployment.
         The generated README states all three. Never call the in-process runner
         "local".
+
+        rumi_version is OPTIONAL and defaults to the Rumi version this App
+        Builder was built against, which is the one its templates and release
+        gates are proven on. Leave it unset unless the app must match an
+        existing Rumi deployment; do not go looking for a version in the docs.
+        rumi_bindings_version follows rumi_version when unset.
 
         rumi_mgmt_version is OPTIONAL and defaults to the Rumi Management
         version this App Builder was built against, which is a published one.

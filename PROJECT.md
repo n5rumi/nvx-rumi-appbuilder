@@ -1354,3 +1354,23 @@ that is the authority. The defect was found by the CLI developer, proving
 something unrelated in a clean-room run, which is the usual way: a path that
 only fails from somewhere other than where the author stands is invisible to
 the author.
+
+### The question with no right answer (RUMI-534)
+
+`create_app` required a `rumi_version` and gave no hint what to put there. A
+person would ask a colleague. A clean-room agent went searching the docs, found
+a version number in an old example, and scaffolded against Rumi 4.0.4. That app
+would have compiled against a Rumi from years ago, while every template was
+written and gated against the current milestone.
+
+The App Builder already knew the right answer: it was built against one Rumi
+version, and both release gates prove the templates on exactly that version.
+RUMI-443 had made the Management version default to the build's own pin for the
+same reason. The Rumi version now does too, read from the same `BuildVersions`
+resource, and the tool description says so in so many words: leave it unset,
+and don't go looking.
+
+The lesson is about required parameters. **A required argument the caller cannot
+know is not a safety measure, it is an invitation to guess.** When the system
+already holds a better answer than any caller could invent, make that the
+default and say where it came from.

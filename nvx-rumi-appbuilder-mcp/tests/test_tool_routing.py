@@ -106,6 +106,24 @@ async def test_create_app_is_sample_free_by_default(mcp) -> None:
 
 
 @respx.mock
+async def test_create_app_without_rumi_version_leaves_the_default_to_rest(mcp) -> None:
+    """RUMI-534: the default lives in REST (BuildVersions), so MCP sends null."""
+    route = respx.post(f"{BASE}/v1/apps").mock(
+        return_value=httpx.Response(200, json={"appName": "trading"})
+    )
+    await _call(
+        mcp,
+        "create_app",
+        app_name="trading",
+        app_dir="/ws",
+        package_name="com.example.trading",
+        group_id="com.example",
+        artifact_prefix="acme",
+    )
+    assert json.loads(route.calls.last.request.content)["rumiVersion"] is None
+
+
+@respx.mock
 async def test_create_app_can_opt_back_into_samples(mcp) -> None:
     route = respx.post(f"{BASE}/v1/apps").mock(
         return_value=httpx.Response(200, json={"appName": "trading"})

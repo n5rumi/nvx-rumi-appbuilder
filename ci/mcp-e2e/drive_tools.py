@@ -32,10 +32,19 @@ async def main():
         os.makedirs(root, exist_ok=True)
         app = await call(mcp, "create_app", app_name="e2e", app_dir=root,
                          package_name="com.e2e", group_id="com.e2e",
-                         artifact_prefix="e2e", rumi_version=os.environ.get("RUMI_VERSION", "4.0.660"))
+                         artifact_prefix="e2e")
         # create_app puts the app in <app_dir>/<artifact_prefix>-<app_name>.
         root = os.path.join(root, "e2e-e2e")
         check("create_app", os.path.isfile(os.path.join(root, ".rumi")), str(app)[:120])
+        # RUMI-534: no rumi_version given, so MCP sends null and REST must
+        # default it to the version this App Builder was built against.
+        with open(os.path.join(root, "pom.xml")) as f:
+            pom = f.read()
+        want = os.environ["RUMI_VERSION"]
+        check("create_app defaults rumi_version",
+              f"<nvx.rumi.version>{want}</nvx.rumi.version>" in pom
+              and f"<nvx.rumi.bindings.version>{want}</nvx.rumi.bindings.version>" in pom,
+              f"expected {want} in the generated pom")
 
         await call(mcp, "add_service", app_root=root, name="proc", type="processor",
                    clustered=False, partitions=1)

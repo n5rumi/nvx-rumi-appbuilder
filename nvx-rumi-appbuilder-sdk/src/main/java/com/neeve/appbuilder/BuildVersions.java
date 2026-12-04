@@ -96,7 +96,12 @@ public final class BuildVersions {
         return require(MGMT_KEY);
     }
 
-    /** The Rumi version this builder was built against. */
+    /**
+     * The Rumi version this builder was built against, which is also what
+     * REST {@code create_app} scaffolds with when the caller names none
+     * (RUMI-534): it is the version the templates and both release gates were
+     * proven on.
+     */
     public static String rumiVersion() {
         return require(RUMI_KEY);
     }

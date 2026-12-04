@@ -140,6 +140,21 @@ def test_create_app_describes_the_management_version_default():
     )
 
 
+def test_create_app_rumi_version_is_optional_and_says_what_it_defaults_to():
+    """RUMI-534: rumi_version was required, with nothing to say what to pass.
+
+    A clean-room agent went searching the docs for a version and picked 4.0.4.
+    It now defaults (in REST) to the version this App Builder was built on, and
+    the description has to say so, or an agent still goes looking.
+    """
+    fn = _tool("create_app").fn
+    params = inspect.signature(fn).parameters
+    assert params["rumi_version"].default is None, "rumi_version must be optional"
+    flat = " ".join(_description("create_app").split())
+    assert "rumi_version is OPTIONAL" in flat, "nothing tells the caller it can be left unset"
+    assert "built against" in flat, "the description must say what the default is"
+
+
 def test_add_config_fragment_describes_the_replace_behaviour():
     """RUMI-442: it used to append a second same-named fragment, silently.
 
