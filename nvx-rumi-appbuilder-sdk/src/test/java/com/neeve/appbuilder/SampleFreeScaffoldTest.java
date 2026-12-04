@@ -297,17 +297,24 @@ public class SampleFreeScaffoldTest {
     }
 
     /**
-     * RUMI-535: the CLI refuses a relative {@code -a} ("must be an absolute
-     * path"), so {@code -a .} failed the first time anyone pasted it, and
-     * readers passed the module folder where the short service name belongs.
+     * RUMI-535: the CLI requires {@code -a} and refuses a relative one ("must
+     * be an absolute path"), so {@code -a .} failed the first time anyone
+     * pasted it, and two {@code get} commands carried no {@code -a} at all.
+     * A text check, not a run: every {@code rumi dev} command the README shows,
+     * in a code block or inline, must name the app root as {@code -a "$PWD"}.
      */
     @Test
-    public void theReadmeCommandsRunAsPastedFromTheAppRoot() throws Exception {
+    public void everyReadmeRumiDevCommandNamesTheAppRootAbsolutely() throws Exception {
+        final java.util.regex.Pattern command = java.util.regex.Pattern.compile("rumi dev [a-z-]+ [a-z]+[^`\\n]*");
         for (boolean samples : new boolean[] {true, false}) {
             final String readme = read(scaffoldAllServiceTypes(samples), "README.md");
-            assertFalse("samples=" + samples + ": a relative -a is refused by the CLI",
-                        readme.contains(" -a . ") || readme.contains(" -a .\n"));
-            assertTrue("samples=" + samples, readme.contains("-a \"$PWD\""));
+            final java.util.regex.Matcher m = command.matcher(readme);
+            int seen = 0;
+            while (m.find()) {
+                seen++;
+                assertTrue("samples=" + samples + ": " + m.group(), m.group().contains("-a \"$PWD\""));
+            }
+            assertTrue("samples=" + samples + ": no rumi dev commands found", seen > 0);
             assertTrue("samples=" + samples + ": says where service names come from",
                        readme.contains("rumi dev service list -a \"$PWD\""));
         }

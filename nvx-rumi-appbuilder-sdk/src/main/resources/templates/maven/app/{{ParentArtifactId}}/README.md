@@ -59,8 +59,8 @@ the above when you just want to look at the app.
 A webservice's REST endpoints are added by command, and each endpoint's body is
 your code, the way a message handler's is.
 
-Run the commands below from this folder, the app root. `-a` takes the app root
-as an absolute path, which is what `"$PWD"` gives it. A service is named by its
+Run the commands below from this folder, the app root, in bash or zsh. `-a`
+takes the app root as an absolute path, which is what `"$PWD"` gives it. A service is named by its
 **short name**, the `NAME` column of `rumi dev service list -a "$PWD"`, not by its
 module folder:
 
@@ -110,7 +110,7 @@ EOF
 Then `GET /<webservice>/echo?text=hi` and `GET /<processor>/echo?text=hi` each
 echo the text with a count kept in that service's replicated state. A body can
 also do neither, or both, or send a one-way message to a downstream service.
-`rumi dev rest-endpoint get` prints a body back, and `update` replaces it.
+`rumi dev rest-endpoint get <webservice> GET /<path> -a "$PWD"` prints a body back, and `update` replaces it.
 <!-- @sample-end -->
 <!-- @bare-begin -->
 A body does request-reply with the webservice's own engine by injecting a
@@ -123,9 +123,9 @@ rumi dev service-client add <webservice> <service> -a "$PWD"
 rumi dev rest-endpoint add <webservice> GET /<path> -a "$PWD" --body-file my-body.java
 ```
 
-`rumi dev service-client get <webservice> <service>` lists the methods the
-client offers. `rumi dev rest-endpoint get` prints a body back, and `update`
-replaces it.
+`rumi dev service-client get <webservice> <service> -a "$PWD"` lists the
+methods the client offers. `rumi dev rest-endpoint get <webservice> GET /<path> -a "$PWD"`
+prints a body back, and `update` replaces it.
 <!-- @bare-end -->
 
 ### What this surface does and does not cover

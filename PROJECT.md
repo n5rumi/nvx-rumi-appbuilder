@@ -1366,6 +1366,8 @@ never said where to find them.
 
 The fix is boring: `-a "$PWD"`, and point at `rumi dev service list`, whose
 `NAME` column is the name every other command takes. The lesson isn't. **Docs
-that contain commands are code, and they need a test that runs them as
-pasted.** `SampleFreeScaffoldTest` now refuses a relative `-a` in either
-scaffold mode.
+that contain commands are code, and deserve a test.** `SampleFreeScaffoldTest`
+now checks every `rumi dev` command the README shows, in either scaffold mode,
+names the app root as `-a "$PWD"`. It is a text check, not a run: review found
+two `get` commands with no `-a` at all, which a check for the literal `-a .`
+would never have seen.
