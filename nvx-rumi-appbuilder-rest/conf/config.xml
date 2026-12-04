@@ -31,7 +31,12 @@
                 <rumi>
                     <appbuilder>
                         <rest>
-                            <host>${RUMI_APPBUILDER_REST_HOST::0.0.0.0}</host>
+                            <!-- RUMI-532: loopback by default. This is a local tool,
+                                 and every consumer (the Dev
+                                 MCP, the Sutra and Support agents) reaches it on
+                                 127.0.0.1. RUMI_APPBUILDER_REST_HOST overrides it;
+                                 do not expose it on a network interface. -->
+                            <host>${RUMI_APPBUILDER_REST_HOST::127.0.0.1}</host>
                             <port>${RUMI_APPBUILDER_REST_PORT::3200}</port>
                             <!-- Rumi trace framework reads this to set the
                                  level on Tracer.get("rumi.appbuilder.rest")
@@ -42,7 +47,10 @@
                 </rumi>
             </env>
             <acceptors>
-                <acceptor descriptor="tcp://${RUMI_APPBUILDER_ACCEPTOR_HOST::0.0.0.0}:${RUMI_APPBUILDER_ACCEPTOR_PORT::0}"/>
+                <!-- Loopback too (RUMI-532): the admin client that stops the
+                     service (xvm.sh stop) finds it by discovery, which the
+                     standalone profile already binds to 127.0.0.1. -->
+                <acceptor descriptor="tcp://${RUMI_APPBUILDER_ACCEPTOR_HOST::127.0.0.1}:${RUMI_APPBUILDER_ACCEPTOR_PORT::0}"/>
             </acceptors>
             <apps>
                 <app name="appbuilder-rest" autoStart="true"/>

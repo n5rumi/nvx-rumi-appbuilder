@@ -440,6 +440,23 @@ Rules that fail silently if broken:
   (RUMI-460, cause unproven). The release gate runs `RestEndpointTest` in a JVM of its own for that
   reason; do not fold it back into the shared `mvn test`.
 
+## The REST service listens on loopback (RUMI-532)
+
+- **`127.0.0.1` by default**, for both the HTTP port (`rumi.appbuilder.rest.host`, env
+  `RUMI_APPBUILDER_REST_HOST`) and the Rumi acceptor (`RUMI_APPBUILDER_ACCEPTOR_HOST`). It is a
+  local tool, and every consumer reaches it on loopback: the Dev MCP's
+  default `RUMI_APPBUILDER_REST_URL`, the bundle and MCP installers, and the Sutra and Support
+  agent installers. Do not widen it to a network interface.
+- The default lives in **two** places, `conf/config.xml` and `Main.DEFAULT_HOST`;
+  `LoopbackDefaultTest` checks both. `install-bundle/install_smoke.sh` checks the live sockets
+  (every listener on `127.0.0.1`), and that the uninstall's `xvm.sh stop`, which reaches the
+  process through discovery and the acceptor, still stops it.
+- ⚠️ **A test's cleanup kills only what that test started.** The smoke's EXIT trap was
+  `pkill -9 -f "com.neeve.server.Main\|rumi_appbuilder_mcp"`. On macOS `\|` is not alternation,
+  so it matched nothing and leaked the service it meant to kill; where it does match, it kills
+  **every** Rumi container on the box, other sessions' included. It now kills by the run's own
+  install prefix.
+
 ## ⚠️ Two release gates, neither with a skip flag
 
 `ci/release.sh` runs both before publishing anything.

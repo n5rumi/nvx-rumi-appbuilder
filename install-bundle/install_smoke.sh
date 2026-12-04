@@ -67,7 +67,11 @@ fi
 
 PREFIX="$(mktemp -d)"
 cleanup() {
-    pkill -9 -f "com.neeve.server.Main\|rumi_appbuilder_mcp" 2>/dev/null || true
+    # Only what THIS run installed: every process it started carries ${PREFIX}
+    # in its command line. A pattern on the main class instead would kill every
+    # Rumi container on the machine (and \| is not alternation in macOS pkill,
+    # so it also matched nothing and leaked the service it meant to kill).
+    pkill -9 -f "${PREFIX}/" 2>/dev/null || true
     rm -rf "${PREFIX}"
 }
 trap cleanup EXIT
@@ -81,6 +85,18 @@ echo "==> Installing REST into ${PREFIX}"
     --force >/dev/null
 curl -fsS -m 5 "http://127.0.0.1:${REST_PORT}/health" >/dev/null \
     || { echo "FAIL: REST /health"; exit 1; }
+
+# RUMI-532: the REST service is a local tool, so nothing it listens on
+# (the HTTP port and the Rumi acceptor alike) may be bound beyond loopback.
+echo "==> Confirming REST listens on loopback only"
+command -v lsof >/dev/null || { echo "FAIL: lsof is needed to check the bind address"; exit 1; }
+REST_PID="$(lsof -nP -t -iTCP:"${REST_PORT}" -sTCP:LISTEN | head -1)"
+[[ -n "${REST_PID}" ]] || { echo "FAIL: nothing listening on ${REST_PORT}"; exit 1; }
+LISTENERS="$(lsof -nP -a -p "${REST_PID}" -iTCP -sTCP:LISTEN | awk 'NR>1 {print $9}')"
+echo "${LISTENERS}" | sed 's/^/    /'
+if echo "${LISTENERS}" | grep -qv '^127\.0\.0\.1:'; then
+    echo "FAIL: REST listens beyond loopback"; exit 1
+fi
 
 echo "==> Installing MCP into ${PREFIX}, wired to REST on ${REST_PORT}"
 "${MCP_MODULE}/install/install_template.sh" \
@@ -101,6 +117,12 @@ echo "==> Uninstalling MCP then REST (reverse order)"
 "${MCP_MODULE}/install/install_template.sh"  --install-dir "${PREFIX}" --uninstall --force
 "${REST_MODULE}/install/install_template.sh" --install-dir "${PREFIX}" --uninstall --force
 
+# The uninstall stops REST with xvm.sh, which reaches it through discovery and
+# the acceptor, both on loopback now: prove the stop worked before the EXIT
+# trap's pkill could hide a hang.
+if lsof -nP -iTCP:"${REST_PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "FAIL: REST still listening on ${REST_PORT} after uninstall (stop did not reach it)"; exit 1
+fi
 [[ -d "${PREFIX}/rumi-appbuilder-rest/data" ]] || { echo "FAIL: REST data/ removed without --purge"; exit 1; }
 [[ -d "${PREFIX}/rumi-appbuilder-mcp/data"  ]] || { echo "FAIL: MCP data/ removed without --purge"; exit 1; }
 [[ ! -L "${PREFIX}/rumi-appbuilder-rest/current" ]] || { echo "FAIL: REST current/ still present"; exit 1; }
