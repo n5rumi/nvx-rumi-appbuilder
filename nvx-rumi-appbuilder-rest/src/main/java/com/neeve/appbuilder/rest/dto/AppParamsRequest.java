@@ -83,15 +83,22 @@ public final class AppParamsRequest {
         this.artifactId = artifactId;
     }
 
+    /**
+     * RUMI-534: {@code rumiVersion} defaults to the Rumi version this App
+     * Builder was built against, the same way the Management version does
+     * (RUMI-443). It used to be required with no guidance, and an agent that
+     * had to supply one went searching the docs and picked 4.0.4.
+     */
     public ApplicationBuilder.AppParams toSdk() {
+        final String rumi = rumiVersion != null ? rumiVersion : BuildVersions.rumiVersion();
         return new ApplicationBuilder.AppParams(
             appName,
             appDir,
             packageName,
             groupId,
             artifactPrefix,
-            rumiVersion,
-            rumiBindingsVersion != null ? rumiBindingsVersion : rumiVersion,
+            rumi,
+            rumiBindingsVersion != null ? rumiBindingsVersion : rumi,
             rumiMgmtVersion != null ? rumiMgmtVersion : BuildVersions.managementVersion(),
             encodingType != null ? ApplicationBuilder.EncodingType.valueOf(encodingType.toUpperCase()) : ApplicationBuilder.EncodingType.QUARK,
             messagingProvider != null ? ApplicationBuilder.MessagingProvider.valueOf(messagingProvider.toUpperCase()) : ApplicationBuilder.MessagingProvider.ACTIVEMQ,
