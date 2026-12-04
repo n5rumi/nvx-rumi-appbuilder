@@ -37,7 +37,7 @@
              the REST service compiles against it, and the SDK unpacks its
              schemas (x-ddl, x-adml, x-asml) from the matching artifacts at
              build time. A milestone bump is this one line. -->
-        <nvx.rumi.version>4.0.667</nvx.rumi.version>
+        <nvx.rumi.version>4.0.669</nvx.rumi.version>
         <!-- The Rumi Management version a scaffolded app is pinned to when the
              caller does not name one. It reaches runtime through
              nvx-rumi-appbuilder-rest's filtered appbuilder-versions.properties,
