@@ -208,6 +208,18 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.5`.
   activates `nvx-os-parent`'s release-only `enforce-no-snapshots` execution and
   fails every SNAPSHOT build.
 
+## Where an app is (RUMI-531)
+
+- **An app is wherever it was found.** `AppParams.read(appRoot)` records the root it was handed,
+  and `getAppRoot()` / `getAppDir()` return that root and its parent. Never rebuild the location
+  from the `appDir` stored in `.rumi`: it is what the creator typed (the CLI quickstart default is
+  `"."`) or where the app used to be before it was moved, cloned or renamed. Resolving it again
+  makes every write depend on the caller's working directory.
+- `.rumi` still records `appDir`, absolute and normalised for apps created since RUMI-531. Apps
+  created earlier keep whatever was typed (often `"."`), because reading never rewrites the file.
+  So the stored value is informational only, never a location to resolve: `read()` also overwrites
+  the `AppDir` token with the real parent. `AppLocationTest` pins this.
+
 ## Sample-free scaffolds (RUMI-382)
 
 - **Two modes from one template tree.** Templates mark their demo regions inline

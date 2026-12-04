@@ -139,6 +139,19 @@ public class ApplicationBuilder {
         private final Boolean includeSamples;
         private final String appTokenName;
         private final Map<String, String> tokenMap;
+        /**
+         * The app root this record was {@link #read(Path) read} from, or null
+         * for a record built by the constructor (an app not yet on disk).
+         *
+         * <p>When set, it is the ONLY source of the app's location: see
+         * {@link #getAppRoot()}. The {@code appDir} stored in {@code .rumi}
+         * is what the creator typed, so it can be relative ({@code "."} is
+         * the CLI quickstart default) or stale (the app was moved, cloned or
+         * renamed since). Resolving it again would aim every write at a
+         * directory that depends on where the caller happens to stand
+         * (RUMI-531). Transient, so Gson neither writes nor reads it.
+         */
+        private transient Path location;
 
         private static final String CONFIG_FILE_NAME = ".rumi";
         private static final Gson gson = new Gson();
@@ -248,7 +261,10 @@ public class ApplicationBuilder {
                 throw new IllegalArgumentException("Rumi management version cannot be null");
             }
             this.appName = appName;
-            this.appDir = appDir;
+            // Recorded absolute: .rumi is read by tools other than this class,
+            // and a relative value there means nothing once the creator's
+            // working directory is gone (RUMI-531).
+            this.appDir = appDirPath.normalize().toString();
             this.packageName = packageName;
             this.groupId = groupId;
             this.artifactPrefix = artifactPrefix;
@@ -344,21 +360,49 @@ public class ApplicationBuilder {
             if (!Files.exists(configFile)) {
                 throw new IllegalArgumentException(appRoot.toAbsolutePath().normalize() + " is not a valid Rumi application root");
             }
+            AppParams params;
             try (BufferedReader reader = Files.newBufferedReader(configFile)) {
-                return gson.fromJson(reader, ApplicationBuilder.AppParams.class);
+                params = gson.fromJson(reader, ApplicationBuilder.AppParams.class);
             }
+            if (params == null) {
+                // Gson returns null for an empty file (an interrupted write, say).
+                throw new IllegalArgumentException(configFile.toAbsolutePath().normalize() + " is empty or unreadable");
+            }
+            params.location = appRoot.toAbsolutePath().normalize();
+            if (params.tokenMap != null) {
+                // The persisted token map carries the stored appDir too; keep it
+                // in step with getAppDir() so nothing renders the stale value.
+                params.tokenMap.put(TokenUtils.toToken("AppDir"), params.getAppDir());
+            }
+            return params;
         }
 
         public String getAppName() {
             return appName;
         }
 
+        /**
+         * The directory that holds the app root. For a record read from disk
+         * this is the parent of the root it was read from, never the stored
+         * {@code appDir} (see {@link #location}).
+         */
         public String getAppDir() {
-            return appDir;
+            // An app root at a filesystem root (a container mount at "/") has no
+            // parent; the root itself is then the nearest directory there is.
+            return location == null ? appDir
+                : location.getParent() == null ? location.toString()
+                : location.getParent().toString();
         }
 
+        /**
+         * The app root. For a record read from disk this is exactly the root
+         * it was read from, whatever the folder is called now; otherwise it is
+         * derived from {@code appDir} and the parent artifact id.
+         */
         public String getAppRoot() {
-            return Paths.get(getAppDir()).resolve(getTokenMap().get(TokenUtils.toToken("ParentArtifactId"))).toAbsolutePath().normalize().toString();
+            return location != null
+                ? location.toString()
+                : Paths.get(appDir).resolve(getTokenMap().get(TokenUtils.toToken("ParentArtifactId"))).toAbsolutePath().normalize().toString();
         }
 
         public String getPackageName() {
