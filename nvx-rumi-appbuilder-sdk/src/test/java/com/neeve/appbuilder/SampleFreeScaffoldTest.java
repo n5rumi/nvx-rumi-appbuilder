@@ -296,6 +296,23 @@ public class SampleFreeScaffoldTest {
         assertFalse(bare.contains("@sample") || bare.contains("@bare"));
     }
 
+    /**
+     * RUMI-535: the CLI refuses a relative {@code -a} ("must be an absolute
+     * path"), so {@code -a .} failed the first time anyone pasted it, and
+     * readers passed the module folder where the short service name belongs.
+     */
+    @Test
+    public void theReadmeCommandsRunAsPastedFromTheAppRoot() throws Exception {
+        for (boolean samples : new boolean[] {true, false}) {
+            final String readme = read(scaffoldAllServiceTypes(samples), "README.md");
+            assertFalse("samples=" + samples + ": a relative -a is refused by the CLI",
+                        readme.contains(" -a . ") || readme.contains(" -a .\n"));
+            assertTrue("samples=" + samples, readme.contains("-a \"$PWD\""));
+            assertTrue("samples=" + samples + ": says where service names come from",
+                       readme.contains("rumi dev service list -a \"$PWD\""));
+        }
+    }
+
     @Test
     public void aBareProcessorHasNoSampleOperation() throws Exception {
         final Path appRoot = scaffoldAllServiceTypes(false);

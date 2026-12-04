@@ -1354,3 +1354,18 @@ that is the authority. The defect was found by the CLI developer, proving
 something unrelated in a clean-room run, which is the usual way: a path that
 only fails from somewhere other than where the author stands is invisible to
 the author.
+
+### A README you could not paste (RUMI-535)
+
+The generated README showed every command with `-a .`, and the `rumi` CLI
+refuses a relative app root with "must be an absolute path". So the first
+command a new user pasted failed, from the right folder, exactly as written.
+Readers also put the module folder (`demo-demo-web`) where the short service
+name (`web`) belongs, because the README said "the service names you chose" and
+never said where to find them.
+
+The fix is boring: `-a "$PWD"`, and point at `rumi dev service list`, whose
+`NAME` column is the name every other command takes. The lesson isn't. **Docs
+that contain commands are code, and they need a test that runs them as
+pasted.** `SampleFreeScaffoldTest` now refuses a relative `-a` in either
+scaffold mode.
