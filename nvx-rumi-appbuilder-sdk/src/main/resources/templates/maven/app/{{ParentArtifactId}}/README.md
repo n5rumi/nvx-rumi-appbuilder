@@ -59,9 +59,18 @@ the above when you just want to look at the app.
 A webservice's REST endpoints are added by command, and each endpoint's body is
 your code, the way a message handler's is.
 
+Run the commands below from this folder, the app root, in bash or zsh. `-a`
+takes the app root as an absolute path, which is what `"$PWD"` gives it. A service is named by its
+**short name**, the `NAME` column of `rumi dev service list -a "$PWD"`, not by its
+module folder:
+
+```bash
+rumi dev service list -a "$PWD"
+```
+
 <!-- @sample-begin -->
 Scaffolded with samples, a webservice and a processor carry everything needed
-for one endpoint of each request-reply kind. Below, `<webservice>` and `<processor>` are the service names you chose,
+for one endpoint of each request-reply kind. Below, `<webservice>` and `<processor>` are those short service names,
 `<ws-package>` is the webservice's package suffix (`order-gateway` becomes
 `order.gateway`), and `<Processor>` is the processor's name in PascalCase
 (`order-processor` becomes `OrderProcessor`).
@@ -71,7 +80,7 @@ has an `EchoRequest` message and a handler that answers it, so the endpoint only
 injects the request:
 
 ```bash
-rumi dev rest-endpoint add <webservice> GET /<webservice>/echo -a . --body-file - <<'EOF'
+rumi dev rest-endpoint add <webservice> GET /<webservice>/echo -a "$PWD" --body-file - <<'EOF'
 final {{AppPackageName}}.<ws-package>.messages.EchoRequest request =
     RestJson.read(uri, null, {{AppPackageName}}.<ws-package>.messages.EchoRequest.create());
 final {{AppPackageName}}.<ws-package>.messages.EchoResponse response =
@@ -86,8 +95,8 @@ in its `api.xml`. Calling it from the webservice needs the processor's client
 first, which this adds along with its dependency and configuration:
 
 ```bash
-rumi dev service-client add <webservice> <processor> -a .
-rumi dev rest-endpoint add <webservice> GET /<processor>/echo -a . --body-file - <<'EOF'
+rumi dev service-client add <webservice> <processor> -a "$PWD"
+rumi dev rest-endpoint add <webservice> GET /<processor>/echo -a "$PWD" --body-file - <<'EOF'
 final {{AppPackageName}}.roe.<Processor>EchoRequest request =
     RestJson.read(uri, null, {{AppPackageName}}.roe.<Processor>EchoRequest.create());
 try {
@@ -101,7 +110,7 @@ EOF
 Then `GET /<webservice>/echo?text=hi` and `GET /<processor>/echo?text=hi` each
 echo the text with a count kept in that service's replicated state. A body can
 also do neither, or both, or send a one-way message to a downstream service.
-`rumi dev rest-endpoint get` prints a body back, and `update` replaces it.
+`rumi dev rest-endpoint get <webservice> GET /<path> -a "$PWD"` prints a body back, and `update` replaces it.
 <!-- @sample-end -->
 <!-- @bare-begin -->
 A body does request-reply with the webservice's own engine by injecting a
@@ -110,13 +119,13 @@ To call an operation another service declares in its `api.xml`, first give the
 webservice that service's client, then call it from the body:
 
 ```bash
-rumi dev service-client add <webservice> <service> -a .
-rumi dev rest-endpoint add <webservice> GET /<path> -a . --body-file my-body.java
+rumi dev service-client add <webservice> <service> -a "$PWD"
+rumi dev rest-endpoint add <webservice> GET /<path> -a "$PWD" --body-file my-body.java
 ```
 
-`rumi dev service-client get <webservice> <service>` lists the methods the
-client offers. `rumi dev rest-endpoint get` prints a body back, and `update`
-replaces it.
+`rumi dev service-client get <webservice> <service> -a "$PWD"` lists the
+methods the client offers. `rumi dev rest-endpoint get <webservice> GET /<path> -a "$PWD"`
+prints a body back, and `update` replaces it.
 <!-- @bare-end -->
 
 ### What this surface does and does not cover

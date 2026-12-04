@@ -1374,3 +1374,20 @@ The lesson is about required parameters. **A required argument the caller cannot
 know is not a safety measure, it is an invitation to guess.** When the system
 already holds a better answer than any caller could invent, make that the
 default and say where it came from.
+
+### A README you could not paste (RUMI-535)
+
+The generated README showed every command with `-a .`, and the `rumi` CLI
+refuses a relative app root with "must be an absolute path". So the first
+command a new user pasted failed, from the right folder, exactly as written.
+Readers also put the module folder (`demo-demo-web`) where the short service
+name (`web`) belongs, because the README said "the service names you chose" and
+never said where to find them.
+
+The fix is boring: `-a "$PWD"`, and point at `rumi dev service list`, whose
+`NAME` column is the name every other command takes. The lesson isn't. **Docs
+that contain commands are code, and deserve a test.** `SampleFreeScaffoldTest`
+now checks every `rumi dev` command the README shows, in either scaffold mode,
+names the app root as `-a "$PWD"`. It is a text check, not a run: review found
+two `get` commands with no `-a` at all, which a check for the literal `-a .`
+would never have seen.
