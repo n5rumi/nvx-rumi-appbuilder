@@ -23,6 +23,7 @@ package com.neeve.appbuilder;
 
 import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.body.Parameter;
@@ -119,7 +120,8 @@ public final class HandlerIntrospector {
         cu.findAll(MethodDeclaration.class).forEach(method -> {
             if (!hasEventHandlerAnnotation(method)) return;
             String name = method.getNameAsString();
-            String messageType = extractMessageType(method);
+            String messageType = extractMessageType(method,
+                JavaSourceEditor.stateTypeForHandlers(method.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null)));
             String returnType = method.getType().asString();
             int startLine = method.getBegin().map(p -> p.line).orElse(-1);
             out.add(new HandlerDef(name, messageType, returnType, startLine,
@@ -222,17 +224,20 @@ public final class HandlerIntrospector {
     }
 
     /**
-     * Extract the message type from an {@code @EventHandler} method: the
-     * FIRST parameter's type. A state-replication handler takes the service's
-     * state root as an optional second parameter (RUMI-533), and every handler
-     * {@code add_handler} writes for such a service has one, so requiring a
-     * single parameter would hide all of them from the listing and from the
-     * check that refuses to remove a message a handler still takes. Returns
-     * {@code null} only for a method with no parameters.
+     * Extract the message type from an {@code @EventHandler} method. Rumi
+     * dispatches a message to a handler that takes it alone, or, in a
+     * state-replication service, followed by the state root (RUMI-533). So:
+     * one parameter, its type; two, the first, unless the class's state root is
+     * known and the second is not it; anything else, {@code null}. Requiring
+     * exactly one parameter, as this did, hid every handler add_handler writes
+     * for such a service from the listing and from the remove-message check.
      */
-    static String extractMessageType(MethodDeclaration method) {
+    static String extractMessageType(MethodDeclaration method, String stateType) {
         String type = null;
-        if (!method.getParameters().isEmpty()) {
+        final int n = method.getParameters().size();
+        final boolean stateShaped = n == 2
+            && (stateType == null || stateType.equals(method.getParameters().get(1).getType().asString()));
+        if (n == 1 || stateShaped) {
             Parameter p = method.getParameters().get(0);
             type = p.getType().asString();
         }

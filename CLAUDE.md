@@ -291,12 +291,16 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.6`.
   `onX(final X message, final Repository repository)`, and that is the only form we generate
   or teach. **Never generate `_engine.<Repository>getApplicationState(message)`**: it works,
   but it is not how a Rumi handler reads state (Girish, 2026-12-01). `addHandler` adds the
-  parameter when the class carries `@AppHAPolicy(StateReplication)` and a `createState`
-  method, typed as what `createState` returns; anything else (driver, connector,
+  parameter when the `@AppHAPolicy` **value expression** names `StateReplication` (not a text
+  match: a comment saying it must not count) and the `@AppStateFactoryAccessor` method's
+  factory has a `createState`, typed as what that returns; anything else (driver, connector,
   event-sourced, hand-written) gets `message` only. Both are read off the class, never
-  assumed from the service type. The sample handlers use the same form, so the processor
-  template no longer injects `AepEngine` at all. ⚠️ `HandlerIntrospector` takes the message
-  from the **first** parameter: when it required exactly one, every two-parameter handler
+  assumed from the service type. A body that declares `repository` or calls
+  `getApplicationState` is **refused** for such a handler, naming the fix: old-style bodies
+  live in agents' memories and would otherwise fail javac minutes later. The sample handlers
+  use the same form, so the processor template no longer injects `AepEngine` at all.
+  ⚠️ `HandlerIntrospector` reads the message from one parameter, or the first of two when
+  the second is the state root: when it required exactly one, every two-parameter handler
   was listed without a type, and the check that refuses to remove a message a handler still
   takes could not see it. `HandlerStateParameterTest` pins all of this.
 - **Bare keeps the wiring and the javadoc**, and drops only compilable sample

@@ -121,4 +121,54 @@ public class HandlerStateParameterTest {
             assertTrue(service + ": the sample handler takes the Repository", main.contains("final Repository repository)"));
         }
     }
+    @Test
+    public void anOldStyleBodyThatFetchesStateIsRefusedNamingTheFix() throws Exception {
+        TestAppFactory.addProcessor(appRoot, "orders");
+        MessageEditor.addMessage(appRoot, "orders", "Order",
+            List.of(new com.neeve.appbuilder.model.FieldDef("sym", "String", java.util.Map.of())), false);
+        final String before = mainOf("orders");
+        try {
+            JavaSourceEditor.addHandler(appRoot, "orders", "onOrder", "Order",
+                "final Repository repository = _engine.<Repository>getApplicationState(message);", false);
+            fail("expected IllegalArgumentException");
+        }
+        catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("'repository' parameter"));
+        }
+        assertEquals("nothing written", before, mainOf("orders"));
+    }
+
+    private static com.github.javaparser.ast.body.ClassOrInterfaceDeclaration classOf(String source) {
+        return com.github.javaparser.StaticJavaParser.parse(source)
+            .findFirst(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration.class).get();
+    }
+
+    private static final String FACTORY =
+        "    @AppStateFactoryAccessor public IAepApplicationStateFactory f() {\n" +
+        "        return new IAepApplicationStateFactory() { public Repository createState(MessageView v) { return null; } };\n" +
+        "    }\n";
+
+    @Test
+    public void stateReplicationIsReadFromTheAnnotationValueNotItsText() {
+        assertEquals("Repository", JavaSourceEditor.stateTypeForHandlers(classOf(
+            "@AppHAPolicy(value = AepEngine.HAPolicy.StateReplication) class Main {\n" + FACTORY + "}")));
+        assertNull("event sourcing, with StateReplication only in a comment", JavaSourceEditor.stateTypeForHandlers(classOf(
+            "@AppHAPolicy(value = AepEngine.HAPolicy.EventSourcing /* was StateReplication */) class Main {\n" + FACTORY + "}")));
+        assertNull("no state factory accessor", JavaSourceEditor.stateTypeForHandlers(classOf(
+            "@AppHAPolicy(AepEngine.HAPolicy.StateReplication) class Main {\n" +
+            "    static class Helper { Foo createState() { return null; } }\n}")));
+    }
+
+    @Test
+    public void aSecondParameterThatIsNotTheStateIsNotAHandlerShape() {
+        final String cls = "@AppHAPolicy(value = AepEngine.HAPolicy.StateReplication) class Main {\n" + FACTORY +
+            "    @EventHandler public void a(Order o, Repository r) {}\n" +
+            "    @EventHandler public void b(Order o, Context c) {}\n" +
+            "    @EventHandler public void c(Order o, Repository r, int x) {}\n}";
+        final java.util.List<HandlerDef> handlers =
+            HandlerIntrospector.parseHandlers(com.github.javaparser.StaticJavaParser.parse(cls));
+        assertEquals("Order", handlers.get(0).getMessageType());
+        assertNull(handlers.get(1).getMessageType());
+        assertNull(handlers.get(2).getMessageType());
+    }
 }

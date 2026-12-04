@@ -291,7 +291,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
         imports: list[str] | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Add an @EventHandler method. body is the Java method body (without braces); None inserts an empty TODO body. The handler's parameters are `message` (the handled message) and, in a state-replication service (a processor or webservice), `repository`: the service's replicated state root, which Rumi passes in. Read and mutate state through `repository` in the body; do not fetch it from the engine. Services without replicated state (driver, connector) get `message` only. The handled message type and any OTHER type from the app's own models that the body names are imported for you, resolved from the models so nothing is guessed -- a request handler that builds a <Service>Response needs no action. imports is for types outside the models the body uses (a java.util collection, say), same contract as add_rest_endpoint."""
+        """Add an @EventHandler method. body is the Java method body (without braces); None inserts an empty TODO body. The handler's parameters are `message` (the handled message) and, when the service class is state-replicated and declares its state factory (a scaffolded processor or webservice is), `repository`: the service's replicated state root, which Rumi passes in. Read and mutate state through `repository` in the body; do not fetch it from the engine (a body that declares `repository` or calls getApplicationState is refused). Other services (driver, connector) get `message` only; get_handler shows the signature written. The handled message type and any OTHER type from the app's own models that the body names are imported for you, resolved from the models so nothing is guessed -- a request handler that builds a <Service>Response needs no action. imports is for types outside the models the body uses (a java.util collection, say), same contract as add_rest_endpoint."""
         return rest.post(
             f"/v1/services/{service}/handlers",
             params={"app_root": app_root, "dry_run": str(dry_run).lower()},
@@ -311,7 +311,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
         body: str,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Replace an existing @EventHandler method's body, leaving its signature and the rest of the file untouched. This is how you change what a handler does - do not edit Main.java by hand. Idempotent; an unchanged body is a no-op. Rejects a body that does not parse and leaves the file as it was. body is the Java method body without braces; "" empties the handler."""
+        """Replace an existing @EventHandler method's body, leaving its signature and the rest of the file untouched. This is how you change what a handler does - do not edit Main.java by hand. Idempotent; an unchanged body is a no-op. Rejects a body that does not parse and leaves the file as it was. body is the Java method body without braces; "" empties the handler. The body can use only the parameters the handler already declares: `repository` exists only in a handler whose signature takes it (handlers added before App Builder 1.0.29 take `message` alone). To give such a handler the state parameter, remove it and add it again with add_handler."""
         return rest.put(
             f"/v1/services/{service}/handlers/{method}",
             params={"app_root": app_root, "dry_run": str(dry_run).lower()},

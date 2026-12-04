@@ -29,6 +29,10 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.MarkerAnnotationExpr;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.MemberValuePair;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.Name;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
@@ -144,7 +148,9 @@ public final class JavaSourceEditor {
             cu.addImport(explicit);
         }
 
-        MethodDeclaration method = buildHandlerMethod(methodName, messageType, stateTypeForHandlers(clazz), body);
+        final String stateType = stateTypeForHandlers(clazz);
+        refuseStateFetch(stateType, body);
+        MethodDeclaration method = buildHandlerMethod(methodName, messageType, stateType, body);
         clazz.addMember(method);
         // LexicalPreservingPrinter setup happens in parse() before any
         // modification. Calling setup() again after adding a programmatically-
@@ -421,17 +427,78 @@ public final class JavaSourceEditor {
      */
     static String stateTypeForHandlers(ClassOrInterfaceDeclaration clazz) {
         String stateType = null;
-        final boolean stateReplicated = clazz.getAnnotations().stream()
-            .filter(a -> a.getNameAsString().endsWith("AppHAPolicy"))
-            .anyMatch(a -> a.toString().contains("StateReplication"));
-        if (stateReplicated) {
-            stateType = clazz.findAll(MethodDeclaration.class, m -> "createState".equals(m.getNameAsString())).stream()
-                .map(m -> m.getType().asString())
+        if (clazz != null && isStateReplicated(clazz)) {
+            // createState only from the factory the @AppStateFactoryAccessor
+            // method returns, never from an unrelated nested class.
+            stateType = clazz.getMethods().stream()
+                .filter(m -> m.getAnnotations().stream().anyMatch(a -> a.getNameAsString().endsWith("AppStateFactoryAccessor")))
+                .flatMap(m -> m.findAll(MethodDeclaration.class, c -> "createState".equals(c.getNameAsString())).stream())
+                .map(c -> c.getType().asString())
                 .filter(t -> !"Object".equals(t) && !t.contains("<"))
                 .findFirst()
                 .orElse(null);
         }
         return stateType;
+    }
+
+    /** The {@code @AppHAPolicy} value, read as an expression, names {@code StateReplication}. */
+    private static boolean isStateReplicated(ClassOrInterfaceDeclaration clazz) {
+        return clazz.getAnnotations().stream()
+            .filter(a -> a.getNameAsString().endsWith("AppHAPolicy"))
+            .map(JavaSourceEditor::annotationValue)
+            .anyMatch(v -> v != null && "StateReplication".equals(lastNameOf(v)));
+    }
+
+    private static Expression annotationValue(AnnotationExpr a) {
+        Expression value = null;
+        if (a.isSingleMemberAnnotationExpr()) {
+            value = a.asSingleMemberAnnotationExpr().getMemberValue();
+        } else if (a.isNormalAnnotationExpr()) {
+            value = a.asNormalAnnotationExpr().getPairs().stream()
+                .filter(pair -> "value".equals(pair.getNameAsString()))
+                .map(MemberValuePair::getValue)
+                .findFirst()
+                .orElse(null);
+        }
+        return value;
+    }
+
+    private static String lastNameOf(Expression e) {
+        String name = null;
+        if (e.isFieldAccessExpr()) {
+            name = e.asFieldAccessExpr().getNameAsString();
+        } else if (e.isNameExpr()) {
+            name = e.asNameExpr().getNameAsString();
+        }
+        return name;
+    }
+
+    /**
+     * A handler that receives its state must not also fetch or declare it.
+     * Bodies in the old style ({@code final Repository repository =
+     * _engine.<Repository>getApplicationState(message);}) are in agents'
+     * memories and older docs; written into a handler that already takes
+     * {@code repository}, they fail javac on a duplicate variable, and in a
+     * processor scaffolded since RUMI-533 on a missing {@code _engine} too.
+     * Refuse up front, naming the fix, rather than minutes later in a build.
+     */
+    private static void refuseStateFetch(String stateType, String body) {
+        if (stateType != null && body != null) {
+            boolean declaresRepository = false;
+            try {
+                declaresRepository = StaticJavaParser.parseBlock("{" + body + "}")
+                    .findAll(VariableDeclarator.class).stream()
+                    .anyMatch(v -> "repository".equals(v.getNameAsString()));
+            } catch (Exception unparsable) {
+                // buildHandlerMethod reports an unparsable body its own way
+            }
+            if (declaresRepository || body.contains("getApplicationState")) {
+                throw new IllegalArgumentException(
+                    "this handler receives the service state as its 'repository' parameter (" + stateType
+                    + " repository); use it directly. Remove the line that declares 'repository' or calls "
+                    + "getApplicationState from the body.");
+            }
+        }
     }
 
     private static MethodDeclaration buildHandlerMethod(String methodName, String messageType, String stateType, String body) {
