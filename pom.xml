@@ -52,7 +52,7 @@
              includeProperties below. Raising it is a deliberate edit, and
              ci/verify-generated-app.sh proves whatever is here resolves by
              scaffolding without the parameter and packaging the result. -->
-        <nvx.rumi.management.version>2.0.108</nvx.rumi.management.version>
+        <nvx.rumi.management.version>2.0.109</nvx.rumi.management.version>
     </properties>
 
     <modules>
