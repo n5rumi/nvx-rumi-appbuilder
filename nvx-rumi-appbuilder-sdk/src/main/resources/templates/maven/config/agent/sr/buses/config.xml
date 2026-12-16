@@ -1,0 +1,28 @@
+<!-- The agent's private bus: its custom connector owns the agent process (RUMI-557). Settings ride the
+     descriptor (agent_* parameters); open() receives them. "auto"/"none" mean not set. -->
+<bus descriptor="connector://.&amp;classname={{AppPackageName}}.{{ServicePackageName}}.connector.AgentConnector&amp;inbound_channel=in&amp;agent_python=${AGENT_PYTHON::auto}&amp;agent_stub=${AGENT_STUB::false}&amp;agent_workspace=${ROOT_DIR::.}/agent-workspace/{{ServiceTokenName}}&amp;agent_model=${{{AppTokenName}}.{{ServicePackageName}}.agent.model::claude-opus-5-5}&amp;agent_max_turns=${{{AppTokenName}}.{{ServicePackageName}}.agent.maxTurns::10}&amp;agent_allowed_tools=${{{AppTokenName}}.{{ServicePackageName}}.agent.allowedTools::none}&amp;agent_base_url=${ANTHROPIC_BASE_URL::none}" name="{{ServiceName}}-agent">
+    <channels>
+        <channel name="in" id="1">
+            <qos>BestEffort</qos>
+        </channel>
+    </channels>
+</bus>
+<!-- Shared by every agent in the app: agents are addressed by name. A send resolves the key from the
+     message's own agentName / requester; each agent joins with a filter on its own name. Identical for
+     every agent service, so a second one adds nothing. -->
+<bus descriptor="${AGENT_BUS_DESCRIPTOR::${APP_BUS_DESCRIPTOR}}" name="{{AppTokenName}}-agents">
+    <channels>
+        <channel name="agents" id="11">
+            <qos>Guaranteed</qos>
+            <key>AGENTS/${agentName}</key>
+        </channel>
+        <channel name="agent-replies" id="12">
+            <qos>Guaranteed</qos>
+            <key>AGENT-REPLIES/${requester}</key>
+        </channel>
+        <channel name="agent-broadcast" id="13">
+            <qos>BestEffort</qos>
+            <key>AGENT-BROADCAST</key>
+        </channel>
+    </channels>
+</bus>

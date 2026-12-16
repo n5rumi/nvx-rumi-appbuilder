@@ -23,16 +23,21 @@ package com.neeve.appbuilder;
 
 import java.io.IOException;
 import java.nio.file.*;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
+import com.neeve.appbuilder.model.FieldDef;
 
 public class ServiceBuilder {
     public enum ServiceType {
         DRIVER("driver", false),
         CONNECTOR("connector", false),
         PROCESSOR("processor", true),
-        WEBSERVICE("webservice", true);
+        WEBSERVICE("webservice", true),
+        /** An AI agent (Claude Agent SDK) driven by Rumi messages (RUMI-554/557). State-replicated only. */
+        AGENT("agent", true);
 
         private final String name;
         private final boolean clusterable;
@@ -154,6 +159,11 @@ public class ServiceBuilder {
             this.serviceHAModel = serviceHAModel;
             if (this.serviceType.isClusterable() && this.serviceHAModel == null) {
                 throw new IllegalArgumentException("service HA model must be specified for the '" + this.serviceType.getName() + "' service type.");
+            }
+            if (this.serviceType == ServiceType.AGENT && this.serviceHAModel != ServiceHAModel.STATE_REPLICATION) {
+                // Its conversations live in replicated state and are pushed to a fresh agent process on failover;
+                // event sourcing would replay the agent's (non-deterministic) turns instead (docs/design/agent-service.md).
+                throw new IllegalArgumentException("the 'agent' service type supports only the STATE_REPLICATION HA model.");
             }
             this.clustered = clustered;
             if (!this.serviceType.isClusterable() && this.clustered) {
@@ -343,6 +353,30 @@ public class ServiceBuilder {
      * processors cannot collide, and the processor template's handler answers
      * the request.
      */
+    /**
+     * The messages every agent shares, in the app's ROE model: untyped, each naming the agent it is for
+     * (docs/design/agent-service.md). Adding one that exists is a no-op, so the second agent service adds
+     * nothing. {@code turnId}, never {@code requestId}: that is a reserved field name.
+     */
+    static void addSharedAgentMessages(Path appRoot, String serviceName) throws IOException {
+        final Map<String, String> none = java.util.Collections.emptyMap();
+        final String[][] messages = {
+            { "AgentRequest", "agentName", "sessionId", "turnId", "requester", "prompt" },
+            { "AgentNotification", "agentName", "requester", "sessionId", "turnId", "seq:Integer", "kind", "payload" },
+            { "AgentReply", "agentName", "requester", "sessionId", "turnId", "status", "text" },
+            { "AgentStop", "agentName", "requester", "sessionId", "turnId" },
+            { "AgentBroadcast", "senderName", "purpose" },
+        };
+        for (String[] message : messages) {
+            final List<FieldDef> fields = new ArrayList<FieldDef>();
+            for (int i = 1; i < message.length; i++) {
+                final String[] nameType = message[i].split(":");
+                fields.add(new FieldDef(nameType[0], nameType.length > 1 ? nameType[1] : "String", none));
+            }
+            MessageEditor.addMessage(appRoot, serviceName, FieldEditor.ModelScope.ROE_MESSAGES, message[0], fields, false);
+        }
+    }
+
     private static void addSampleEchoOperation(Path appRoot, String serviceName) throws IOException {
         String request = sampleEchoRequest(serviceName);
         String response = sampleEchoResponse(serviceName);
@@ -412,6 +446,11 @@ public class ServiceBuilder {
         // operation, so a webservice can show calling it through a client
         if (sampleEcho) {
             addSampleEchoOperation(appRoot, params.getServiceName());
+        }
+
+        // an agent service talks through the shared agent messages (RUMI-556/557)
+        if (params.getServiceType() == ServiceType.AGENT) {
+            addSharedAgentMessages(appRoot, params.getServiceName());
         }
 
         // done

@@ -1,0 +1,4 @@
+# The agent process's Python dependencies. An agent worker host (Rumi Management, RUMI-563) has exactly
+# these installed at /opt/rumi/agent-runtime. Moving a pin means rebaking that image: tell Rumi Management.
+claude-agent-sdk==0.2.195
+mcp>=1.10,<2

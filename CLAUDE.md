@@ -595,6 +595,32 @@ connector owns the Python agent process; `requestId` is a reserved field name, s
 connector's settings ride its `connector://` descriptor; and the acknowledgement chain only works if the
 agent waits for each stored ack.
 
+**The generated agent service (RUMI-557)** is `ServiceType.AGENT` (state replication only; event sourcing is
+refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned building it:
+
+- **A collection is a TYPE.** `<collection name="AgentSessions" ...>` plus a state field
+  `<field name="sessions" type="AgentSessions">`; a collection with no field is invisible to the code.
+- ⚠️ **Never read a BACKUP's state with the generated getters.** `getSessions()` CREATES the collection when it
+  is absent; on a backup that collides with the primary's replicated creation ("attempt to set an already set
+  collection field") and stops the engine. And a running PRIMARY refuses `getApplicationState` ("invalid
+  messaging state 'Started'"). `AgentServiceTest` reads backups reflectively (`_usrSessions`).
+- **`ConfigInjector` now injects EVERY element of a fragment**, each de-duplicated: the agent's `buses/`
+  fragment declares its private connector bus AND the shared `<app>-agents` bus. A second agent's identical
+  agents-bus fragment is skipped, so the app has one. The test profile gives that bus its own loopback
+  (`AGENT_BUS_DESCRIPTOR`), since two buses may not share a loopback namespace.
+- **The agent process script and system prompt ship in the service jar** (`src/main/resources/agent/`); the
+  connector extracts them to the agent's workspace on every open. `AppIntrospector` recognises an agent by
+  that script.
+- **The connector refuses to start unless the host has exactly the pinned claude-agent-sdk** (it asks the
+  Python it will run). Python resolves: `agent_python` setting, `$RUMI_AGENT_PYTHON`, the agent worker image's
+  `/opt/rumi/agent-runtime/bin/python` (RUMI-563), then `python3`. Moving the pin (requirements.txt and
+  `AgentConnector.AGENT_SDK_VERSION`, kept equal by `AgentServiceScaffoldTest`) means rebaking the agent image.
+- **Gates never need the SDK, a model or a key:** `AGENT_STUB=true` (a DDL variable, so `-DAGENT_STUB=true` on
+  the in-process runner works too) runs the stub process. `verify-generated-app.sh` scaffolds two clustered
+  agents and runs `AgentServiceTest` (turns, resume, refusal, stop, discovery, no orphan process) in its own JVM.
+- Not here yet: the acknowledgement chain and conversation-state failover (RUMI-558/559), peer tools
+  (RUMI-560), and `add_service type=agent` in the REST/MCP docs and editors (RUMI-561).
+
 ## Key Design Decisions
 
 - **Three modules, not one.** Each serves a different consumer shape.

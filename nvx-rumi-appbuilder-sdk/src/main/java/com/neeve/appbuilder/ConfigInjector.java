@@ -116,20 +116,25 @@ class ConfigInjector {
         // config is later loaded by a validating parser (e.g. EmbeddedXVM).
         Document fragmentDoc = XmlDomUtils.parseXmlString(
                 "<nv-x-ddl-fragment xmlns=\"" + XDDL_NAMESPACE + "\">" + blockXml + "</nv-x-ddl-fragment>");
-        Node newNode = firstElementChild(fragmentDoc.getDocumentElement());
-
-        // Dedup against existing direct children.
-        NodeList children = parent.getChildNodes();
-        for (int i = 0; i < children.getLength(); i++) {
-            Node child = children.item(i);
-            if (child.getNodeType() == Node.ELEMENT_NODE
-                    && XmlDomUtils.nodesAreEquivalent((Element) child, (Element) newNode)) {
-                return; // duplicate; skip injection
+        // A fragment may hold several sibling elements (an agent service declares two buses in one buses/
+        // fragment, RUMI-557); each is injected, and each is skipped if an equivalent child already exists.
+        NodeList fragmentNodes = fragmentDoc.getDocumentElement().getChildNodes();
+        for (int f = 0; f < fragmentNodes.getLength(); f++) {
+            Node newNode = fragmentNodes.item(f);
+            if (newNode.getNodeType() == Node.ELEMENT_NODE && !hasEquivalentChild(parent, (Element) newNode)) {
+                parent.appendChild(doc.importNode(newNode, true));
             }
         }
+    }
 
-        Node importedNode = doc.importNode(newNode, true);
-        parent.appendChild(importedNode);
+    private static boolean hasEquivalentChild(Element parent, Element candidate) {
+        boolean found = false;
+        NodeList children = parent.getChildNodes();
+        for (int i = 0; i < children.getLength() && !found; i++) {
+            Node child = children.item(i);
+            found = child.getNodeType() == Node.ELEMENT_NODE && XmlDomUtils.nodesAreEquivalent((Element) child, candidate);
+        }
+        return found;
     }
 
     /**
@@ -153,14 +158,4 @@ class ConfigInjector {
         return profile;
     }
 
-    /** First element child of {@code parent}, or {@code null} if it has none. */
-    private static Node firstElementChild(Node parent) {
-        NodeList kids = parent.getChildNodes();
-        for (int i = 0; i < kids.getLength(); i++) {
-            if (kids.item(i).getNodeType() == Node.ELEMENT_NODE) {
-                return kids.item(i);
-            }
-        }
-        return null;
-    }
 }

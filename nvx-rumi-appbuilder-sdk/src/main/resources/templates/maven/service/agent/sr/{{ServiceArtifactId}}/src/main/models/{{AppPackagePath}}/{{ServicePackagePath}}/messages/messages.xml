@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<!-- Messages internal to this agent service: they travel only on its private connector bus, between the
+     service and its agent process. The messages other services see (AgentRequest, AgentReply, ...) are in
+     the shared ROE model. -->
+<model xmlns="http://www.neeveresearch.com/schema/x-adml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" namespace="{{AppPackageName}}.{{ServicePackageName}}.messages" defaultFactoryId="{{ServiceMessageModelId}}">
+    <import model="{{AppPackagePath}}/roe/messages.xml"/>
+
+    <factories>
+        <factory name="MessageFactory" id="{{ServiceMessageModelId}}"/>
+    </factories>
+
+    <enumerations>
+    </enumerations>
+
+    <messages>
+        <message name="AgentTurn" id="1">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="turnId" type="String" id="2"/>
+            <field name="prompt" type="String" id="3"/>
+            <field name="resume" type="Boolean" id="4"/>
+        </message>
+        <message name="AgentProcessEvent" id="2">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="turnId" type="String" id="2"/>
+            <field name="seq" type="Integer" id="3"/>
+            <field name="kind" type="String" id="4"/>
+            <field name="payload" type="String" id="5"/>
+        </message>
+        <message name="AgentTurnStop" id="3">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="turnId" type="String" id="2"/>
+        </message>
+        <message name="AgentBroadcastTick" id="4">
+            <field name="intervalMillis" type="Integer" id="1"/>
+        </message>
+    </messages>
+
+    <entities>
+    </entities>
+</model>
