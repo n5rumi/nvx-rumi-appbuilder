@@ -32,6 +32,12 @@ public class AgentRoutingSpikeTest extends AbstractTest {
         env.setProperty("AGENT_BRIDGE",
                         new File(getProjectBaseDirectory(), "../rumi-quickstart-assistant/src/main/python/agent_bridge.py").getCanonicalPath());
         env.setProperty("AGENT_STUB", "true");
+        for (String trace : new String[] { "nv.aep.msg.trace", "nv.aep.sno.trace" }) { // core's diagnostics
+            if (System.getProperty(trace) != null) {
+                env.setProperty("x.env." + trace, System.getProperty(trace));
+                env.setProperty(trace, System.getProperty(trace));
+            }
+        }
         if (System.getProperty("dupcheck") != null) {
             env.setProperty("SERVICE_PERFORM_DUP_CHECKING", System.getProperty("dupcheck"));
         }
