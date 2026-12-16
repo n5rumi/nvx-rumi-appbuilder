@@ -381,6 +381,11 @@
                 <app autoStart="true" name="quickstart-assistant-1"/>
             </apps>
         </xvm>
+        <xvm displayName="Assistant 1-2" enabled="${quickstart.local.assistant.xvm.enabled::true}" name="quickstart-assistant-1-2" template="quickstart-assistant-template">
+            <apps>
+                <app autoStart="true" name="quickstart-assistant-1"/>
+            </apps>
+        </xvm>
     </xvms>
     <profiles>
         <!-- In-process integration testing (see src/test/.../AbstractTest.java).

@@ -36,6 +36,11 @@ public class Agent implements Connector {
     public static final java.util.concurrent.atomic.AtomicInteger heldReleased = new java.util.concurrent.atomic.AtomicInteger();
     /** Spike-only timings (System.nanoTime), so a test can order the events. */
     public static volatile long firstStoredAt, heldReleasedAt;
+    /** Spike-only: how many times a connector opened (each open starts a process). */
+    public static final java.util.concurrent.atomic.AtomicInteger opens = new java.util.concurrent.atomic.AtomicInteger();
+    /** Spike-only: called with the running count of AgentStored received, BEFORE any ack is released. */
+    public static volatile java.util.function.IntConsumer onStored;
+    private static final java.util.concurrent.atomic.AtomicInteger storedReceived = new java.util.concurrent.atomic.AtomicInteger();
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -56,6 +61,7 @@ public class Agent implements Connector {
         final String bridge = config.getProperty("agent_bridge");
         final boolean stub = Boolean.parseBoolean(config.getProperty("agent_stub", "false"));
         _ackChain = Boolean.parseBoolean(config.getProperty("agent_ackchain", "false"));
+        opens.incrementAndGet();
         if (bridge == null || bridge.isEmpty()) {
             throw new SmaPermanentException("agent_bridge (the agent process script) has not been configured on the connector:// descriptor");
         }
@@ -65,6 +71,9 @@ public class Agent implements Connector {
         command.add(bridge);
         if (stub) {
             command.add("--stub");
+        }
+        if (_ackChain) {
+            command.add("--ackchain");
         }
         final ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectError(ProcessBuilder.Redirect.INHERIT);
@@ -118,6 +127,10 @@ public class Agent implements Connector {
                 final AgentStored stored = (AgentStored)view;
                 if (firstStoredAt == 0) {
                     firstStoredAt = System.nanoTime();
+                }
+                final java.util.function.IntConsumer hook = onStored;
+                if (hook != null) {
+                    hook.accept(storedReceived.incrementAndGet());
                 }
                 if (_held.containsKey(stored.getTurnId())) {
                     storedWhileHeld.incrementAndGet();

@@ -16,6 +16,9 @@ import json
 import sys
 
 STUB = "--stub" in sys.argv
+# Ack chain: after each event, wait until the connector says it is stored before producing the next.
+ACKCHAIN = "--ackchain" in sys.argv
+_stored = None  # asyncio.Queue of {"op": "stored", ...} lines, set in main()
 MODEL = "claude-opus-5-5"
 
 
@@ -25,6 +28,14 @@ def emit(session_id, turn_id, seq, kind, payload):
     sys.stdout.flush()
 
 
+async def emit_stored(session_id, turn_id, seq, kind, payload):
+    """Emit one event; in ack-chain mode, return only once the service has stored it."""
+    emit(session_id, turn_id, seq, kind, payload)
+    if ACKCHAIN:
+        ack = await _stored.get()
+        assert ack.get("seq") == seq, "stored ack out of order: %r for seq %d" % (ack, seq)
+
+
 _stub_turns = {}
 
 
@@ -32,9 +43,9 @@ async def stub_turn(req):
     sid, tid = req["sessionId"], req["turnId"]
     count = _stub_turns.get(sid, 0) + 1
     _stub_turns[sid] = count
-    emit(sid, tid, 1, "text", "Thinking about: " + req["prompt"])
-    emit(sid, tid, 2, "text", "This is turn %d of session %s." % (count, sid))
-    emit(sid, tid, 3, "result", "stub reply to '%s' (turn %d)" % (req["prompt"], count))
+    await emit_stored(sid, tid, 1, "text", "Thinking about: " + req["prompt"])
+    await emit_stored(sid, tid, 2, "text", "This is turn %d of session %s." % (count, sid))
+    await emit_stored(sid, tid, 3, "result", "stub reply to '%s' (turn %d)" % (req["prompt"], count))
 
 
 async def real_turn(req):
@@ -67,18 +78,34 @@ async def real_turn(req):
 
 
 async def main():
+    global _stored
+    _stored = asyncio.Queue()
+    turns = asyncio.Queue()
     run_turn = stub_turn if STUB else real_turn
     loop = asyncio.get_running_loop()
+
+    async def read_stdin():
+        while True:
+            line = await loop.run_in_executor(None, sys.stdin.readline)
+            if not line:
+                await turns.put(None)
+                break
+            msg = json.loads(line)
+            if msg.get("op") == "stored":
+                await _stored.put(msg)
+            elif msg.get("op") == "turn":
+                await turns.put(msg)
+
+    reader = asyncio.create_task(read_stdin())
     while True:
-        line = await loop.run_in_executor(None, sys.stdin.readline)
-        if not line:
+        req = await turns.get()
+        if req is None:
             break
-        req = json.loads(line)
-        if req.get("op") == "turn":
-            try:
-                await run_turn(req)
-            except Exception as e:  # report the failure as the turn's final event, never die silently
-                emit(req.get("sessionId", ""), req.get("turnId", ""), 0, "error", "%s: %s" % (type(e).__name__, e))
+        try:
+            await run_turn(req)
+        except Exception as e:  # report the failure as the turn's final event, never die silently
+            emit(req.get("sessionId", ""), req.get("turnId", ""), 0, "error", "%s: %s" % (type(e).__name__, e))
+    await reader
     print("agent bridge: stdin closed, exiting", file=sys.stderr)
 
 
