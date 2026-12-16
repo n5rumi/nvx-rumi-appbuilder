@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-adml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" namespace="org.rumi.quickstart.processor.messages" defaultFactoryId="3">
+    <import model="org/rumi/quickstart/roe/messages.xml"/>
+
+    <factories>
+        <factory name="MessageFactory" id="3"/>
+    </factories>
+    
+    <enumerations>
+    </enumerations>
+
+    <messages>
+    </messages>
+
+    <entities>
+    </entities>
+</model>

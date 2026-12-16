@@ -1,0 +1,668 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-ddl">
+    <env>
+        <nv>
+            <stats>
+                <memory>
+                    <enable>true</enable>
+                    <type>
+                        <enable>true</enable>
+                    </type>
+                </memory>
+                <latency>
+                    <waypoint>
+                        <global>
+                            <enabled>true</enabled>
+                        </global>
+                    </waypoint>
+                    <leg>
+                        <global>
+                            <enabled>true</enabled>
+                        </global>
+                        <messaging>
+                            <type>
+                                <enabled>true</enabled>
+                            </type>
+                        </messaging>
+                    </leg>
+                </latency>
+            </stats>
+        </nv>
+        <quickstart/>
+    </env>
+    <buses>
+        <bus descriptor="${APP_BUS_DESCRIPTOR}" name="quickstart"/>
+        <bus descriptor="connector://.&amp;classname=org.rumi.quickstart.connector.connector.Main&amp;inbound_channel=in" name="quickstart-connector">
+            <channels>
+                <channel id="1" name="in">
+                    <qos>BestEffort</qos>
+                </channel>
+            </channels>
+        </bus>
+        <bus descriptor="connector://.&amp;classname=org.rumi.quickstart.assistant.connector.Agent&amp;inbound_channel=in&amp;agent_bridge=${AGENT_BRIDGE}&amp;agent_python=${AGENT_PYTHON::python3}&amp;agent_stub=${AGENT_STUB::false}" name="quickstart-assistant-agent">
+            <channels>
+                <channel id="1" name="in">
+                    <qos>BestEffort</qos>
+                </channel>
+            </channels>
+        </bus>
+    </buses>
+    <apps>
+        <templates>
+            <app mainClass="org.rumi.quickstart.processor.Main" name="quickstart-processor-template">
+                <messaging>
+                    <factories>
+                        <factory name="org.rumi.quickstart.roe.Factory"/>
+                        <factory name="org.rumi.quickstart.processor.messages.MessageFactory"/>
+                    </factories>
+                    <bus name="quickstart"/>
+                </messaging>
+                <storage>
+                    <factories>
+                        <factory name="org.rumi.quickstart.processor.state.StateFactory"/>
+                    </factories>
+                    <persistence enabled="true">
+                        <storeRoot>${SERVICE_STORE_LOCATION::store}</storeRoot>
+                        <flushUsingMappedMemory>true</flushUsingMappedMemory>
+                        <compaction>
+                            <compactOnStart>true</compactOnStart>
+                            <compactionThreshold>${SERVICE_COMPACTION_THRESHOLD::100m}</compactionThreshold>
+                        </compaction>
+                    </persistence>
+                    <persistenceQuorum>${SERVICE_PERSISTENCE_QUORUM::1}</persistenceQuorum>
+                    <clustering enabled="${SERVICE_CLUSTERING_ENABLED::false}">
+                        <localIfAddr>${SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR::0.0.0.0}</localIfAddr>
+                    </clustering>
+                    <detachedMemberInitialization>true</detachedMemberInitialization>
+                </storage>
+                <captureMessageTypeStats>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS::true}</captureMessageTypeStats>
+                <messageTypeStatsLatenciesToCapture>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS_LATENCIES::mproc}</messageTypeStatsLatenciesToCapture>
+                <performDuplicateChecking>${SERVICE_PERFORM_DUP_CHECKING::true}</performDuplicateChecking>
+            </app>
+            <app mainClass="org.rumi.quickstart.webservice.Main" name="quickstart-webservice-template">
+                <messaging>
+                    <factories>
+                        <factory name="org.rumi.quickstart.roe.Factory"/>
+                        <factory name="org.rumi.quickstart.webservice.messages.MessageFactory"/>
+                    </factories>
+                    <bus name="quickstart"/>
+                </messaging>
+                <storage>
+                    <factories>
+                        <factory name="org.rumi.quickstart.webservice.state.StateFactory"/>
+                    </factories>
+                    <persistence enabled="true">
+                        <storeRoot>${SERVICE_STORE_LOCATION::store}</storeRoot>
+                        <flushUsingMappedMemory>true</flushUsingMappedMemory>
+                        <compaction>
+                            <compactOnStart>true</compactOnStart>
+                            <compactionThreshold>${SERVICE_COMPACTION_THRESHOLD::100m}</compactionThreshold>
+                        </compaction>
+                    </persistence>
+                    <persistenceQuorum>${SERVICE_PERSISTENCE_QUORUM::1}</persistenceQuorum>
+                    <clustering enabled="${SERVICE_CLUSTERING_ENABLED::false}">
+                        <localIfAddr>${SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR::0.0.0.0}</localIfAddr>
+                    </clustering>
+                    <detachedMemberInitialization>true</detachedMemberInitialization>
+                </storage>
+                <captureMessageTypeStats>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS::true}</captureMessageTypeStats>
+                <messageTypeStatsLatenciesToCapture>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS_LATENCIES::mproc}</messageTypeStatsLatenciesToCapture>
+                <performDuplicateChecking>${SERVICE_PERFORM_DUP_CHECKING::true}</performDuplicateChecking>
+            </app>
+            <app mainClass="org.rumi.quickstart.connector.Main" name="quickstart-connector-template">
+                <messaging>
+                    <factories>
+                        <factory name="org.rumi.quickstart.roe.Factory"/>
+                    </factories>
+                    <bus name="quickstart"/>
+                    <bus name="quickstart-connector"/>
+                </messaging>
+                <storage enabled="false"/>
+                <captureMessageTypeStats>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS::true}</captureMessageTypeStats>
+                <messageTypeStatsLatenciesToCapture>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS_LATENCIES::mproc}</messageTypeStatsLatenciesToCapture>
+                <performDuplicateChecking>${SERVICE_PERFORM_DUP_CHECKING::true}</performDuplicateChecking>
+            </app>
+            <app mainClass="org.rumi.quickstart.driver.Main" name="quickstart-driver-template">
+                <messaging>
+                    <factories>
+                        <factory name="org.rumi.quickstart.roe.Factory"/>
+                    </factories>
+                    <bus name="quickstart"/>
+                </messaging>
+                <storage enabled="false"/>
+                <captureMessageTypeStats>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS::true}</captureMessageTypeStats>
+                <messageTypeStatsLatenciesToCapture>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS_LATENCIES::mproc}</messageTypeStatsLatenciesToCapture>
+                <performDuplicateChecking>${SERVICE_PERFORM_DUP_CHECKING::true}</performDuplicateChecking>
+            </app>
+            <app mainClass="org.rumi.quickstart.assistant.Main" name="quickstart-assistant-template">
+                <messaging>
+                    <factories>
+                        <factory name="org.rumi.quickstart.roe.Factory"/>
+                        <factory name="org.rumi.quickstart.assistant.messages.MessageFactory"/>
+                    </factories>
+                    <bus name="quickstart"/>
+                    <bus name="quickstart-assistant-agent"/>
+                </messaging>
+                <storage>
+                    <factories>
+                        <factory name="org.rumi.quickstart.assistant.state.StateFactory"/>
+                    </factories>
+                    <persistence enabled="true">
+                        <storeRoot>${SERVICE_STORE_LOCATION::store}</storeRoot>
+                        <flushUsingMappedMemory>true</flushUsingMappedMemory>
+                        <compaction>
+                            <compactOnStart>true</compactOnStart>
+                            <compactionThreshold>${SERVICE_COMPACTION_THRESHOLD::100m}</compactionThreshold>
+                        </compaction>
+                    </persistence>
+                    <persistenceQuorum>${SERVICE_PERSISTENCE_QUORUM::1}</persistenceQuorum>
+                    <clustering enabled="${SERVICE_CLUSTERING_ENABLED::false}">
+                        <localIfAddr>${SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR::0.0.0.0}</localIfAddr>
+                    </clustering>
+                    <detachedMemberInitialization>true</detachedMemberInitialization>
+                </storage>
+                <captureMessageTypeStats>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS::true}</captureMessageTypeStats>
+                <messageTypeStatsLatenciesToCapture>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS_LATENCIES::mproc}</messageTypeStatsLatenciesToCapture>
+                <performDuplicateChecking>${SERVICE_PERFORM_DUP_CHECKING::true}</performDuplicateChecking>
+            </app>
+        </templates>
+        <app name="quickstart-processor-1" template="quickstart-processor-template"/>
+        <app name="quickstart-webservice-1" template="quickstart-webservice-template"/>
+        <app name="quickstart-connector-1" template="quickstart-connector-template"/>
+        <app name="quickstart-driver-1" template="quickstart-driver-template"/>
+        <app name="quickstart-assistant-1" template="quickstart-assistant-template"/>
+    </apps>
+    <xvms>
+        <templates>
+            <xvm name="quickstart-processor-template">
+                <env>
+                    <nv>
+                        <file>
+                            <usenative>false</usenative>
+                        </file>
+                    </nv>
+                    <quickstart.processor/>
+                </env>
+                <acceptors>
+                    <acceptor descriptor="tcp://${HOST::0.0.0.0}:0"/>
+                </acceptors>
+                <heartbeats enabled="${quickstart.local.telemetry.enable::${SERVICE_TELEMTRY_ENABLE::false}}" interval="${quickstart.local.telemetry.frequency::15}">
+                    <collectIndividualThreadStats>false</collectIndividualThreadStats>
+                    <includeMessageTypeStats>true</includeMessageTypeStats>
+                </heartbeats>
+                <provisioning>
+                    <host>${SERVICE_HOST::.}</host>
+                    <rootDirectory>${ROOT_DIR}</rootDirectory>
+                    <dataDirectory>store</dataDirectory>
+                    <jvm>
+                        <jvmParamSets>
+                            <jvmParamSet name="heap-size" order="-1">
+                                <jvmParams>${SERVICE_HEAP_SIZE_PARAMS}</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="gc-tuning" order="0">
+                                <jvmParams>-server</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="prefer-ipv4" order="1">
+                                <jvmParams>-Djava.net.preferIPv4Stack=true</jvmParams>
+                            </jvmParamSet>
+                        </jvmParamSets>
+                    </jvm>
+                </provisioning>
+            </xvm>
+            <xvm name="quickstart-webservice-template">
+                <env>
+                    <nv>
+                        <file>
+                            <usenative>false</usenative>
+                        </file>
+                    </nv>
+                    <quickstart.webservice>
+                        <http>
+                            <!-- Embedded HTTP server port. Override per-instance to avoid
+                     collisions when running more than one instance. -->
+                            <port>${quickstart.local.webservice.http.port::8080}</port>
+                        </http>
+                    </quickstart.webservice>
+                </env>
+                <acceptors>
+                    <acceptor descriptor="tcp://${HOST::0.0.0.0}:0"/>
+                </acceptors>
+                <heartbeats enabled="${quickstart.local.telemetry.enable::${SERVICE_TELEMTRY_ENABLE::false}}" interval="${quickstart.local.telemetry.frequency::15}">
+                    <collectIndividualThreadStats>false</collectIndividualThreadStats>
+                    <includeMessageTypeStats>true</includeMessageTypeStats>
+                </heartbeats>
+                <provisioning>
+                    <host>${SERVICE_HOST::.}</host>
+                    <rootDirectory>${ROOT_DIR}</rootDirectory>
+                    <dataDirectory>store</dataDirectory>
+                    <jvm>
+                        <jvmParamSets>
+                            <jvmParamSet name="heap-size" order="-1">
+                                <jvmParams>${SERVICE_HEAP_SIZE_PARAMS}</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="gc-tuning" order="0">
+                                <jvmParams>-server</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="prefer-ipv4" order="1">
+                                <jvmParams>-Djava.net.preferIPv4Stack=true</jvmParams>
+                            </jvmParamSet>
+                        </jvmParamSets>
+                    </jvm>
+                </provisioning>
+            </xvm>
+            <xvm name="quickstart-connector-template">
+                <env>
+                    <quickstart.connector>
+                        <connector>
+                            <!-- Connector configuration goes here, e.g.: -->
+                            <!-- <endpoint>${ROOT_DIR}/connector</endpoint> -->
+                        </connector>
+                    </quickstart.connector>
+                </env>
+                <acceptors>
+                    <acceptor descriptor="tcp://${HOST::0.0.0.0}:0"/>
+                </acceptors>
+                <heartbeats enabled="${quickstart.local.telemetry.enable::${SERVICE_TELEMTRY_ENABLE::false}}" interval="${quickstart.local.telemetry.frequency::15}">
+                    <collectIndividualThreadStats>false</collectIndividualThreadStats>
+                    <includeMessageTypeStats>true</includeMessageTypeStats>
+                </heartbeats>
+                <provisioning>
+                    <host>${SERVICE_HOST::.}</host>
+                    <rootDirectory>${ROOT_DIR}</rootDirectory>
+                    <dataDirectory>store</dataDirectory>
+                    <jvm>
+                        <jvmParamSets>
+                            <jvmParamSet name="heap-size" order="-1">
+                                <jvmParams>${SERVICE_HEAP_SIZE_PARAMS}</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="gc-tuning" order="0">
+                                <jvmParams>-server</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="prefer-ipv4" order="1">
+                                <jvmParams>-Djava.net.preferIPv4Stack=true</jvmParams>
+                            </jvmParamSet>
+                        </jvmParamSets>
+                    </jvm>
+                </provisioning>
+            </xvm>
+            <xvm name="quickstart-driver-template">
+                <env>
+                    <quickstart.driver/>
+                </env>
+                <acceptors>
+                    <acceptor descriptor="tcp://${HOST::0.0.0.0}:0"/>
+                </acceptors>
+                <heartbeats enabled="${quickstart.local.telemetry.enable::${SERVICE_TELEMTRY_ENABLE::false}}" interval="${quickstart.local.telemetry.frequency::15}">
+                    <collectIndividualThreadStats>false</collectIndividualThreadStats>
+                    <includeMessageTypeStats>true</includeMessageTypeStats>
+                </heartbeats>
+                <provisioning>
+                    <host>${SERVICE_HOST::.}</host>
+                    <rootDirectory>${ROOT_DIR}</rootDirectory>
+                    <dataDirectory>store</dataDirectory>
+                    <jvm>
+                        <jvmParamSets>
+                            <jvmParamSet name="heap-size" order="-1">
+                                <jvmParams>${SERVICE_HEAP_SIZE_PARAMS}</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="gc-tuning" order="0">
+                                <jvmParams>-server</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="prefer-ipv4" order="1">
+                                <jvmParams>-Djava.net.preferIPv4Stack=true</jvmParams>
+                            </jvmParamSet>
+                        </jvmParamSets>
+                    </jvm>
+                </provisioning>
+            </xvm>
+            <xvm name="quickstart-assistant-template">
+                <env>
+                    <nv>
+                        <file>
+                            <usenative>false</usenative>
+                        </file>
+                    </nv>
+                    <quickstart.assistant/>
+                </env>
+                <acceptors>
+                    <acceptor descriptor="tcp://${HOST::0.0.0.0}:0"/>
+                </acceptors>
+                <heartbeats enabled="${quickstart.local.telemetry.enable::${SERVICE_TELEMTRY_ENABLE::false}}" interval="${quickstart.local.telemetry.frequency::15}">
+                    <collectIndividualThreadStats>false</collectIndividualThreadStats>
+                    <includeMessageTypeStats>true</includeMessageTypeStats>
+                </heartbeats>
+                <provisioning>
+                    <host>${SERVICE_HOST::.}</host>
+                    <rootDirectory>${ROOT_DIR}</rootDirectory>
+                    <dataDirectory>store</dataDirectory>
+                    <jvm>
+                        <jvmParamSets>
+                            <jvmParamSet name="heap-size" order="-1">
+                                <jvmParams>${SERVICE_HEAP_SIZE_PARAMS}</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="gc-tuning" order="0">
+                                <jvmParams>-server</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="prefer-ipv4" order="1">
+                                <jvmParams>-Djava.net.preferIPv4Stack=true</jvmParams>
+                            </jvmParamSet>
+                        </jvmParamSets>
+                    </jvm>
+                </provisioning>
+            </xvm>
+        </templates>
+        <xvm displayName="Processor 1-1" enabled="${quickstart.local.processor.xvm.enabled::true}" name="quickstart-processor-1-1" template="quickstart-processor-template">
+            <apps>
+                <app autoStart="true" name="quickstart-processor-1"/>
+            </apps>
+        </xvm>
+        <xvm displayName="Processor 1-2" enabled="${quickstart.local.processor.xvm.enabled::true}" name="quickstart-processor-1-2" template="quickstart-processor-template">
+            <apps>
+                <app autoStart="true" name="quickstart-processor-1"/>
+            </apps>
+        </xvm>
+        <xvm displayName="Webservice 1-1" enabled="${quickstart.local.webservice.xvm.enabled::true}" name="quickstart-webservice-1-1" template="quickstart-webservice-template">
+            <apps>
+                <app autoStart="true" name="quickstart-webservice-1"/>
+            </apps>
+        </xvm>
+        <xvm displayName="Connector 1" enabled="${quickstart.local.xvm.connector.enabled::true}" name="quickstart-connector-1" template="quickstart-connector-template">
+            <apps>
+                <app autoStart="true" name="quickstart-connector-1"/>
+            </apps>
+        </xvm>
+        <xvm displayName="Driver 1" enabled="${quickstart.local.xvm.driver.enabled::true}" name="quickstart-driver-1" template="quickstart-driver-template">
+            <apps>
+                <app autoStart="true" name="quickstart-driver-1"/>
+            </apps>
+        </xvm>
+        <xvm displayName="Assistant 1-1" enabled="${quickstart.local.assistant.xvm.enabled::true}" name="quickstart-assistant-1-1" template="quickstart-assistant-template">
+            <apps>
+                <app autoStart="true" name="quickstart-assistant-1"/>
+            </apps>
+        </xvm>
+    </xvms>
+    <profiles>
+        <!-- In-process integration testing (see src/test/.../AbstractTest.java).
+             Activated explicitly by tests via the nv.ddl.profiles=test property.
+             Uses a loopback message bus and loopback discovery so no broker or
+             networking is needed; per-service heartbeats already default off and
+             services run single-instance, non-clustered. -->
+        <profile name="test">
+            <env>
+                <ROOT_DIR>target/testbed</ROOT_DIR>
+                <APP_BUS_DESCRIPTOR>loopback://quickstart</APP_BUS_DESCRIPTOR>
+                <SERVICE_STORE_LOCATION>${ROOT_DIR}/store/${nv.ddl.targetxvm}</SERVICE_STORE_LOCATION>
+                <nv>
+                    <discovery.descriptor>loopback://.&amp;initWaitTime=0</discovery.descriptor>
+                </nv>
+                <quickstart/>
+            </env>
+        </profile>
+        <profile name="cloud">
+            <activation>
+                <properties>
+                    <rumi.agent.env>cloud</rumi.agent.env>
+                </properties>
+            </activation>
+            <env>
+                <ROOT_DIR>${quickstart.rootdir::/home/rumi/quickstart}</ROOT_DIR>
+                <APP_BUS_DESCRIPTOR>activemq://activemq.rumi.local:61616?wireFormat.maxInactivityDuration=0</APP_BUS_DESCRIPTOR>
+                <SERVICE_STORE_LOCATION>${ROOT_DIR}/store/${nv.ddl.targetxvm}</SERVICE_STORE_LOCATION>
+                <nv>
+                    <!-- discovery -->
+                    <discovery.descriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discovery.descriptor>
+                </nv>
+                <quickstart/>
+            </env>
+            <apps>
+                <templates>
+                    <app name="quickstart-processor-template">
+                        <storage>
+                            <clustering>
+                                <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
+                            </clustering>
+                        </storage>
+                    </app>
+                    <app name="quickstart-webservice-template">
+                        <storage>
+                            <clustering>
+                                <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
+                            </clustering>
+                        </storage>
+                    </app>
+                    <app name="quickstart-assistant-template">
+                        <storage>
+                            <clustering>
+                                <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
+                            </clustering>
+                        </storage>
+                    </app>
+                </templates>
+            </apps>
+            <xvms>
+                <templates>
+                    <xvm name="quickstart-processor-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.processor::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
+                            <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.processor::100m}</SERVICE_COMPACTION_THRESHOLD>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                        <provisioning>
+                            <jvm>
+                                <javaHome>${quickstart.java.home::%JAVA_HOME_17%}</javaHome>
+                                <jvmParamSets>
+                                    <jvmParamSet name="java-11-opens" order="0">
+                                        <jvmParams>--add-opens=java.base/jdk.internal.ref=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.management/sun.management=ALL-UNNAMED</jvmParams>
+                                    </jvmParamSet>
+                                </jvmParamSets>
+                            </jvm>
+                        </provisioning>
+                    </xvm>
+                    <xvm name="quickstart-webservice-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.webservice::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
+                            <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.webservice::100m}</SERVICE_COMPACTION_THRESHOLD>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                        <provisioning>
+                            <jvm>
+                                <javaHome>${quickstart.java.home::%JAVA_HOME_17%}</javaHome>
+                                <jvmParamSets>
+                                    <jvmParamSet name="java-11-opens" order="0">
+                                        <jvmParams>--add-opens=java.base/jdk.internal.ref=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.management/sun.management=ALL-UNNAMED</jvmParams>
+                                    </jvmParamSet>
+                                </jvmParamSets>
+                            </jvm>
+                        </provisioning>
+                    </xvm>
+                    <xvm name="quickstart-connector-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.connector::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                        <provisioning>
+                            <jvm>
+                                <javaHome>${quickstart.java.home::%JAVA_HOME_17%}</javaHome>
+                                <jvmParamSets>
+                                    <jvmParamSet name="java-11-opens" order="0">
+                                        <jvmParams>--add-opens=java.base/jdk.internal.ref=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.management/sun.management=ALL-UNNAMED</jvmParams>
+                                    </jvmParamSet>
+                                </jvmParamSets>
+                            </jvm>
+                        </provisioning>
+                    </xvm>
+                    <xvm name="quickstart-driver-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.driver::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                        <provisioning>
+                            <jvm>
+                                <javaHome>${quickstart.java.home::%JAVA_HOME_17%}</javaHome>
+                                <jvmParamSets>
+                                    <jvmParamSet name="java-11-opens" order="0">
+                                        <jvmParams>--add-opens=java.base/jdk.internal.ref=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.management/sun.management=ALL-UNNAMED</jvmParams>
+                                    </jvmParamSet>
+                                </jvmParamSets>
+                            </jvm>
+                        </provisioning>
+                    </xvm>
+                    <xvm name="quickstart-assistant-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.assistant::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
+                            <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.assistant::100m}</SERVICE_COMPACTION_THRESHOLD>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                        <provisioning>
+                            <jvm>
+                                <javaHome>${quickstart.java.home::%JAVA_HOME_17%}</javaHome>
+                                <jvmParamSets>
+                                    <jvmParamSet name="java-11-opens" order="0">
+                                        <jvmParams>--add-opens=java.base/jdk.internal.ref=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.management/sun.management=ALL-UNNAMED</jvmParams>
+                                    </jvmParamSet>
+                                </jvmParamSets>
+                            </jvm>
+                        </provisioning>
+                    </xvm>
+                </templates>
+                <xvm enabled="${quickstart.local.xvm.processor.enabled::true}" name="quickstart-processor-1-1">
+                    <env>
+                        <SERVICE_HOST>quickstart.processor.1.1.${quickstart.zone::rumi.local}</SERVICE_HOST>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.processor.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.processor.enabled::true}" name="quickstart-processor-1-2">
+                    <env>
+                        <SERVICE_HOST>quickstart.processor.1.2.${quickstart.zone::rumi.local}</SERVICE_HOST>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.processor.1.2.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.webservice.enabled::true}" name="quickstart-webservice-1-1">
+                    <env>
+                        <SERVICE_HOST>quickstart.webservice.1.1.${quickstart.zone::rumi.local}</SERVICE_HOST>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.webservice.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.connector.enabled::true}" name="quickstart-connector-1">
+                    <env>
+                        <SERVICE_HOST>quickstart.connector.1.${quickstart.zone::rumi.local}</SERVICE_HOST>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.connector.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.driver.enabled::true}" name="quickstart-driver-1">
+                    <env>
+                        <SERVICE_HOST>quickstart.driver.1.${quickstart.zone::rumi.local}</SERVICE_HOST>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.driver.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.assistant.enabled::true}" name="quickstart-assistant-1-1">
+                    <env>
+                        <SERVICE_HOST>quickstart.assistant.1.1.${quickstart.zone::rumi.local}</SERVICE_HOST>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.assistant.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+            </xvms>
+        </profile>
+        <profile name="standalone">
+            <apps>
+                <templates>
+                    <app name="quickstart-processor-template">
+                        <storage>
+                            <clustering>
+                                <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
+                            </clustering>
+                        </storage>
+                    </app>
+                    <app name="quickstart-webservice-template">
+                        <storage>
+                            <clustering>
+                                <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
+                            </clustering>
+                        </storage>
+                    </app>
+                    <app name="quickstart-assistant-template">
+                        <storage>
+                            <clustering>
+                                <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
+                            </clustering>
+                        </storage>
+                    </app>
+                </templates>
+            </apps>
+            <xvms>
+                <templates>
+                    <xvm name="quickstart-processor-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.processor::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
+                            <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.processor::100m}</SERVICE_COMPACTION_THRESHOLD>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                    </xvm>
+                    <xvm name="quickstart-webservice-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.webservice::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
+                            <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.webservice::100m}</SERVICE_COMPACTION_THRESHOLD>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                    </xvm>
+                    <xvm name="quickstart-connector-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.connector::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                    </xvm>
+                    <xvm name="quickstart-driver-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.driver::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                    </xvm>
+                    <xvm name="quickstart-assistant-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.assistant::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
+                            <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.assistant::100m}</SERVICE_COMPACTION_THRESHOLD>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                    </xvm>
+                </templates>
+                <xvm enabled="${quickstart.local.xvm.processor.enabled::true}" name="quickstart-processor-1-1">
+                    <env>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.processor.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.processor.enabled::true}" name="quickstart-processor-1-2">
+                    <env>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.processor.1.2.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.webservice.enabled::true}" name="quickstart-webservice-1-1">
+                    <env>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.webservice.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.connector.enabled::true}" name="quickstart-connector-1">
+                    <env>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.connector.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.driver.enabled::true}" name="quickstart-driver-1">
+                    <env>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.driver.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.assistant.enabled::true}" name="quickstart-assistant-1-1">
+                    <env>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.assistant.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+            </xvms>
+        </profile>
+    </profiles>
+</model>

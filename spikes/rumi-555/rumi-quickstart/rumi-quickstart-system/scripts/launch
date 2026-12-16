@@ -1,0 +1,15 @@
+##DISPLAYNAME Launch Full
+##DESCRIPTION Launches the Full System
+
+launch the quickstart-processor-1-1 xvm
+wait until the quickstart-processor-1 app in the quickstart-processor-1-1 xvm is appstartdone
+launch the quickstart-processor-1-2 xvm
+wait until the quickstart-processor-1 app in the quickstart-processor-1-2 xvm is appstartdone
+launch the quickstart-webservice-1-1 xvm
+wait until the quickstart-webservice-1 app in the quickstart-webservice-1-1 xvm is appstartdone
+launch the quickstart-connector-1 xvm
+wait until the quickstart-connector-1 app in the quickstart-connector-1 xvm is appstartdone
+launch the quickstart-driver-1 xvm
+wait until the quickstart-driver-1 app in the quickstart-driver-1 xvm is appstartdone
+launch the quickstart-assistant-1-1 xvm
+wait until the quickstart-assistant-1 app in the quickstart-assistant-1-1 xvm is appstartdone

@@ -1,0 +1,10 @@
+##DISPLAYNAME Shutdown Full
+##DESCRIPTION Shuts Down the Full System
+
+assume launch has run
+shutdown the quickstart-processor-1-1 xvm
+shutdown the quickstart-processor-1-2 xvm
+shutdown the quickstart-webservice-1-1 xvm
+shutdown the quickstart-connector-1 xvm
+shutdown the quickstart-driver-1 xvm
+shutdown the quickstart-assistant-1-1 xvm

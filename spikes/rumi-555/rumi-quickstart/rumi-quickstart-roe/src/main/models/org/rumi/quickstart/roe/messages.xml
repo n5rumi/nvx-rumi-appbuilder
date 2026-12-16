@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-adml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" defaultFactoryId="1" namespace="org.rumi.quickstart.roe">
+    <factories>
+        <factory id="1" name="Factory"/>
+    </factories>
+    <messages>
+        <message id="1" name="AgentRequest">
+            <field id="1" name="agentName" type="String"/>
+            <field id="2" name="sessionId" type="String"/>
+            <field id="3" name="turnId" type="String"/>
+            <field id="4" name="requester" type="String"/>
+            <field id="5" name="prompt" type="String"/>
+        </message>
+        <message id="2" name="AgentNotification">
+            <field id="1" name="agentName" type="String"/>
+            <field id="2" name="sessionId" type="String"/>
+            <field id="3" name="turnId" type="String"/>
+            <field id="4" name="seq" type="Integer"/>
+            <field id="5" name="kind" type="String"/>
+            <field id="6" name="payload" type="String"/>
+        </message>
+        <message id="3" name="AgentReply">
+            <field id="1" name="agentName" type="String"/>
+            <field id="2" name="sessionId" type="String"/>
+            <field id="3" name="turnId" type="String"/>
+            <field id="4" name="status" type="String"/>
+            <field id="5" name="text" type="String"/>
+        </message>
+    </messages>
+    <entities/>
+</model>

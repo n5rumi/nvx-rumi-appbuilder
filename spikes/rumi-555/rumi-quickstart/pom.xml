@@ -1,0 +1,213 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>org.rumi</groupId>
+    <artifactId>rumi-quickstart</artifactId>
+    <packaging>pom</packaging>
+    <version>1.0.0-SNAPSHOT</version>
+    <name>Quickstart Parent</name>
+
+    <properties>
+        <!-- Every JVM that boots a service needs these: EmbeddedXVM reaches into
+             JDK internals that Java 17 closes by default. Shared by surefire and
+             by the in-process runner (./run-in-process.sh) so the two cannot
+             drift apart. -->
+        <!-- Extra -D flags for ./run-in-process.sh, forwarded to the FORKED
+             runner JVM. MAVEN_OPTS cannot do this: it applies to Maven's own
+             JVM, and the runner is a separate process, so a port override set
+             that way is silently ignored and the service still collides. -->
+        <rumi.inprocess.args></rumi.inprocess.args>
+        <!-- Overridable, but not downwards past 9: InProcessRun uses
+             ProcessHandle (Java 9+). NOT because of the add-opens flags below;
+             those are runtime flags and are unaffected by the compile release. -->
+        <maven.compiler.release>17</maven.compiler.release>
+        <rumi.jvm.args>-Xmx2g -Djava.net.preferIPv4Stack=true --add-opens=java.base/jdk.internal.ref=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.management/sun.management=ALL-UNNAMED</rumi.jvm.args>
+        <nvx.rumi.version>4.0.667</nvx.rumi.version>
+        <nvx.rumi.bindings.version>4.0.667</nvx.rumi.bindings.version>
+        <nvx.rumi.management.version>2.0.104</nvx.rumi.management.version>
+        <nvx.rumi.encoding>quark</nvx.rumi.encoding>
+    </properties>
+
+    <modules>
+        <module>rumi-quickstart-roe</module>
+        <module>rumi-quickstart-processor</module>
+        <module>rumi-quickstart-webservice</module>
+        <module>rumi-quickstart-connector</module>
+        <module>rumi-quickstart-driver</module>
+        <module>rumi-quickstart-assistant</module>
+        <module>rumi-quickstart-system</module>
+    </modules>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>com.neeve</groupId>
+                <artifactId>nvx-rumi-bindings-bom</artifactId>
+                <version>${nvx.rumi.bindings.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.neeve</groupId>
+            <artifactId>nvx-rumi</artifactId>
+            <version>${nvx.rumi.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>com.neeve</groupId>
+            <artifactId>nvx-rumi-jms</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.neeve</groupId>
+            <artifactId>nvx-rumi-native</artifactId>
+            <classifier>linux-x86-64</classifier>
+        </dependency>
+
+        <dependency>
+            <groupId>javax.annotation</groupId>
+            <artifactId>javax.annotation-api</artifactId>
+            <version>1.3.2</version>
+        </dependency>
+
+        <!-- Rumi 4.0 uses BOTH JAXB namespaces at runtime: its config/DDL layer
+             (com.neeve.config.VMConfigurer) uses javax.xml.bind, while its engine
+             (AepEngine) wires Jackson's jakarta-xmlbind introspector, which needs
+             the jakarta.xml.bind annotations. We source javax from the legacy
+             javax.xml.bind:jaxb-api coordinate so it doesn't collide with the
+             jakarta.xml.bind:jakarta.xml.bind-api 4.x required for the jakarta
+             side (the two coexist as different Maven artifacts). -->
+        <dependency>
+            <groupId>javax.xml.bind</groupId>
+            <artifactId>jaxb-api</artifactId>
+            <version>2.3.1</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.glassfish.jaxb</groupId>
+            <artifactId>jaxb-runtime</artifactId>
+            <version>2.3.2</version>
+        </dependency>
+
+        <dependency>
+            <groupId>jakarta.xml.bind</groupId>
+            <artifactId>jakarta.xml.bind-api</artifactId>
+            <version>4.0.0</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>1.7.30</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-simple</artifactId>
+            <version>1.7.30</version>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <!-- Compile for the JDK this app RUNS on, which is 17.
+                         It was 8, so everything the JDK gained after 8 compiled
+                         nowhere while being present at runtime: the error always
+                         landed late and always named your file rather than the
+                         mismatch. Rumi's own jars ARE Java 8 (class major 52),
+                         which is why 8 looked right — but a consumer may target
+                         higher than its library, and this one must: InProcessRun
+                         reports its pid with ProcessHandle, which is Java 9+.
+                         The add-opens flags in rumi.jvm.args above are NOT a
+                         reason: they are runtime JVM flags and apply whatever
+                         release the bytecode targets. -->
+                    <release>${maven.compiler.release}</release>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>-Xmx2g -Djava.net.preferIPv4Stack=true</argLine>
+                </configuration>
+                <version>2.20</version>
+            </plugin>
+
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>versions-maven-plugin</artifactId>
+                <version>2.4</version>
+                <configuration>
+                    <properties>
+                        <property>
+                            <name>nvx.rumi.version</name>
+                            <version>[4.0.0,4.0.10000]</version>
+                            <dependencies>
+                                <dependency>
+                                    <groupId>com.neeve</groupId>
+                                    <artifactId>nvx-rumi</artifactId>
+                                </dependency>
+                            </dependencies>
+                        </property>
+                        <property>
+                            <name>nvx.rumi.bindings.version</name>
+                            <version>[4.0.0,4.0.10000]</version>
+                            <dependencies>
+                                <dependency>
+                                    <groupId>com.neeve</groupId>
+                                    <artifactId>nvx-rumi-bindings-pom</artifactId>
+                                </dependency>
+                            </dependencies>
+                        </property>
+                        <property>
+                            <name>nvx.rumi.management.version</name>
+                            <version>[2.0.0,2.0.10000]</version>
+                            <dependencies>
+                                <dependency>
+                                    <groupId>com.neeve</groupId>
+                                    <artifactId>nvx-rumi-controller</artifactId>
+                                </dependency>
+                            </dependencies>
+                        </property>
+                    </properties>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+    <repositories>
+        <repository>
+            <id>rumi-public</id>
+            <url>https://nexus.n5corp.com/repository/maven-public/</url>
+            <name>Rumi Repository</name>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+            <releases>
+                <enabled>true</enabled>
+            </releases>
+        </repository>
+    </repositories>
+
+    <pluginRepositories>
+        <pluginRepository>
+            <id>rumi-public</id>
+            <url>https://nexus.n5corp.com/repository/maven-public/</url>
+            <name>Rumi Repository</name>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+            <releases>
+                <enabled>true</enabled>
+            </releases>
+        </pluginRepository>
+    </pluginRepositories>
+</project>

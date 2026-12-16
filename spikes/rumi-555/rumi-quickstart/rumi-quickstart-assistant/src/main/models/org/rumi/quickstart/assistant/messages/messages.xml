@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-adml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" defaultFactoryId="8" namespace="org.rumi.quickstart.assistant.messages">
+    <import model="org/rumi/quickstart/roe/messages.xml"/>
+    <factories>
+        <factory id="8" name="MessageFactory"/>
+    </factories>
+    <enumerations/>
+    <messages>
+        <message id="1" name="AgentProcessEvent">
+            <field id="1" name="sessionId" type="String"/>
+            <field id="2" name="turnId" type="String"/>
+            <field id="3" name="seq" type="Integer"/>
+            <field id="4" name="kind" type="String"/>
+            <field id="5" name="payload" type="String"/>
+        </message>
+        <message id="2" name="AgentTurn">
+            <field id="1" name="sessionId" type="String"/>
+            <field id="2" name="turnId" type="String"/>
+            <field id="3" name="prompt" type="String"/>
+            <field id="4" name="resume" type="Boolean"/>
+        </message>
+    </messages>
+    <entities/>
+</model>

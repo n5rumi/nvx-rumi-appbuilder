@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-adml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" namespace="org.rumi.quickstart.webservice.messages" defaultFactoryId="5">
+    <import model="org/rumi/quickstart/roe/messages.xml"/>
+
+    <factories>
+        <factory name="MessageFactory" id="5"/>
+    </factories>
+    
+    <enumerations>
+    </enumerations>
+
+    <!-- NB: do not name a field "message"; it collides with the final
+         getMessage() in Rumi's MessageViewImpl base class. -->
+    <messages>
+    </messages>
+
+    <entities>
+    </entities>
+</model>
