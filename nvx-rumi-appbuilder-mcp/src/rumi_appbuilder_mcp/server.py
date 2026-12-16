@@ -13,6 +13,8 @@ so clients see tools as ``mcp__rumi-dev__list_services`` etc.
 
 from __future__ import annotations
 
+import asyncio
+
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -826,7 +828,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
         return rest.get("/v1/factory-ids", {"app_root": app_root})
 
     @tool()
-    def compile_app(app_root: str, service: str | None = None, timeout_seconds: int = 600) -> dict[str, Any]:
+    async def compile_app(app_root: str, service: str | None = None, timeout_seconds: int = 600) -> dict[str, Any]:
         """Compile the app (or one service and what it depends on) and get a verdict IN TERMS OF THE MODEL.
 
         Use this instead of running mvn yourself. It runs the app's Maven test-compile (code generation,
@@ -838,7 +840,10 @@ def build_server(base_url: str | None = None) -> FastMCP:
         attribution is in hand-written code that does not involve a model type. When the build failed
         and nothing structured could be read, `outputTail` has the end of Maven's output.
         """
-        return rest.post(
+        # ASYNC, with the blocking HTTP call on a worker thread: a build takes minutes, and a sync tool runs on
+        # FastMCP's event loop, so every other call (and ping) would wait behind it (code review of #42).
+        return await asyncio.to_thread(
+            rest.post,
             "/v1/compile",
             params={"app_root": app_root, "service": service, "timeout_seconds": timeout_seconds},
             # The HTTP wait must outlast the build itself, which the REST side bounds by timeout_seconds.

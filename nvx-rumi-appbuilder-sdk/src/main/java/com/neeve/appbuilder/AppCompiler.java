@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import com.neeve.appbuilder.model.CompileError;
 import com.neeve.appbuilder.model.CompileResult;
@@ -51,6 +52,8 @@ public final class AppCompiler {
     public static final long DEFAULT_TIMEOUT_MILLIS = 10L * 60L * 1000L;
     /** Lines of output returned when the build failed and nothing structured could be read from it. */
     static final int OUTPUT_TAIL_LINES = 40;
+    /** One lock per canonical app root. */
+    private static final java.util.concurrent.ConcurrentMap<Path, ReentrantLock> LOCKS = new java.util.concurrent.ConcurrentHashMap<Path, ReentrantLock>();
 
     private AppCompiler() {
     }
@@ -84,27 +87,61 @@ public final class AppCompiler {
         }
         command.add("test-compile");
 
+        // One compile per app at a time: two Maven builds sharing target/ produce spurious errors (half-written
+        // generated classes) that would then be attributed to the model. A second caller waits its turn.
+        final ReentrantLock lock = LOCKS.computeIfAbsent(MavenOutputParser.canonical(root), k -> new ReentrantLock());
+        CompileResult result = null;
+        if (!lock.tryLock(timeoutMillis, TimeUnit.MILLISECONDS)) {
+            result = new CompileResult(false, -1, true, timeoutMillis, service == null || service.isEmpty() ? "app" : service,
+                                       Collections.<CompileError>emptyList(),
+                                       Collections.singletonList("another compile of this app was still running after "
+                                                                 + timeoutMillis + " ms; nothing was compiled"));
+        }
+        else {
+            try {
+                result = runMaven(root, service, command, timeoutMillis);
+            }
+            finally {
+                lock.unlock();
+            }
+        }
+        return result;
+    }
+
+    /** Runs Maven and builds the verdict. The process is reaped on EVERY exit path, interruption included. */
+    private static CompileResult runMaven(final Path root, final String service, final List<String> command, final long timeoutMillis)
+        throws IOException, InterruptedException {
         final File output = File.createTempFile("rumi-appbuilder-compile-", ".log");
+        Process process = null;
         CompileResult result;
         try {
+            // -B -Dstyle.color=never are on the command line; an inherited MAVEN_ARGS (settings, profiles) is kept.
             final ProcessBuilder builder = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true)
                                                                       .redirectOutput(output);
-            builder.environment().put("MAVEN_ARGS", "-B -Dstyle.color=never"); // colour off for any child mvn too
             final long started = System.nanoTime();
-            final Process process = builder.start();
+            process = builder.start();
             final boolean finished = process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS);
             if (!finished) {
                 killTree(process);
             }
             final long durationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             final int exitCode = finished ? process.exitValue() : -1;
-            final List<String> lines = Files.readAllLines(output.toPath(), StandardCharsets.UTF_8);
-            result = verdict(root, service, finished, exitCode, durationMillis, lines);
+            result = verdict(root, service, finished, exitCode, durationMillis, readLines(output.toPath()));
         }
         finally {
+            // Interrupted (service shutdown, request cancelled) or failed while reading: never leave a build behind.
+            if (process != null && process.isAlive()) {
+                killTree(process);
+            }
             Files.deleteIfExists(output.toPath());
         }
         return result;
+    }
+
+    /** Reads Maven's output leniently: a byte that is not UTF-8 is replaced, never fatal to the verdict. */
+    static List<String> readLines(final Path file) throws IOException {
+        final String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        return java.util.Arrays.asList(text.split("\\r?\\n", -1));
     }
 
     /** Builds the verdict from Maven's exit and output. Separate from the process for testing. */
@@ -125,15 +162,29 @@ public final class AppCompiler {
                                  service == null || service.isEmpty() ? "app" : service, errors, tail);
     }
 
+    /** {@code -Drumi.appbuilder.mvn}, then {@code $RUMI_APPBUILDER_MVN}, then {@code mvn} on the PATH. */
     private static String mavenExecutable() {
-        final String configured = System.getenv("RUMI_APPBUILDER_MVN");
-        return configured != null && !configured.isEmpty() ? configured : "mvn";
+        final String property = System.getProperty("rumi.appbuilder.mvn");
+        final String env = System.getenv("RUMI_APPBUILDER_MVN");
+        String executable = "mvn";
+        if (property != null && !property.isEmpty()) {
+            executable = property;
+        }
+        else if (env != null && !env.isEmpty()) {
+            executable = env;
+        }
+        return executable;
     }
 
     /** Kills Maven and every process it started (forked compilers, plugins), then waits briefly for them. */
-    private static void killTree(final Process process) throws InterruptedException {
+    private static void killTree(final Process process) {
         process.descendants().forEach(ProcessHandle::destroyForcibly);
         process.destroyForcibly();
-        process.waitFor(10, TimeUnit.SECONDS);
+        try {
+            process.waitFor(10, TimeUnit.SECONDS);
+        }
+        catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt(); // keep the caller's interrupt; the kill was already issued
+        }
     }
 }

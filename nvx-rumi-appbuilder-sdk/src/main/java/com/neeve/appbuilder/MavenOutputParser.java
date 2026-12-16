@@ -102,20 +102,44 @@ public final class MavenOutputParser {
             }
         }
         final List<CompileError> result = new ArrayList<CompileError>();
-        final java.util.Set<String> modulesWithFileErrors = new java.util.HashSet<String>();
+        // Maven's "on project X" names the ARTIFACT id, which need not be the module's directory name.
+        final java.util.Set<String> artifactsWithFileErrors = new java.util.HashSet<String>();
+        final Path root = canonical(appRoot);
         for (Builder b : errors.values()) {
             final CompileError error = b.build(appRoot);
-            modulesWithFileErrors.add(error.getModule());
+            final String artifactId = artifactIdOf(error.getModule() == null ? root : root.resolve(error.getModule()));
+            if (artifactId != null) {
+                artifactsWithFileErrors.add(artifactId);
+            }
             result.add(error);
         }
         for (Map.Entry<String, String> failure : goalFailures.entrySet()) {
             // A goal failure for a module that already has file errors only repeats them ("Compilation failure").
-            if (!modulesWithFileErrors.contains(failure.getKey())) {
+            if (!artifactsWithFileErrors.contains(failure.getKey())) {
                 result.add(new CompileError(failure.getKey(), null, null, null, failure.getValue(),
                                             Collections.<String>emptyList(), false, null));
             }
         }
         return result;
+    }
+
+    private static final Pattern PARENT = Pattern.compile("<parent>.*?</parent>", Pattern.DOTALL);
+    private static final Pattern ARTIFACT_ID = Pattern.compile("<artifactId>\\s*([^<\\s]+)\\s*</artifactId>");
+
+    /** A module's own artifactId, read from its pom.xml (skipping the parent's), or null if it cannot be read. */
+    static String artifactIdOf(final Path moduleDir) {
+        String artifactId = null;
+        try {
+            final String pom = new String(Files.readAllBytes(moduleDir.resolve("pom.xml")), java.nio.charset.StandardCharsets.UTF_8);
+            final Matcher m = ARTIFACT_ID.matcher(PARENT.matcher(pom).replaceFirst(""));
+            if (m.find()) {
+                artifactId = m.group(1);
+            }
+        }
+        catch (java.io.IOException unreadable) {
+            artifactId = null;
+        }
+        return artifactId;
     }
 
     private static String key(final String file, final String line, final String column, final String message) {

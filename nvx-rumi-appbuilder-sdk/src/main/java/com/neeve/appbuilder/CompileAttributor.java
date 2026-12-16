@@ -33,8 +33,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -67,6 +65,10 @@ public final class CompileAttributor {
     private static final Pattern LOCATION_TYPE = Pattern.compile("^location:\\s*(?:.*\\bof type|class|interface)\\s+([A-Za-z_][\\w.$]*)");
     private static final Pattern SYMBOL_METHOD = Pattern.compile("^symbol:\\s*method\\s+(?:get|set|has|clear|is)([A-Z][A-Za-z0-9_]*)\\s*\\(");
     private static final Pattern GENERATOR = Pattern.compile("field '([^']+)' defined in (message|entity) '([^']+)'");
+
+    /** Directories that never hold an app's models, skipped when indexing. */
+    private static final Set<String> SKIPPED_DIRECTORIES = new java.util.HashSet<String>(
+        java.util.Arrays.asList("target", ".git", "node_modules", ".idea", ".mvn"));
 
     private CompileAttributor() {
     }
@@ -190,13 +192,32 @@ public final class CompileAttributor {
     /** Indexes every model under src/main/models: ADML types by fully-qualified name, api.xml by namespace. */
     static void index(final Path appRoot, final Map<String, ModelType> types, final Map<String, String> apis) throws IOException {
         final Path root = MavenOutputParser.canonical(appRoot); // relative model paths must match the parser's
-        final List<Path> models;
-        try (Stream<Path> walk = Files.walk(root)) {
-            models = walk.filter(p -> p.toString().endsWith(".xml"))
-                         .filter(p -> p.toString().replace('\\', '/').contains("/src/main/models/"))
-                         .filter(p -> !p.toString().replace('\\', '/').contains("/target/"))
-                         .collect(Collectors.toList());
-        }
+        final List<Path> models = new ArrayList<Path>();
+        // Walk only what can hold models: skip build output and tool directories, and never let one unreadable
+        // directory discard the verdict (a failed compile always reaches here). Paths are tested RELATIVE to the
+        // app, so an app that itself lives under some .../target/... is still indexed.
+        Files.walkFileTree(root, new java.nio.file.SimpleFileVisitor<Path>() {
+            @Override
+            public java.nio.file.FileVisitResult preVisitDirectory(final Path dir, final java.nio.file.attribute.BasicFileAttributes attrs) {
+                final String name = dir.getFileName() == null ? "" : dir.getFileName().toString();
+                final boolean skip = !dir.equals(root) && SKIPPED_DIRECTORIES.contains(name);
+                return skip ? java.nio.file.FileVisitResult.SKIP_SUBTREE : java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult visitFile(final Path file, final java.nio.file.attribute.BasicFileAttributes attrs) {
+                final String relative = root.relativize(file).toString().replace('\\', '/');
+                if (relative.endsWith(".xml") && relative.contains("src/main/models/")) {
+                    models.add(file);
+                }
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult visitFileFailed(final Path file, final IOException unreadable) {
+                return java.nio.file.FileVisitResult.CONTINUE; // not indexed; its errors stay unattributed
+            }
+        });
         for (Path model : models) {
             final String relative = root.relativize(model).toString();
             Document doc = null;

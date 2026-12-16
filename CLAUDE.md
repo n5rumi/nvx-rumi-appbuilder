@@ -572,6 +572,19 @@ or `$RUMI_APPBUILDER_MVN`.
   returns `outputTail`, so a failure is never reported with nothing to go on.
 - `verify-mcp-end-to-end.sh` checks the whole path through the real service: it compiles the app it built,
   breaks a handler with `rename_field`, and requires one error attributed to that field.
+- **Transient on every exit path** (review of #42): the Maven process tree is killed on timeout AND when the
+  caller is interrupted. **One compile per app at a time** (a lock on the canonical root), because two builds
+  sharing `target/` produce half-written generated classes that would be attributed to the model. Output is
+  read leniently (a non-UTF-8 byte never costs the verdict). An inherited `MAVEN_ARGS` is kept. Model
+  indexing skips `target/`, `.git` and `node_modules`, tests paths RELATIVE to the app, and survives an
+  unreadable directory. Maven's `on project X` names the artifactId, not the directory. `CompileProcessTest`
+  pins these with a fake Maven (`-Drumi.appbuilder.mvn=<script>`); the interrupt and lock tests are
+  mutation-checked.
+- **The MCP tool is `async`**, with the HTTP call on a worker thread: a sync tool runs on FastMCP's event
+  loop, so a build would have stalled every other call and ping for minutes.
+- ⚠️ **`/v1/compile` runs Maven, and so runs the plugins of whatever pom.xml it is pointed at.** That is
+  acceptable only because the REST service listens on loopback by default (RUMI-532, above). Do not widen
+  the listener without access control in front of it.
 
 ## The agent service type (RUMI-554)
 
