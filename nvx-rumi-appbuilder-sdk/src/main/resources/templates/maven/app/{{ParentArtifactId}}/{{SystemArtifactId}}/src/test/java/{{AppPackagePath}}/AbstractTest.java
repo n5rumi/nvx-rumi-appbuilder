@@ -62,6 +62,12 @@ public class AbstractTest {
         if (rdat.exists()) {
             UtlFile.deleteDirectory(rdat);
         }
+        // The test profile puts each XVM's store under target/testbed/store/<xvm> (SERVICE_STORE_LOCATION
+        // in conf/config.xml), not under rdat. Without this, every run recovers the previous run's state.
+        File store = new File(testRoot, "store");
+        if (store.exists()) {
+            UtlFile.deleteDirectory(store);
+        }
         if (!testRoot.exists()) {
             testRoot.mkdirs();
         }
