@@ -52,6 +52,11 @@
             <artifactId>rumi-quickstart-assistant</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>org.rumi</groupId>
+            <artifactId>rumi-quickstart-researcher</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>

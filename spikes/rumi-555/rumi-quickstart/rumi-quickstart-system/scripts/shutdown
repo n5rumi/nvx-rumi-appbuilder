@@ -8,3 +8,4 @@ shutdown the quickstart-webservice-1-1 xvm
 shutdown the quickstart-connector-1 xvm
 shutdown the quickstart-driver-1 xvm
 shutdown the quickstart-assistant-1-1 xvm
+shutdown the quickstart-researcher-1-1 xvm

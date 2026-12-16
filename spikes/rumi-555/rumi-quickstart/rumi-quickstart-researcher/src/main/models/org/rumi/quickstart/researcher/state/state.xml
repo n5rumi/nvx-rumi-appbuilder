@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-adml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" defaultFactoryId="9" namespace="org.rumi.quickstart.researcher.state">
+    <import model="org/rumi/quickstart/roe/messages.xml"/>
+    <factories>
+        <factory id="9" name="StateFactory"/>
+    </factories>
+    <entities>
+        <entity id="1" name="Repository">
+            <field id="1" name="storedCount" type="Integer"/>
+            <field id="2" name="lastStoredSeq" type="Integer"/>
+        </entity>
+    </entities>
+    <collections/>
+</model>

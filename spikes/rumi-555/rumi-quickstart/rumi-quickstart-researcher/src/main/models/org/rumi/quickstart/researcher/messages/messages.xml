@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-adml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" defaultFactoryId="10" namespace="org.rumi.quickstart.researcher.messages">
+    <import model="org/rumi/quickstart/roe/messages.xml"/>
+    <factories>
+        <factory id="10" name="MessageFactory"/>
+    </factories>
+    <enumerations/>
+    <messages>
+        <message id="1" name="AgentProcessEvent">
+            <field id="1" name="sessionId" type="String"/>
+            <field id="2" name="turnId" type="String"/>
+            <field id="3" name="seq" type="Integer"/>
+            <field id="4" name="kind" type="String"/>
+            <field id="5" name="payload" type="String"/>
+        </message>
+        <message id="2" name="AgentTurn">
+            <field id="1" name="sessionId" type="String"/>
+            <field id="2" name="turnId" type="String"/>
+            <field id="3" name="prompt" type="String"/>
+            <field id="4" name="resume" type="Boolean"/>
+        </message>
+        <message id="3" name="AgentStored">
+            <field id="1" name="sessionId" type="String"/>
+            <field id="2" name="turnId" type="String"/>
+            <field id="3" name="seq" type="Integer"/>
+            <field id="4" name="kind" type="String"/>
+        </message>
+        <message id="4" name="AgentBroadcastTick">
+            <field id="1" name="intervalMillis" type="Integer"/>
+        </message>
+        <message id="5" name="AskPeer">
+            <field id="1" name="peerName" type="String"/>
+            <field id="2" name="sessionId" type="String"/>
+            <field id="3" name="turnId" type="String"/>
+            <field id="4" name="prompt" type="String"/>
+        </message>
+    </messages>
+    <entities/>
+</model>

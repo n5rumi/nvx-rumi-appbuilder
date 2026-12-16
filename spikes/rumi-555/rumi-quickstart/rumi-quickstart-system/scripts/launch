@@ -13,3 +13,5 @@ launch the quickstart-driver-1 xvm
 wait until the quickstart-driver-1 app in the quickstart-driver-1 xvm is appstartdone
 launch the quickstart-assistant-1-1 xvm
 wait until the quickstart-assistant-1 app in the quickstart-assistant-1-1 xvm is appstartdone
+launch the quickstart-researcher-1-1 xvm
+wait until the quickstart-researcher-1 app in the quickstart-researcher-1-1 xvm is appstartdone

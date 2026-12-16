@@ -31,7 +31,24 @@
         <quickstart/>
     </env>
     <buses>
-        <bus descriptor="${APP_BUS_DESCRIPTOR}" name="quickstart"/>
+        <bus descriptor="${APP_BUS_DESCRIPTOR}" name="quickstart">
+            <!-- RUMI-556: agents are addressed by name. A send resolves the key from the message's
+                 own agentName / requester; each agent joins with a filter on its own name. -->
+            <channels>
+                <channel id="11" name="agents">
+                    <qos>Guaranteed</qos>
+                    <key>AGENTS/${agentName}</key>
+                </channel>
+                <channel id="12" name="agent-replies">
+                    <qos>Guaranteed</qos>
+                    <key>AGENT-REPLIES/${requester}</key>
+                </channel>
+                <channel id="13" name="agent-broadcast">
+                    <qos>BestEffort</qos>
+                    <key>AGENT-BROADCAST</key>
+                </channel>
+            </channels>
+        </bus>
         <bus descriptor="connector://.&amp;classname=org.rumi.quickstart.connector.connector.Main&amp;inbound_channel=in" name="quickstart-connector">
             <channels>
                 <channel id="1" name="in">
@@ -40,6 +57,13 @@
             </channels>
         </bus>
         <bus descriptor="connector://.&amp;classname=org.rumi.quickstart.assistant.connector.Agent&amp;inbound_channel=in&amp;agent_bridge=${AGENT_BRIDGE}&amp;agent_python=${AGENT_PYTHON::python3}&amp;agent_stub=${AGENT_STUB::false}&amp;agent_ackchain=${AGENT_ACKCHAIN::false}" name="quickstart-assistant-agent">
+            <channels>
+                <channel id="1" name="in">
+                    <qos>BestEffort</qos>
+                </channel>
+            </channels>
+        </bus>
+        <bus descriptor="connector://.&amp;classname=org.rumi.quickstart.researcher.connector.Agent&amp;inbound_channel=in&amp;agent_bridge=${AGENT_BRIDGE}&amp;agent_python=${AGENT_PYTHON::python3}&amp;agent_stub=${AGENT_STUB::false}&amp;agent_ackchain=${AGENT_ACKCHAIN::false}" name="quickstart-researcher-agent">
             <channels>
                 <channel id="1" name="in">
                     <qos>BestEffort</qos>
@@ -140,12 +164,63 @@
                         <factory name="org.rumi.quickstart.roe.Factory"/>
                         <factory name="org.rumi.quickstart.assistant.messages.MessageFactory"/>
                     </factories>
-                    <bus name="quickstart"/>
+                    <bus name="quickstart">
+                        <channels>
+                            <channel name="agents" join="true">
+                                <filter>agentName=assistant</filter>
+                            </channel>
+                            <channel name="agent-replies" join="true">
+                                <filter>requester=assistant</filter>
+                            </channel>
+                            <channel name="agent-broadcast" join="true"/>
+                        </channels>
+                    </bus>
                     <bus name="quickstart-assistant-agent"/>
                 </messaging>
                 <storage>
                     <factories>
                         <factory name="org.rumi.quickstart.assistant.state.StateFactory"/>
+                    </factories>
+                    <persistence enabled="true">
+                        <storeRoot>${SERVICE_STORE_LOCATION::store}</storeRoot>
+                        <flushUsingMappedMemory>true</flushUsingMappedMemory>
+                        <compaction>
+                            <compactOnStart>true</compactOnStart>
+                            <compactionThreshold>${SERVICE_COMPACTION_THRESHOLD::100m}</compactionThreshold>
+                        </compaction>
+                    </persistence>
+                    <persistenceQuorum>${SERVICE_PERSISTENCE_QUORUM::1}</persistenceQuorum>
+                    <clustering enabled="${SERVICE_CLUSTERING_ENABLED::false}">
+                        <localIfAddr>${SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR::0.0.0.0}</localIfAddr>
+                    </clustering>
+                    <detachedMemberInitialization>true</detachedMemberInitialization>
+                </storage>
+                <captureMessageTypeStats>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS::true}</captureMessageTypeStats>
+                <messageTypeStatsLatenciesToCapture>${SERVICE_CAPTURE_MESSAGE_TYPE_STATS_LATENCIES::mproc}</messageTypeStatsLatenciesToCapture>
+                <performDuplicateChecking>${SERVICE_PERFORM_DUP_CHECKING::true}</performDuplicateChecking>
+            </app>
+            <app mainClass="org.rumi.quickstart.researcher.Main" name="quickstart-researcher-template">
+                <messaging>
+                    <factories>
+                        <factory name="org.rumi.quickstart.roe.Factory"/>
+                        <factory name="org.rumi.quickstart.researcher.messages.MessageFactory"/>
+                    </factories>
+                    <bus name="quickstart">
+                        <channels>
+                            <channel name="agents" join="true">
+                                <filter>agentName=researcher</filter>
+                            </channel>
+                            <channel name="agent-replies" join="true">
+                                <filter>requester=researcher</filter>
+                            </channel>
+                            <channel name="agent-broadcast" join="true"/>
+                        </channels>
+                    </bus>
+                    <bus name="quickstart-researcher-agent"/>
+                </messaging>
+                <storage>
+                    <factories>
+                        <factory name="org.rumi.quickstart.researcher.state.StateFactory"/>
                     </factories>
                     <persistence enabled="true">
                         <storeRoot>${SERVICE_STORE_LOCATION::store}</storeRoot>
@@ -171,6 +246,7 @@
         <app name="quickstart-connector-1" template="quickstart-connector-template"/>
         <app name="quickstart-driver-1" template="quickstart-driver-template"/>
         <app name="quickstart-assistant-1" template="quickstart-assistant-template"/>
+        <app name="quickstart-researcher-1" template="quickstart-researcher-template"/>
     </apps>
     <xvms>
         <templates>
@@ -350,6 +426,41 @@
                     </jvm>
                 </provisioning>
             </xvm>
+            <xvm name="quickstart-researcher-template">
+                <env>
+                    <nv>
+                        <file>
+                            <usenative>false</usenative>
+                        </file>
+                    </nv>
+                    <quickstart.researcher/>
+                </env>
+                <acceptors>
+                    <acceptor descriptor="tcp://${HOST::0.0.0.0}:0"/>
+                </acceptors>
+                <heartbeats enabled="${quickstart.local.telemetry.enable::${SERVICE_TELEMTRY_ENABLE::false}}" interval="${quickstart.local.telemetry.frequency::15}">
+                    <collectIndividualThreadStats>false</collectIndividualThreadStats>
+                    <includeMessageTypeStats>true</includeMessageTypeStats>
+                </heartbeats>
+                <provisioning>
+                    <host>${SERVICE_HOST::.}</host>
+                    <rootDirectory>${ROOT_DIR}</rootDirectory>
+                    <dataDirectory>store</dataDirectory>
+                    <jvm>
+                        <jvmParamSets>
+                            <jvmParamSet name="heap-size" order="-1">
+                                <jvmParams>${SERVICE_HEAP_SIZE_PARAMS}</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="gc-tuning" order="0">
+                                <jvmParams>-server</jvmParams>
+                            </jvmParamSet>
+                            <jvmParamSet name="prefer-ipv4" order="1">
+                                <jvmParams>-Djava.net.preferIPv4Stack=true</jvmParams>
+                            </jvmParamSet>
+                        </jvmParamSets>
+                    </jvm>
+                </provisioning>
+            </xvm>
         </templates>
         <xvm displayName="Processor 1-1" enabled="${quickstart.local.processor.xvm.enabled::true}" name="quickstart-processor-1-1" template="quickstart-processor-template">
             <apps>
@@ -384,6 +495,11 @@
         <xvm displayName="Assistant 1-2" enabled="${quickstart.local.assistant.xvm.enabled::true}" name="quickstart-assistant-1-2" template="quickstart-assistant-template">
             <apps>
                 <app autoStart="true" name="quickstart-assistant-1"/>
+            </apps>
+        </xvm>
+        <xvm displayName="Researcher 1-1" enabled="${quickstart.local.researcher.xvm.enabled::true}" name="quickstart-researcher-1-1" template="quickstart-researcher-template">
+            <apps>
+                <app autoStart="true" name="quickstart-researcher-1"/>
             </apps>
         </xvm>
     </xvms>
@@ -443,6 +559,13 @@
                             </clustering>
                         </storage>
                     </app>
+                    <app name="quickstart-researcher-template">
+                        <storage>
+                            <clustering>
+                                <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
+                            </clustering>
+                        </storage>
+                    </app>
                 </templates>
             </apps>
             <xvms>
@@ -520,6 +643,24 @@
                             <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.assistant::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
                             <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
                             <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.assistant::100m}</SERVICE_COMPACTION_THRESHOLD>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                        <provisioning>
+                            <jvm>
+                                <javaHome>${quickstart.java.home::%JAVA_HOME_17%}</javaHome>
+                                <jvmParamSets>
+                                    <jvmParamSet name="java-11-opens" order="0">
+                                        <jvmParams>--add-opens=java.base/jdk.internal.ref=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.management/sun.management=ALL-UNNAMED</jvmParams>
+                                    </jvmParamSet>
+                                </jvmParamSets>
+                            </jvm>
+                        </provisioning>
+                    </xvm>
+                    <xvm name="quickstart-researcher-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.researcher::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
+                            <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.researcher::100m}</SERVICE_COMPACTION_THRESHOLD>
                             <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
                         </env>
                         <provisioning>
@@ -570,6 +711,12 @@
                         <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.assistant.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
                     </env>
                 </xvm>
+                <xvm enabled="${quickstart.local.xvm.researcher.enabled::true}" name="quickstart-researcher-1-1">
+                    <env>
+                        <SERVICE_HOST>quickstart.researcher.1.1.${quickstart.zone::rumi.local}</SERVICE_HOST>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.researcher.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
             </xvms>
         </profile>
         <profile name="standalone">
@@ -590,6 +737,13 @@
                         </storage>
                     </app>
                     <app name="quickstart-assistant-template">
+                        <storage>
+                            <clustering>
+                                <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
+                            </clustering>
+                        </storage>
+                    </app>
+                    <app name="quickstart-researcher-template">
                         <storage>
                             <clustering>
                                 <discoveryDescriptor>activemq://discovery.rumi.local:61616?wireFormat.maxInactivityDuration=0</discoveryDescriptor>
@@ -636,6 +790,14 @@
                             <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
                         </env>
                     </xvm>
+                    <xvm name="quickstart-researcher-template">
+                        <env>
+                            <SERVICE_HEAP_SIZE_PARAMS>${quickstart.local.heap.researcher::-Xms32m -Xmx1g}</SERVICE_HEAP_SIZE_PARAMS>
+                            <SERVICE_CLUSTERING_ENABLED>true</SERVICE_CLUSTERING_ENABLED>
+                            <SERVICE_COMPACTION_THRESHOLD>${quickstart.local.compaction.threshold.researcher::100m}</SERVICE_COMPACTION_THRESHOLD>
+                            <SERVICE_TELEMTRY_ENABLE>true</SERVICE_TELEMTRY_ENABLE>
+                        </env>
+                    </xvm>
                 </templates>
                 <xvm enabled="${quickstart.local.xvm.processor.enabled::true}" name="quickstart-processor-1-1">
                     <env>
@@ -665,6 +827,11 @@
                 <xvm enabled="${quickstart.local.xvm.assistant.enabled::true}" name="quickstart-assistant-1-1">
                     <env>
                         <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.assistant.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
+                    </env>
+                </xvm>
+                <xvm enabled="${quickstart.local.xvm.researcher.enabled::true}" name="quickstart-researcher-1-1">
+                    <env>
+                        <SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>quickstart.researcher.1.1.${quickstart.zone::rumi.local}</SERVICE_CLUSTER_REPLICATOR_LOCALIFADDR>
                     </env>
                 </xvm>
             </xvms>

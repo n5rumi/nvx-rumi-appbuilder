@@ -18,6 +18,7 @@
             <field id="4" name="seq" type="Integer"/>
             <field id="5" name="kind" type="String"/>
             <field id="6" name="payload" type="String"/>
+            <field id="7" name="requester" type="String"/>
         </message>
         <message id="3" name="AgentReply">
             <field id="1" name="agentName" type="String"/>
@@ -25,6 +26,11 @@
             <field id="3" name="turnId" type="String"/>
             <field id="4" name="status" type="String"/>
             <field id="5" name="text" type="String"/>
+            <field id="6" name="requester" type="String"/>
+        </message>
+        <message id="4" name="AgentBroadcast">
+            <field id="1" name="senderName" type="String"/>
+            <field id="2" name="purpose" type="String"/>
         </message>
     </messages>
     <entities/>
