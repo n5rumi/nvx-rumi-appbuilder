@@ -64,6 +64,17 @@ public class TestHarnessStoreWipeTest {
         assertTrue("AbstractTest wipes target/testbed/store before the run",
                    Pattern.compile("new File\\(testRoot, \"store\"\\)[\\s\\S]{0,120}UtlFile\\.deleteDirectory\\(store\\)").matcher(harness).find());
         assertTrue("AbstractTest still wipes rdat", harness.contains("UtlFile.deleteDirectory(rdat)"));
+        // ROOT_DIR is relative in the test profile, so without this the store follows the JVM's working
+        // directory while the wipe follows basedir (code review of PR #41).
+        assertTrue("AbstractTest pins the BARE ROOT_DIR to the testbed root it wipes",
+                   harness.contains("env.setProperty(\"ROOT_DIR\", getTestbedRoot().getCanonicalPath())"));
+        final String runner = read(APP + "src/main/java/{{AppPackagePath}}/InProcessRun.java");
+        assertTrue("InProcessRun pins the BARE ROOT_DIR to its own run root",
+                   runner.contains("env.setProperty(\"ROOT_DIR\", runRoot.getCanonicalPath())"));
+        // The profile's own <ROOT_DIR> wins over x.env.ROOT_DIR, so that form is silently ignored: the store
+        // stays wherever the profile's relative path resolves (verified on a generated app, PR #41).
+        assertTrue("neither pins ROOT_DIR through x.env, which the test profile overrides",
+                   !harness.contains("\"x.env.ROOT_DIR\"") && !runner.contains("\"x.env.ROOT_DIR\""));
     }
 
     private static String read(final String relative) throws IOException {

@@ -441,8 +441,12 @@ Rules that fail silently if broken:
   `AbstractTest` used to wipe only `rdat`. So every run without `mvn clean` recovered the previous run's
   state: a count read old totals, and recovered stores triggered a platform sequence-number reset (log
   compaction drops the outbound sno) that made peers drop messages as duplicates. The harness now wipes
-  `store` as well. `TestHarnessStoreWipeTest` ties the wipe to the test profile's store location, so
-  moving one without the other fails the build.
+  `store` as well, and pins `ROOT_DIR` to the testbed it wipes. ⚠️ **Pin the BARE `ROOT_DIR`, never
+  `x.env.ROOT_DIR`:** the test profile's own `<ROOT_DIR>` wins over the `x.env.` form, so that pin is
+  silently ignored. It was why `InProcessRun`'s previews used `target/testbed/store`, the TESTS' stores,
+  despite its javadoc (verified on a generated app: `storeRoot=` in its log). Without a pin, the relative
+  `target/testbed` follows the JVM's working directory (an IDE or a parent-project run). Both are fixed,
+  and `TestHarnessStoreWipeTest` pins the wipe, both bare pins, and the absence of `x.env.ROOT_DIR`.
 - ⚠️ **In tests, a service restarted in the same JVM on loopback stops receiving client requests**
   (RUMI-460, cause unproven). The release gate runs `RestEndpointTest` in a JVM of its own for that
   reason; do not fold it back into the shared `mvn test`.

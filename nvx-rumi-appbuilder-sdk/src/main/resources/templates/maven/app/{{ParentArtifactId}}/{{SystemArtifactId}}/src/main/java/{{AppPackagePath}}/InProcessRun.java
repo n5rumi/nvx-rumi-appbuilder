@@ -155,7 +155,9 @@ public final class InProcessRun {
                 String appName = entry.getValue();
                 Properties env = new Properties();
                 env.setProperty("nv.ddl.profiles", "test");
-                env.setProperty("x.env.ROOT_DIR", runRoot.getCanonicalPath());
+                // BARE name: the test profile's own <ROOT_DIR> wins over x.env.ROOT_DIR, so with that form
+                // the store silently stayed in target/testbed, shared with the tests (RUMI-573).
+                env.setProperty("ROOT_DIR", runRoot.getCanonicalPath());
                 env.setProperty("x.env.nv.data.directory",
                     new File(runRoot, "rdat/" + xvmName).getCanonicalPath());
                 System.out.println("[in-process] starting " + xvmName + " (app " + appName + ")");

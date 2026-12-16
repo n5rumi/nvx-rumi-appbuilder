@@ -119,6 +119,13 @@ public class AbstractTest {
             throw new IOException("config file not found: " + configFile.getAbsolutePath());
         }
         URL ddlConfig = configFile.toURI().toURL();
+        // Pin the test profile's ROOT_DIR to the testbed this class wipes. Relative, it would resolve against
+        // the JVM's working directory (an IDE or a parent-project run), putting stores where the wipe never
+        // looks (RUMI-573). It must be the BARE name: the profile's own <ROOT_DIR> wins over
+        // x.env.ROOT_DIR, so that form is silently ignored. InProcessRun pins it the same way.
+        if (env.getProperty("ROOT_DIR") == null) {
+            env.setProperty("ROOT_DIR", getTestbedRoot().getCanonicalPath());
+        }
         env.setProperty("x.env.nv.data.directory",
             new File(getTestbedRoot(), "rdat/" + xvmName).getCanonicalPath());
         EmbeddedXVM xvm = EmbeddedXVM.create(ddlConfig, xvmName, env);
