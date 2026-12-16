@@ -1,0 +1,196 @@
+/**
+ * Copyright 2022 N5 Technologies, Inc
+ *
+ * This product includes software developed at N5 Technologies, Inc
+ * (http://www.n5corp.com/) as well as software licenced to N5 Technologies,
+ * Inc under one or more contributor license agreements. See the NOTICE
+ * file distributed with this work for additional information regarding
+ * copyright ownership.
+ *
+ * N5 Technologies licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at:
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.neeve.appbuilder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.junit.After;
+import org.junit.Assume;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import com.neeve.appbuilder.model.CompileError;
+import com.neeve.appbuilder.model.CompileResult;
+import com.neeve.appbuilder.model.FieldDef;
+import com.neeve.appbuilder.test.TestAppFactory;
+
+/**
+ * RUMI-416, from the code review of #42: the compile is TRANSIENT on every exit path, one compile runs
+ * per app at a time, and the verdict survives odd output and odd layouts. The process tests replace Maven
+ * with a shell script (-Drumi.appbuilder.mvn) that records its pid and sleeps, so they check a REAL process.
+ */
+public class CompileProcessTest {
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    @After
+    public void clear() {
+        System.clearProperty("rumi.appbuilder.mvn");
+    }
+
+    @Test
+    public void anInterruptedCompileLeavesNoProcessBehind() throws Exception {
+        final Path app = appWithPom();
+        final Path pidFile = tmp.getRoot().toPath().resolve("pid");
+        useFakeMaven("echo $$ > '" + pidFile + "'; exec sleep 60");
+        final AtomicReference<Throwable> thrown = new AtomicReference<Throwable>();
+        final Thread caller = new Thread(() -> {
+            try {
+                AppCompiler.compile(app, null, 60_000);
+            }
+            catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
+        caller.start();
+        final long pid = waitForPid(pidFile);
+        caller.interrupt();
+        caller.join(20_000);
+        assertFalse("the caller returned", caller.isAlive());
+        assertTrue("the interruption reached the caller", thrown.get() instanceof InterruptedException);
+        assertFalse("the 'Maven' process was killed, not orphaned", alive(pid));
+    }
+
+    @Test
+    public void aTimedOutCompileKillsTheProcessAndSaysSo() throws Exception {
+        final Path app = appWithPom();
+        final Path pidFile = tmp.getRoot().toPath().resolve("pid");
+        useFakeMaven("echo $$ > '" + pidFile + "'; exec sleep 60");
+        final CompileResult r = AppCompiler.compile(app, null, 1_500);
+        assertTrue(r.isTimedOut());
+        assertFalse(r.isSuccess());
+        assertFalse("the timed-out process was killed", alive(Long.parseLong(Files.readString(pidFile).trim())));
+    }
+
+    @Test
+    public void twoCompilesOfOneAppDoNotOverlap() throws Exception {
+        final Path app = appWithPom();
+        final Path log = tmp.getRoot().toPath().resolve("runs.log");
+        useFakeMaven("echo start >> '" + log + "'; sleep 1; echo end >> '" + log + "'");
+        final Thread a = new Thread(() -> compileQuietly(app));
+        final Thread b = new Thread(() -> compileQuietly(app));
+        a.start();
+        b.start();
+        a.join(30_000);
+        b.join(30_000);
+        assertEquals("one build ran to completion before the other started",
+                     Arrays.asList("start", "end", "start", "end"), Files.readAllLines(log));
+    }
+
+    @Test
+    public void outputThatIsNotUtf8StillGivesAVerdict() throws Exception {
+        final Path out = tmp.getRoot().toPath().resolve("maven.log");
+        Files.write(out, new byte[] { 'o', 'k', '\n', (byte)0xFF, (byte)0xFE, 'x', '\n' });
+        final List<String> lines = AppCompiler.readLines(out);
+        assertEquals("ok", lines.get(0));
+        assertTrue("the bad bytes were replaced, not fatal", lines.get(1).endsWith("x"));
+    }
+
+    @Test
+    public void aGoalFailureIsMatchedByArtifactIdNotDirectory() throws Exception {
+        final Path root = tmp.newFolder("app").toPath();
+        Files.writeString(root.resolve("pom.xml"), "<project><artifactId>app</artifactId></project>");
+        final Path module = Files.createDirectories(root.resolve("services/orders"));
+        Files.writeString(module.resolve("pom.xml"),
+            "<project><parent><artifactId>app</artifactId></parent><artifactId>orders-svc</artifactId></project>");
+        final Path source = module.resolve("src/main/java/X.java");
+        final List<String> lines = Arrays.asList(
+            "[ERROR] " + source + ":[3,9] cannot find symbol",
+            "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile (default-compile) on project orders-svc: Compilation failure",
+            "[ERROR] " + source + ":[3,9] cannot find symbol");
+        final List<CompileError> errors = MavenOutputParser.parse(lines, root);
+        assertEquals("one error: the goal failure repeats it, matched by artifactId", 1, errors.size());
+        assertEquals("services/orders", errors.get(0).getModule());
+    }
+
+    @Test
+    public void anAppUnderATargetDirectoryIsStillAttributed() throws Exception {
+        final Path parent = tmp.newFolder("project", "target", "it-apps").toPath();
+        final Path app = TestAppFactory.newApp("demo").packageName("com.example.demo").includeSamples(false).scaffoldAt(parent);
+        TestAppFactory.addProcessor(app, "orders");
+        MessageEditor.addMessage(app, "orders", FieldEditor.ModelScope.ROE_MESSAGES, "NewOrder",
+            Arrays.asList(new FieldDef("orderId", "String", Map.of()), new FieldDef("quantity", "Integer", Map.of())), false);
+        final List<String> lines;
+        try (InputStream in = getClass().getResourceAsStream("/compile/renamed.log")) {
+            lines = Arrays.asList(new String(in.readAllBytes(), StandardCharsets.UTF_8)
+                                      .replace("@APP@", app.toAbsolutePath().normalize().toString()).split("\n"));
+        }
+        final List<CompileError> errors = AppCompiler.verdict(app, null, true, 1, 0, lines).getErrors();
+        assertEquals(1, errors.size());
+        assertNotNull("models were indexed although the app's own path contains /target/", errors.get(0).getAttribution());
+        assertEquals("NewOrder", errors.get(0).getAttribution().getType());
+    }
+
+    private void compileQuietly(final Path app) {
+        try {
+            AppCompiler.compile(app, null, 30_000);
+        }
+        catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Path appWithPom() throws Exception {
+        final Path app = tmp.newFolder("fakeapp").toPath();
+        Files.writeString(app.resolve("pom.xml"), "<project><artifactId>fake</artifactId></project>");
+        return app;
+    }
+
+    private void useFakeMaven(final String body) throws Exception {
+        Assume.assumeTrue("needs a POSIX shell", Files.isExecutable(Path.of("/bin/sh")));
+        final Path script = tmp.getRoot().toPath().resolve("fake-mvn.sh");
+        Files.writeString(script, "#!/bin/sh\n" + body + "\n");
+        script.toFile().setExecutable(true);
+        System.setProperty("rumi.appbuilder.mvn", script.toString());
+    }
+
+    private static long waitForPid(final Path pidFile) throws Exception {
+        final long deadline = System.currentTimeMillis() + 10_000;
+        while (!(Files.exists(pidFile) && !Files.readString(pidFile).trim().isEmpty()) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
+        return Long.parseLong(Files.readString(pidFile).trim());
+    }
+
+    private static boolean alive(final long pid) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 5_000;
+        boolean alive = ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+        while (alive && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+            alive = ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+        }
+        return alive;
+    }
+}
