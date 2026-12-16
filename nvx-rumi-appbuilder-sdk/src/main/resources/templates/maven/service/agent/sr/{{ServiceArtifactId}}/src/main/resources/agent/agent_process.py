@@ -38,10 +38,16 @@ async def stub_turn(req):
     sid, tid = req["sessionId"], req["turnId"]
     count = _stub_turns.get(sid, 0) + 1
     _stub_turns[sid] = count
-    emit(sid, tid, 1, "text", "Thinking about: " + req["prompt"])
-    if req["prompt"].startswith("slow:"):
+    prompt = req["prompt"]
+    if prompt.startswith("noise:"):
+        print("not an event: a library writing to stdout", flush=True)  # the connector must skip this line
+    emit(sid, tid, 1, "text", "Thinking about: " + prompt)
+    if prompt.startswith("slow:"):
         await asyncio.sleep(30)  # lets a test stop a turn in flight
-    emit(sid, tid, 2, "result", "stub reply to '%s' (turn %d of this session)" % (req["prompt"], count))
+    if prompt.startswith("big:"):
+        emit(sid, tid, 2, "result", "x" * 40000)  # larger than one Rumi string: the connector must split it
+    else:
+        emit(sid, tid, 2, "result", "stub reply to '%s' (turn %d of this session)" % (prompt, count))
 
 
 def _system_prompt():
@@ -91,7 +97,7 @@ async def real_turn(req):
 async def main():
     run_turn = stub_turn if STUB else real_turn
     loop = asyncio.get_running_loop()
-    running = {}  # turnId -> asyncio.Task
+    running = {}  # (sessionId, turnId) -> asyncio.Task; a turn id is unique only within its session
 
     async def run(req):
         try:
@@ -101,17 +107,18 @@ async def main():
         except Exception as e:  # every failure ends the turn with an error event; never die silently
             emit(req.get("sessionId", ""), req.get("turnId", ""), 0, "error", "%s: %s" % (type(e).__name__, e))
         finally:
-            running.pop(req.get("turnId"), None)
+            running.pop((req.get("sessionId"), req.get("turnId")), None)
 
     while True:
         line = await loop.run_in_executor(None, sys.stdin.readline)
         if not line:
             break
         req = json.loads(line)
+        key = (req.get("sessionId"), req.get("turnId"))
         if req.get("op") == "turn":
-            running[req["turnId"]] = asyncio.create_task(run(req))
-        elif req.get("op") == "stop" and req.get("turnId") in running:
-            running[req["turnId"]].cancel()
+            running[key] = asyncio.create_task(run(req))
+        elif req.get("op") == "stop" and key in running:
+            running[key].cancel()
     for task in list(running.values()):
         task.cancel()
     print("agent process: stdin closed, exiting", file=sys.stderr)

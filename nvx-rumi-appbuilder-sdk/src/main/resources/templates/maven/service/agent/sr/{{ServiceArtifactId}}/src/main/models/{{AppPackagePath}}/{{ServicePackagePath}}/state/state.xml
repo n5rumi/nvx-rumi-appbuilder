@@ -19,6 +19,8 @@
             <field name="activeTurnId" type="String" id="2"/>
             <field name="activeRequester" type="String" id="3"/>
             <field name="turns" type="Integer" id="4"/>
+            <!-- True once a turn has completed, so the Agent SDK session exists and later turns resume it. -->
+            <field name="established" type="Boolean" id="5"/>
         </entity>
         <!-- One per peer agent, from its AgentBroadcast. -->
         <entity name="AgentPeer" id="3">

@@ -57,13 +57,6 @@ public class Main {
     static final String AGENT_PROCESS_BUS = "{{AppTokenName}}-{{ServiceTokenName}}-agent";
     static final int MAX_ACTIVE_TURNS = Integer.getInteger("{{AppTokenName}}.{{ServicePackageName}}.agent.maxActiveTurns", 4);
     static final int BROADCAST_INTERVAL_MILLIS = Integer.getInteger("{{AppTokenName}}.{{ServicePackageName}}.agent.broadcastMillis", 30_000);
-    /**
-     * Longest payload carried in one message, in characters. A Rumi string field holds at most 32767 bytes,
-     * and a character takes up to 3 in UTF-8, so a long tool result or reply is split (notifications carry
-     * the earlier parts as kind {@code part}) rather than lost.
-     */
-    static final int MAX_PAYLOAD_CHARS = 8_000;
-
     private static final Tracer TRACER = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}");
 
     private AepEngine _engine;
@@ -94,11 +87,15 @@ public class Main {
     public void onMessagingPrestart(final AepMessagingPrestartEvent event) {
         final AgentBroadcastTick tick = AgentBroadcastTick.create();
         tick.setIntervalMillis(BROADCAST_INTERVAL_MILLIS);
+        tick.setStartup(true);
         event.setFirstMessage(tick);
     }
 
     @EventHandler
     public void onAgentBroadcastTick(final AgentBroadcastTick tick, final Repository repository) {
+        if (tick.getStartup()) {
+            endTurnsFromAPreviousProcess(repository);
+        }
         final AgentBroadcast broadcast = AgentBroadcast.create();
         broadcast.setSenderName(AGENT_NAME);
         broadcast.setPurpose(AGENT_PURPOSE);
@@ -106,6 +103,23 @@ public class Main {
         final AgentBroadcastTick next = AgentBroadcastTick.create();
         next.setIntervalMillis(tick.getIntervalMillis());
         _engine.scheduleMessage(next, tick.getIntervalMillis());
+    }
+
+    /**
+     * Messaging just started (a restart, or this member just became primary on a failover): the agent process
+     * behind any turn still recorded in state is gone, and the new one knows nothing of it. End each such turn
+     * with an error reply rather than leave its session, and the agent's turn count, busy for ever.
+     */
+    private void endTurnsFromAPreviousProcess(final Repository repository) {
+        for (AgentSession session : repository.getSessions().values()) {
+            if (session.getActiveTurnId() != null) {
+                reply(session.getSessionId(), session.getActiveTurnId(), session.getActiveRequester(), "error",
+                      "the agent restarted or failed over during this turn; send the request again");
+                session.setActiveTurnId(null);
+                session.setActiveRequester(null);
+            }
+        }
+        repository.setActiveTurns(0);
     }
 
     @EventHandler
@@ -133,6 +147,11 @@ public class Main {
             reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "invalid",
                   "sessionId must be a UUID (it is the agent's session id); got '" + request.getSessionId() + "'");
         }
+        else if (isEmpty(request.getTurnId()) || isEmpty(request.getRequester())) {
+            // Without a turn id the turn could never be matched to its events, and would hold a turn slot for ever.
+            reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "invalid",
+                  "turnId and requester are required");
+        }
         else {
             AgentSession session = repository.getSessions().get(request.getSessionId());
             if (session != null && session.getActiveTurnId() != null) {
@@ -144,7 +163,8 @@ public class Main {
                       "agent " + AGENT_NAME + " is already running " + MAX_ACTIVE_TURNS + " turns; try again shortly");
             }
             else {
-                final boolean resume = session != null && session.getTurns() > 0;
+                // Resume only a session the Agent SDK has actually saved: one whose turn has completed.
+                final boolean resume = session != null && session.getEstablished();
                 if (session == null) {
                     session = AgentSession.create();
                     session.setSessionId(request.getSessionId());
@@ -185,23 +205,19 @@ public class Main {
             final String requester = session.getActiveRequester();
             final String payload = event.getPayload() == null ? "" : event.getPayload();
             if (last) {
-                // Earlier parts of a long final text go out as notifications; the reply carries the last part.
-                int start = 0;
-                while (payload.length() - start > MAX_PAYLOAD_CHARS) {
-                    notify(event, requester, "part", payload.substring(start, start + MAX_PAYLOAD_CHARS));
-                    start += MAX_PAYLOAD_CHARS;
-                }
-                reply(event.getSessionId(), event.getTurnId(), requester,
-                      "result".equals(kind) ? "ok" : kind, payload.substring(start));
+                reply(event.getSessionId(), event.getTurnId(), requester, "result".equals(kind) ? "ok" : kind, payload);
                 session.setActiveTurnId(null);
                 session.setActiveRequester(null);
                 session.setTurns(session.getTurns() + 1);
+                if ("result".equals(kind)) {
+                    session.setEstablished(true);
+                }
                 repository.setActiveTurns(Math.max(0, repository.getActiveTurns() - 1));
             }
             else {
-                notify(event, requester, kind, payload.length() > MAX_PAYLOAD_CHARS
-                    ? payload.substring(0, MAX_PAYLOAD_CHARS) + " [truncated " + (payload.length() - MAX_PAYLOAD_CHARS) + " chars]"
-                    : payload);
+                // A long payload arrives in pieces: the connector splits it under Rumi's string limit, sending the
+                // earlier pieces as kind "part" (a reply's earlier pieces too), so a requester reassembles them in seq order.
+                notify(event, requester, kind, payload);
             }
         }
     }
@@ -227,6 +243,10 @@ public class Main {
         reply.setStatus(status);
         reply.setText(text);
         _messageSender.sendMessage(AGENTS_BUS, "agent-replies", reply);
+    }
+
+    private static boolean isEmpty(final String value) {
+        return value == null || value.isEmpty();
     }
 
     private static boolean isUuid(final String value) {

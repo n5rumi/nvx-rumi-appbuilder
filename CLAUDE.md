@@ -618,6 +618,18 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
 - **Gates never need the SDK, a model or a key:** `AGENT_STUB=true` (a DDL variable, so `-DAGENT_STUB=true` on
   the in-process runner works too) runs the stub process. `verify-generated-app.sh` scaffolds two clustered
   agents and runs `AgentServiceTest` (turns, resume, refusal, stop, discovery, no orphan process) in its own JVM.
+- **Every turn ends, whatever happens** (review of #43): a stray non-JSON stdout line is skipped, not fatal;
+  the reader's exit by ANY path ends the in-flight turns; a reopened connector resets its state; the startup
+  FirstMessage ends turns a previous process left in replicated state (a failover or restart) and resets the
+  count; a request without `turnId`/`requester` is refused. Turns are keyed by **sessionId + turnId** in both the
+  connector and the Python process (a turn id is unique only within its session). ⚠️ **Split payloads in the
+  CONNECTOR**, before the inbound message exists: Rumi refuses a string over 32767 bytes there
+  ("maximum length supported by an XString"), so splitting in `Main` came too late. `established` (a turn has
+  completed) decides resume, not the turn count: a failed first turn leaves no SDK session.
+- **Scaffolding rules:** one partition only (each would answer every request); launch/shutdown scripts under
+  `scripts/agent`; `ServiceRemover` also takes `{service}-agent`; an existing ROE `Agent*` message missing a
+  field is refused before anything is written; `ConfigInjector` matches a `<bus>` by name and an env variable
+  by tag, so a customised shared bus is never duplicated.
 - Not here yet: the acknowledgement chain and conversation-state failover (RUMI-558/559), peer tools
   (RUMI-560), and `add_service type=agent` in the REST/MCP docs and editors (RUMI-561).
 

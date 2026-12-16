@@ -67,14 +67,41 @@ public class AgentServiceTest extends AbstractTest {
         a.injectMessage(request("assistant", slow, "s1", "slow: take your time"));
         waitFor("slow turn started", () -> session(ab, slow) != null && "s1".equals(session(ab, slow).getActiveTurnId()), 10_000);
         final long stopAt = System.currentTimeMillis();
-        final AgentStop stop = AgentStop.create();
-        stop.setAgentName("assistant");
-        stop.setRequester("researcher");
-        stop.setSessionId(slow);
-        stop.setTurnId("s1");
-        a.injectMessage(stop);
+        a.injectMessage(stop("assistant", slow, "s1"));
         waitFor("the stopped turn ended", () -> session(ab, slow).getActiveTurnId() == null, 10_000);
         assertTrue("it ended because it was stopped, not by finishing", System.currentTimeMillis() - stopAt < 10_000);
+        assertEquals(0, state(ab).getActiveTurns());
+        assertFalse("a session whose only turn was stopped has no Agent SDK session to resume", session(ab, slow).getEstablished());
+        assertTrue("a session with a completed turn does", session(ab, session).getEstablished());
+
+        // A turn id is unique only within its session: stopping one session's "x1" leaves another's running.
+        final String one = UUID.randomUUID().toString();
+        final String two = UUID.randomUUID().toString();
+        a.injectMessage(request("assistant", one, "x1", "slow: one"));
+        a.injectMessage(request("assistant", two, "x1", "slow: two"));
+        waitFor("both x1 turns started", () -> session(ab, one) != null && session(ab, two) != null
+                                              && "x1".equals(session(ab, one).getActiveTurnId())
+                                              && "x1".equals(session(ab, two).getActiveTurnId()), 10_000);
+        a.injectMessage(stop("assistant", one, "x1"));
+        waitFor("session one's x1 stopped", () -> session(ab, one).getActiveTurnId() == null, 10_000);
+        Thread.sleep(1_000);
+        assertEquals("session two's x1 is still running", "x1", session(ab, two).getActiveTurnId());
+        a.injectMessage(stop("assistant", two, "x1"));
+        waitFor("session two's x1 stopped", () -> session(ab, two).getActiveTurnId() == null, 10_000);
+
+        // A request without a turn id is refused, and holds no turn slot.
+        a.injectMessage(request("assistant", UUID.randomUUID().toString(), null, "no turn id"));
+        Thread.sleep(500);
+        assertEquals(0, state(ab).getActiveTurns());
+
+        // A non-JSON line on the process's stdout is skipped, and a result larger than one Rumi string arrives
+        // in pieces: both turns still end normally, on the same process.
+        final String noisy = UUID.randomUUID().toString();
+        a.injectMessage(request("assistant", noisy, "n1", "noise: hello"));
+        waitFor("the noisy turn ended", () -> session(ab, noisy) != null && session(ab, noisy).getEstablished(), 20_000);
+        final String big = UUID.randomUUID().toString();
+        a.injectMessage(request("assistant", big, "b1", "big: a long answer"));
+        waitFor("the 40 KB turn ended", () -> session(ab, big) != null && session(ab, big).getEstablished(), 20_000);
         assertEquals(0, state(ab).getActiveTurns());
 
         final long[] pids = agentProcesses();
@@ -94,6 +121,15 @@ public class AgentServiceTest extends AbstractTest {
         request.setTurnId(turn);
         request.setPrompt(prompt);
         return request;
+    }
+
+    private static AgentStop stop(final String agent, final String session, final String turn) {
+        final AgentStop stop = AgentStop.create();
+        stop.setAgentName(agent);
+        stop.setRequester("researcher");
+        stop.setSessionId(session);
+        stop.setTurnId(turn);
+        return stop;
     }
 
     private static com.neeve.aep.AepEngine engineOf(final Object main) throws Exception {

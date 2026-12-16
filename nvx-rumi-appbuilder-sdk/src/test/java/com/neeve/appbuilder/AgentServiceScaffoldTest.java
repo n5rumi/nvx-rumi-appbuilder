@@ -48,6 +48,9 @@ public class AgentServiceScaffoldTest {
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
+    /** The shared agents bus's DECLARATION (each app's join of it carries the same name). */
+    private static final String AGENTS_BUS = "<bus descriptor=\"${AGENT_BUS_DESCRIPTOR::${APP_BUS_DESCRIPTOR}}\" name=\"demo-agents\">";
+
     private Path app;
     private String config;
     private String roe;
@@ -124,6 +127,64 @@ public class AgentServiceScaffoldTest {
     @Test(expected = IllegalArgumentException.class)
     public void anAgentCannotBeEventSourced() throws Exception {
         new ServiceBuilder.ServiceParams(app.toString(), "planner", ServiceType.AGENT, ServiceHAModel.EVENT_SOURCING, false, 1);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void anAgentHasExactlyOnePartition() throws Exception {
+        // Every partition would join the agents channel on the same name, so each would answer every request.
+        new ServiceBuilder.ServiceParams(app.toString(), "planner", ServiceType.AGENT, ServiceHAModel.STATE_REPLICATION, false, 2);
+    }
+
+    @Test
+    public void bothAgentsAreLaunchedAndShutDownByTheSystemScripts() throws Exception {
+        final String launch = read("test-demo-system/scripts/launch");
+        final String shutdown = read("test-demo-system/scripts/shutdown");
+        for (String agent : new String[] { "assistant", "researcher" }) {
+            assertTrue(agent + " is launched", launch.contains("launch the demo-" + agent + "-1-1 xvm"));
+            assertTrue(agent + " is shut down", shutdown.contains("demo-" + agent + "-1-1"));
+        }
+    }
+
+    @Test
+    public void removingAnAgentTakesItsConnectorBusAndKeepsTheSharedOne() throws Exception {
+        ServiceRemover.removeService(app, "researcher", false);
+        final String after = read("test-demo-system/conf/config.xml");
+        assertEquals("the removed agent's connector bus, whose class is gone with its module", 0,
+                     count(after, "name=\"demo-researcher-agent\""));
+        assertEquals("the remaining agent's connector bus is declared once", 1,
+                     count(after, "com.example.demo.assistant.connector.AgentConnector"));
+        assertEquals("the other agent still uses the shared bus", 1, count(after, AGENTS_BUS));
+    }
+
+    @Test
+    public void aCustomisedAgentsBusIsNotDuplicatedByTheNextAgent() throws Exception {
+        final Path file = app.resolve("test-demo-system/conf/config.xml");
+        Files.write(file, config.replace("<channel id=\"13\"", "<channel id=\"14\" name=\"custom\"/>\n<channel id=\"13\"")
+                                .getBytes(StandardCharsets.UTF_8));
+        assertTrue("the test edited the shared bus", read("test-demo-system/conf/config.xml").contains("name=\"custom\""));
+        TestAppFactory.addAgent(app, "planner");
+        final String after = read("test-demo-system/conf/config.xml");
+        assertEquals("still one demo-agents bus, the customised one", 1, count(after, AGENTS_BUS));
+        assertTrue(after.contains("name=\"custom\""));
+        assertEquals(1, count(after, "<AGENT_BUS_DESCRIPTOR>"));
+    }
+
+    @Test
+    public void anExistingAgentMessageWithoutTheAgentsFieldsIsRefusedBeforeAnythingIsWritten() throws Exception {
+        final Path other = TestAppFactory.newApp("other").packageName("com.example.other").includeSamples(false)
+                                         .scaffoldAt(tmp.newFolder().toPath());
+        MessageEditor.addMessage(other, null, FieldEditor.ModelScope.ROE_MESSAGES, "AgentReply",
+                                 java.util.Collections.singletonList(new com.neeve.appbuilder.model.FieldDef("text", "String",
+                                                                                                             java.util.Collections.emptyMap())),
+                                 false);
+        try {
+            TestAppFactory.addAgent(other, "assistant");
+            org.junit.Assert.fail("an AgentReply without status was accepted");
+        }
+        catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("AgentReply") && expected.getMessage().contains("'agentName'"));
+        }
+        assertTrue("nothing was written", !Files.exists(other.resolve("test-other-assistant")));
     }
 
     private String read(final String relative) throws Exception {

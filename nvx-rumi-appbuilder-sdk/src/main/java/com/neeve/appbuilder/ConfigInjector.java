@@ -127,12 +127,38 @@ class ConfigInjector {
         }
     }
 
+    /**
+     * True when the parent already holds this element. Equivalence is the general rule. Two kinds are also matched
+     * by IDENTITY, because a second copy of either is always invalid config: a bus under {@code <buses>} by its
+     * name, and a variable under an {@code <env>} by its tag. So a shared agents bus the user has customised, or
+     * one an older App Builder wrote, is kept rather than duplicated (RUMI-557, review of #43).
+     */
     private static boolean hasEquivalentChild(Element parent, Element candidate) {
         boolean found = false;
+        String parentName = parent.getLocalName() != null ? parent.getLocalName() : parent.getNodeName();
+        String candidateName = candidate.getLocalName() != null ? candidate.getLocalName() : candidate.getNodeName();
         NodeList children = parent.getChildNodes();
         for (int i = 0; i < children.getLength() && !found; i++) {
             Node child = children.item(i);
-            found = child.getNodeType() == Node.ELEMENT_NODE && XmlDomUtils.nodesAreEquivalent((Element) child, candidate);
+            if (child.getNodeType() == Node.ELEMENT_NODE) {
+                Element existing = (Element) child;
+                String existingName = existing.getLocalName() != null ? existing.getLocalName() : existing.getNodeName();
+                boolean sameBus = "buses".equals(parentName) && "bus".equals(candidateName) && "bus".equals(existingName)
+                                  && !candidate.getAttribute("name").isEmpty()
+                                  && candidate.getAttribute("name").equals(existing.getAttribute("name"));
+                boolean sameVariable = "env".equals(parentName) && candidateName.equals(existingName)
+                                       && !hasElementChild(candidate);
+                found = sameBus || sameVariable || XmlDomUtils.nodesAreEquivalent(existing, candidate);
+            }
+        }
+        return found;
+    }
+
+    private static boolean hasElementChild(Element element) {
+        boolean found = false;
+        NodeList children = element.getChildNodes();
+        for (int i = 0; i < children.getLength() && !found; i++) {
+            found = children.item(i).getNodeType() == Node.ELEMENT_NODE;
         }
         return found;
     }

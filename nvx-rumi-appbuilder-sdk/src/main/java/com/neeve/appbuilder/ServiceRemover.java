@@ -419,6 +419,8 @@ public final class ServiceRemover {
         if (!name.startsWith(fullServiceName + "-")) return false;
         String suffix = name.substring(fullServiceName.length() + 1);
         if (suffix.equals("template")) return true;
+        // An agent service's private connector bus is {service}-agent (RUMI-557).
+        if (suffix.equals("agent")) return true;
         return INSTANCE_SUFFIX.matcher(suffix).matches();
     }
 

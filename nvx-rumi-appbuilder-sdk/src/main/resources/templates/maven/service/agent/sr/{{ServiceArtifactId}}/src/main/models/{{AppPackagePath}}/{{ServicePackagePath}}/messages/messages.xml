@@ -32,6 +32,8 @@
         </message>
         <message name="AgentBroadcastTick" id="4">
             <field name="intervalMillis" type="Integer" id="1"/>
+            <!-- True on the FirstMessage: the turns recorded in state belong to an agent process that is gone. -->
+            <field name="startup" type="Boolean" id="2"/>
         </message>
     </messages>
 

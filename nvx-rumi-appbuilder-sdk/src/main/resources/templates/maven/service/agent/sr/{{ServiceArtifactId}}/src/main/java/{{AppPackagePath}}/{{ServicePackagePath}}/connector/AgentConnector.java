@@ -41,8 +41,10 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
  * <li>{@code processOutbound()} writes each {@code AgentTurn} / {@code AgentTurnStop} to the process.</li>
  * <li>{@code close()} closes the process's stdin (it exits), and kills it after a grace period.</li>
  * </ul>
- * If the process dies mid-turn, each active turn gets an {@code error} event, so every turn still ends with
- * a reply. Settings ride this bus's {@code connector://} descriptor ({@code agent_*} parameters, filled from
+ * If the process dies mid-turn, or the reader fails, each active turn gets an {@code error} event, so every turn
+ * still ends with a reply. A payload longer than {@link #MAX_PAYLOAD_CHARS} is split HERE, before it is put in a
+ * Rumi message: the earlier pieces as kind {@code part}, the last with its own kind. A Rumi string field holds at
+ * most 32767 bytes, and a character takes up to 3 in UTF-8. Settings ride this bus's {@code connector://} descriptor ({@code agent_*} parameters, filled from
  * the config's env); {@code open(Properties)} receives them.
  */
 public class AgentConnector implements Connector {
@@ -51,17 +53,26 @@ public class AgentConnector implements Connector {
     /** The agent worker image's Python (Rumi Management, RUMI-563). */
     static final String AGENT_RUNTIME_PYTHON = "/opt/rumi/agent-runtime/bin/python";
 
+    /** Longest payload put in one message, in characters (8000 x 3 bytes fits a Rumi string). */
+    static final int MAX_PAYLOAD_CHARS = 8_000;
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Tracer TRACER = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}.connector");
 
     private Process _process;
     private BufferedWriter _stdin;
     private volatile boolean _closing;
-    /** turnId -> sessionId for turns sent to the process and not yet ended, so a dying process ends them. */
-    private final Map<String, String> _activeTurns = new ConcurrentHashMap<String, String>();
+    /**
+     * Turns sent to the process and not yet ended, keyed by sessionId + turnId (a turn id is unique only within its
+     * session), so a dying process ends each of them.
+     */
+    private final Map<String, String[]> _activeTurns = new ConcurrentHashMap<String, String[]>();
 
     @Override
     final public void open(final Properties config) throws Exception, SmaPermanentException {
+        // The engine may reopen this same instance: start clean, or a later process death would go unreported.
+        _closing = false;
+        _activeTurns.clear();
         final String python = resolvePython(setting(config, "agent_python"));
         final boolean stub = Boolean.parseBoolean(config.getProperty("agent_stub", "false"));
         if (!stub) {
@@ -98,27 +109,61 @@ public class AgentConnector implements Connector {
     @Override
     final public void run(final BindingCallback callback) throws Exception {
         final BufferedReader stdout = new BufferedReader(new InputStreamReader(_process.getInputStream(), StandardCharsets.UTF_8));
-        String line = stdout.readLine();
-        while (line != null) {
-            final JsonNode event = JSON.readTree(line);
-            final String kind = event.path("kind").asText();
+        try {
+            String line = stdout.readLine();
+            while (line != null) {
+                deliver(callback, line);
+                line = stdout.readLine();
+            }
+        }
+        finally {
+            if (!_closing) {
+                // The process exited, or reading it failed: every turn still in flight ends with an error reply
+                // rather than silence, and the binding is failed so the engine knows.
+                for (String[] turn : _activeTurns.values()) {
+                    callback.processInbound(event(turn[0], turn[1], 0, "error", "the agent process exited during this turn"),
+                                            0L, 0L, 0L, null);
+                }
+                _activeTurns.clear();
+                callback.fail(new IllegalStateException("the agent process exited unexpectedly"));
+            }
+        }
+    }
+
+    /** One line from the process: a JSON event, delivered as one or more messages. Anything else is skipped. */
+    private void deliver(final BindingCallback callback, final String line) {
+        JsonNode event = null;
+        try {
+            event = JSON.readTree(line);
+        }
+        catch (IOException notJson) {
+            event = null;
+        }
+        if (event == null || !event.isObject()) {
+            // A library printing to stdout must not take the agent down with it.
+            TRACER.log("ignored a line from the agent process that is not an event: " + line, Tracer.Level.WARNING);
+        }
+        else {
+            final String sessionId = event.path("sessionId").asText();
             final String turnId = event.path("turnId").asText();
+            final String kind = event.path("kind").asText();
+            final int seq = event.path("seq").asInt();
+            final String payload = event.path("payload").asText("");
             if ("result".equals(kind) || "error".equals(kind) || "stopped".equals(kind)) {
-                _activeTurns.remove(turnId);
+                _activeTurns.remove(key(sessionId, turnId));
             }
-            callback.processInbound(event(event.path("sessionId").asText(), turnId, event.path("seq").asInt(), kind,
-                                          event.path("payload").asText()), 0L, 0L, 0L, null);
-            line = stdout.readLine();
-        }
-        if (!_closing) {
-            // Every turn still in flight ends with an error reply rather than silence.
-            for (Map.Entry<String, String> turn : _activeTurns.entrySet()) {
-                callback.processInbound(event(turn.getValue(), turn.getKey(), 0, "error",
-                                              "the agent process exited during this turn"), 0L, 0L, 0L, null);
+            int start = 0;
+            while (payload.length() - start > MAX_PAYLOAD_CHARS) {
+                callback.processInbound(event(sessionId, turnId, seq, "part", payload.substring(start, start + MAX_PAYLOAD_CHARS)),
+                                        0L, 0L, 0L, null);
+                start += MAX_PAYLOAD_CHARS;
             }
-            _activeTurns.clear();
-            callback.fail(new IllegalStateException("the agent process exited unexpectedly"));
+            callback.processInbound(event(sessionId, turnId, seq, kind, payload.substring(start)), 0L, 0L, 0L, null);
         }
+    }
+
+    private static String key(final String sessionId, final String turnId) {
+        return sessionId + "\0" + turnId;
     }
 
     @Override
@@ -132,7 +177,7 @@ public class AgentConnector implements Connector {
                 request.put("turnId", turn.getTurnId());
                 request.put("prompt", turn.getPrompt());
                 request.put("resume", turn.getResume());
-                _activeTurns.put(turn.getTurnId(), turn.getSessionId());
+                _activeTurns.put(key(turn.getSessionId(), turn.getTurnId()), new String[] { turn.getSessionId(), turn.getTurnId() });
                 write(request);
             }
             else if (view instanceof AgentTurnStop) {
@@ -182,21 +227,25 @@ public class AgentConnector implements Connector {
 
     /** Fails the bus, naming both versions, unless the host's Agent SDK is exactly {@link #AGENT_SDK_VERSION}. */
     private static void checkAgentSdk(final String python) throws Exception {
-        final Process check = new ProcessBuilder(python, "-c",
-            "import importlib.metadata as m; print(m.version('claude-agent-sdk'))").redirectErrorStream(true).start();
-        final String output;
-        try (InputStream in = check.getInputStream()) {
-            output = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
+        // Output goes to a file and the wait is bounded: a Python that hangs must not hang the bus open with it.
+        final File output = File.createTempFile("rumi-agent-sdk-check-", ".txt");
+        try {
+            final Process check = new ProcessBuilder(python, "-c", "import importlib.metadata as m; print(m.version('claude-agent-sdk'))")
+                .redirectErrorStream(true).redirectOutput(output).start();
+            final boolean done = check.waitFor(60, TimeUnit.SECONDS);
+            if (!done) {
+                check.destroyForcibly();
+            }
+            final String text = new String(Files.readAllBytes(output.toPath()), StandardCharsets.UTF_8).trim();
+            final String installed = done && check.exitValue() == 0 ? text : null;
+            if (!AGENT_SDK_VERSION.equals(installed)) {
+                throw new SmaPermanentException("this agent service needs claude-agent-sdk " + AGENT_SDK_VERSION + " under " + python
+                                                + ", but found " + (installed != null ? installed : !done ? "no answer within 60 s" : "none (" + text + ")")
+                                                + ". Run it on an agent worker host, or install that version.");
+            }
         }
-        final boolean done = check.waitFor(60, TimeUnit.SECONDS);
-        final String installed = done && check.exitValue() == 0 ? output : null;
-        if (!done) {
-            check.destroyForcibly();
-        }
-        if (!AGENT_SDK_VERSION.equals(installed)) {
-            throw new SmaPermanentException("this agent service needs claude-agent-sdk " + AGENT_SDK_VERSION + " under " + python
-                                            + ", but found " + (installed == null ? "none (" + output + ")" : installed)
-                                            + ". Run it on an agent worker host, or install that version.");
+        finally {
+            Files.deleteIfExists(output.toPath());
         }
     }
 

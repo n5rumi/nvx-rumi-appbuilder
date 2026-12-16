@@ -165,6 +165,11 @@ public class ServiceBuilder {
                 // event sourcing would replay the agent's (non-deterministic) turns instead (docs/design/agent-service.md).
                 throw new IllegalArgumentException("the 'agent' service type supports only the STATE_REPLICATION HA model.");
             }
+            if (this.serviceType == ServiceType.AGENT && numPartitions != 1) {
+                // Every partition would join the agents channel on the same name and answer every request:
+                // two model turns, two replies, one workspace.
+                throw new IllegalArgumentException("an 'agent' service has exactly one partition (it may be clustered for HA).");
+            }
             this.clustered = clustered;
             if (!this.serviceType.isClusterable() && this.clustered) {
                 throw new IllegalArgumentException("the '" + this.serviceType.getName() + "' service type is not clusterable.");
@@ -358,16 +363,43 @@ public class ServiceBuilder {
      * (docs/design/agent-service.md). Adding one that exists is a no-op, so the second agent service adds
      * nothing. {@code turnId}, never {@code requestId}: that is a reserved field name.
      */
+    private static final String[][] SHARED_AGENT_MESSAGES = {
+        { "AgentRequest", "agentName", "sessionId", "turnId", "requester", "prompt" },
+        { "AgentNotification", "agentName", "requester", "sessionId", "turnId", "seq:Integer", "kind", "payload" },
+        { "AgentReply", "agentName", "requester", "sessionId", "turnId", "status", "text" },
+        { "AgentStop", "agentName", "requester", "sessionId", "turnId" },
+        { "AgentBroadcast", "senderName", "purpose" },
+    };
+
+    /**
+     * Checked BEFORE anything is written: adding an existing message is a no-op, so an app whose ROE model already
+     * has, say, an AgentReply without {@code status} would get an agent that does not compile, reported only at the
+     * next build. An existing message must have every field the agent uses.
+     */
+    static void requireSharedAgentMessagesCompatible(Path appRoot) throws IOException {
+        for (String[] message : SHARED_AGENT_MESSAGES) {
+            final com.neeve.appbuilder.model.MessageDef existing =
+                MessageIntrospector.getMessage(appRoot, null, message[0], FieldEditor.ModelScope.ROE_MESSAGES);
+            if (existing != null) {
+                final java.util.Set<String> has = new java.util.HashSet<String>();
+                for (FieldDef f : existing.getFields()) {
+                    has.add(f.getName());
+                }
+                for (int i = 1; i < message.length; i++) {
+                    final String field = message[i].split(":")[0];
+                    if (!has.contains(field)) {
+                        throw new IllegalArgumentException("the ROE model already has a message " + message[0]
+                            + " without the field '" + field + "' that agent services use; rename or remove that message,"
+                            + " or add the field, before adding an agent service");
+                    }
+                }
+            }
+        }
+    }
+
     static void addSharedAgentMessages(Path appRoot, String serviceName) throws IOException {
         final Map<String, String> none = java.util.Collections.emptyMap();
-        final String[][] messages = {
-            { "AgentRequest", "agentName", "sessionId", "turnId", "requester", "prompt" },
-            { "AgentNotification", "agentName", "requester", "sessionId", "turnId", "seq:Integer", "kind", "payload" },
-            { "AgentReply", "agentName", "requester", "sessionId", "turnId", "status", "text" },
-            { "AgentStop", "agentName", "requester", "sessionId", "turnId" },
-            { "AgentBroadcast", "senderName", "purpose" },
-        };
-        for (String[] message : messages) {
+        for (String[] message : SHARED_AGENT_MESSAGES) {
             final List<FieldDef> fields = new ArrayList<FieldDef>();
             for (int i = 1; i < message.length; i++) {
                 final String[] nameType = message[i].split(":");
@@ -403,6 +435,7 @@ public class ServiceBuilder {
         // checked before anything is written
         boolean sampleEcho = params.getServiceType() == ServiceType.PROCESSOR && params.isIncludeSamples();
         if (sampleEcho) requireSampleEchoNamesFree(appRoot, params.getServiceName());
+        if (params.getServiceType() == ServiceType.AGENT) requireSharedAgentMessagesCompatible(appRoot);
 
         // extract template to a temp directory
         Path templateDir;
