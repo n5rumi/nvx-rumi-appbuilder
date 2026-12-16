@@ -503,7 +503,7 @@ Verified over the wire, not read off the source:
 | Prompts | **0** | RUMI-524 |
 
 - **Annotations are derived from the tool NAME**, in `_annotations_for`, not
-  written per tool: 59 hand-written blocks is 59 chances to drift, and the verb
+  written per tool: 60 hand-written blocks is 60 chances to drift, and the verb
   convention is already enforced by
   `test_mutating_tools_use_a_mutating_http_method`. A new verb belongs in **both**
   prefix lists (`server.py` and that test) — neither can derive itself. A tool
