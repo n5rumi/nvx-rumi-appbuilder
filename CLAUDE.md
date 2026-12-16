@@ -533,6 +533,15 @@ guides), RUMI-526 (the `@Path("/")` recommendation). RUMI-522, under RUMI-514,
 covers `apply_model` discarding a whole batch for one bad key and reporting only
 the first.
 
+## The agent service type (RUMI-554)
+
+A new service type that embeds the Claude Agent SDK, driven by Rumi messages. The design, Girish's
+decisions and what the spike proved are in **`docs/design/agent-service.md`**. Read it before touching
+RUMI-556..563. The load-bearing points: messages are untyped and addressed by agent name; a custom
+connector owns the Python agent process; `requestId` is a reserved field name, so use `turnId`; the
+connector's settings ride its `connector://` descriptor; and the acknowledgement chain only works if the
+agent waits for each stored ack.
+
 ## Key Design Decisions
 
 - **Three modules, not one.** Each serves a different consumer shape.
