@@ -140,14 +140,14 @@ public class Agent implements Connector {
                 ack.put("turnId", stored.getTurnId());
                 ack.put("seq", stored.getSeq());
                 writeLine(ack);
-                if ("result".equals(stored.getKind()) || "error".equals(stored.getKind())) {
-                    // Ack T0 first, then (in finally) this storage transaction.
-                    final OutboundAcknowledger held = _held.remove(stored.getTurnId());
-                    if (held != null) {
-                        heldReleasedAt = System.nanoTime();
-                        held.acknowledge();
-                        heldReleased.incrementAndGet();
-                    }
+                // Girish's protocol: the storage transaction's outbound acks the HELD earlier transaction (T0),
+                // then (in finally) itself. T0 is held for one store commit, not for the whole turn: holding it
+                // longer would stall every later transaction in the engine, since completion is in order.
+                final OutboundAcknowledger held = _held.remove(stored.getTurnId());
+                if (held != null) {
+                    heldReleasedAt = System.nanoTime();
+                    held.acknowledge();
+                    heldReleased.incrementAndGet();
                 }
             }
         }

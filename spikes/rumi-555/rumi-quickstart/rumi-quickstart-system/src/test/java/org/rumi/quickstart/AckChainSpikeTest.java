@@ -77,9 +77,9 @@ public class AckChainSpikeTest extends AbstractTest {
                                + " published=" + Main.published);
 
             assertTrue("the turn completed (no deadlock): a reply was published within 20 s", replied);
-            assertEquals("all 3 storage transactions' outbounds reached the connector while T0's ack was held",
-                         3, Agent.storedWhileHeld.get());
-            assertEquals("T0's held ack was released exactly once, after the final result was stored",
+            assertEquals("the FIRST storage transaction's outbound reached the connector while T0's ack was held (no deadlock)",
+                         1, Agent.storedWhileHeld.get());
+            assertEquals("T0's held ack was released exactly once, by the first storage transaction's outbound",
                          1, Agent.heldReleased.get());
         }
         cleanup();
