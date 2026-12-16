@@ -619,7 +619,7 @@ is effectively locked:
 |---|---|
 | `jetty.version` | `12.0.36` |
 | `jersey.version` | `3.1.11` |
-| `jackson.version` | `2.18.9` |
+| `jackson.version` | `2.18.11` |
 | `swagger.version` | `2.2.36` |
 | `slf4j.version` | `2.0.16` |
 
@@ -638,6 +638,23 @@ bumping too — it had drifted nine patch releases behind the REST service's own
 pin before anyone noticed. `ci/verify-generated-app.sh` is what proves such a
 bump has not broken generated apps: it boots a scaffolded webservice and
 exercises the HTTP round trip.
+
+⚠️ **It also pins `jackson.version`, through Jackson's BOM** (RUMI-569). Without it a generated
+webservice took whatever Jersey's JSON module brought (2.15.3 with Jersey 3.1.5), which carried known
+advisories that **Dependabot cannot see**, because the dependency is transitive. The BOM aligns every
+Jackson module, not just databind. **`TemplatePinSyncTest` fails the build if the template's
+`jackson.version` or `jetty.version` differs from the REST service's**, so a security bump has to move
+both. (The template's `jersey.version`, 3.1.5, is not synced: it has drifted from the REST service's
+3.1.11 and is a separate decision.)
+
+⚠️ **What resolves where.** `nvx-rumi-kernel` declares `jackson-databind` **2.12.7.1**. In a generated
+**webservice** the BOM overrides that too, so the kernel runs on 2.18.11 there (`dependency:tree` shows
+only 2.18.11). The App Builder REST service has run the kernel on 2.18.x since RUMI-381, and both release
+gates boot a generated webservice, so this is exercised. Watch for one thing: Jackson 2.15+ enforces
+`StreamReadConstraints` (string length, nesting depth, number length), so a kernel JSON path given
+very large payloads could throw `StreamConstraintsException` where 2.12 did not. Every **other**
+generated service type (processor, driver, connector) still gets 2.12.7.1 from the kernel. This repo
+cannot fix that; it is Rumi core's RUMI-402.
 
 ### Why the versions plugin is configured the way it is
 

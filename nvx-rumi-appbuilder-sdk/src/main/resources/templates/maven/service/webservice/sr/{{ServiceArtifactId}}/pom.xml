@@ -17,7 +17,28 @@
         <jetty.version>12.0.36</jetty.version>
         <jersey.version>3.1.5</jersey.version>
         <jakarta.activation.version>2.1.3</jakarta.activation.version>
+        <!-- Kept equal to the App Builder REST service's own jackson.version:
+             TemplatePinSyncTest fails the build if the two differ. Without this,
+             a generated webservice takes whatever Jersey's JSON module brings
+             (2.15.3 with Jersey 3.1.5), which Dependabot cannot see because it
+             is transitive (RUMI-569). -->
+        <jackson.version>2.18.11</jackson.version>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- The BOM aligns EVERY Jackson module (core, annotations, the
+                 Jakarta modules Jersey uses), not just databind. Pinning
+                 databind alone would leave the rest at Jersey's older version. -->
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
