@@ -16,6 +16,7 @@ import json
 import sys
 
 STUB = "--stub" in sys.argv
+MODEL = "claude-opus-5-5"
 
 
 def emit(session_id, turn_id, seq, kind, payload):
@@ -41,9 +42,9 @@ async def real_turn(req):
                                   ThinkingBlock, ToolResultBlock, ToolUseBlock, UserMessage, query)
     sid, tid = req["sessionId"], req["turnId"]
     if req.get("resume"):
-        options = ClaudeAgentOptions(resume=sid, max_turns=3, allowed_tools=[])
+        options = ClaudeAgentOptions(model=MODEL, resume=sid, max_turns=3, allowed_tools=[])
     else:
-        options = ClaudeAgentOptions(session_id=sid, max_turns=3, allowed_tools=[])
+        options = ClaudeAgentOptions(model=MODEL, session_id=sid, max_turns=3, allowed_tools=[])
     seq = 0
     async for msg in query(prompt=req["prompt"], options=options):
         if isinstance(msg, AssistantMessage):
