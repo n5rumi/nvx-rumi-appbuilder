@@ -110,30 +110,68 @@ Two engine facts:
 
 So, to store something from the agent reliably:
 
-1. The connector **holds the outbound ack** of the transaction that sent the `AgentTurn` (T0).
-2. Each agent event arrives as an inbound message. Its transaction stores it in replicated state, and
+1. The connector **holds the outbound ack** of the earlier transaction (T0: the one that sent the
+   `AgentTurn`).
+2. The agent's event arrives as an inbound message. Its transaction stores it in replicated state, and
    sends an `AgentStored` outbound message whose only job is to tell the connector "stored".
-3. On receiving `AgentStored`, the connector acknowledges the agent process. When the turn's final
-   result is stored, it releases T0's held ack, then the storage transaction's own.
+3. On receiving `AgentStored`, the connector acks T0, then the storage transaction, and tells the agent
+   process the event is stored. Only then does the agent produce its next event.
+
+⚠️ **Hold for one store commit, never for a turn.** Because the engine completes transactions in order,
+a held ack stalls every later transaction in the service: other sessions' requests, broadcasts, and
+storage alike. Held across a whole turn, that is minutes of a frozen service. Held until the next
+`AgentStored`, it is one store commit. (The spike first held T0 until the turn's final result and was
+corrected; review of PR #40.) Losslessness comes from pacing, not from a long hold: each event is in
+replicated state before the agent moves on, and the turn's in-flight record lives in state, so a new
+primary knows to resume it.
 
 **Verified in the spike** (`AckChainSpikeTest`, `ClusterAckChainSpikeTest`):
 
-- **No deadlock.** Every storage transaction's `AgentStored` reached the connector while T0's ack was
-  held, and the turn completed.
+- **No deadlock.** The first storage transaction's `AgentStored` reached the connector while T0's ack
+  was held, and the turn completed.
 - **Holding the ack really holds T0.** The request's own acknowledger, which the engine fires when T0
-  completes, fired 0.4 ms *after* the connector released the held ack. Without the chain, T0 completed
-  68 ms *before* the agent's first event was even stored: a failover there would lose the turn.
+  completes, fired 0.3 ms *after* the connector released the held ack, 1.7 ms into the turn. Without
+  the chain, T0 completed 68 ms *before* the agent's first event was even stored.
 - **"Stored" means replicated.** With a primary and a backup, at the instant each `AgentStored`
-  reached the connector, the backup's replicated count was exactly baseline + k. It was never one
-  behind, so the message never left before replication.
+  reached the connector, the backup's replicated count was exactly baseline + k. The engine never
+  completes transactions out of order, so this is guaranteed, not just observed.
 
 ⚠️ **The agent must wait for each stored ack before producing its next event.** Without that pacing
 the chain proves nothing: the spike's first cluster test let the stub emit every event at once, and
 it passed vacuously.
 
+⚠️ **Every write from the agent goes through the chain, transcript entries included.** The SDK
+session store's `append` is forwarded the same way and returns only once its entries are stored
+(with `session_store_flush="eager"`, one append per entry). A failover can otherwise leave the
+transcript behind the events, and the resumed session would miss context.
+
 Still to build and test (RUMI-558, RUMI-559): replaying stored conversations through FirstMessage on
 failover, and re-running the interrupted turn. That is where "a failover at each step loses and
 duplicates nothing" gets proven.
+
+## Turn rules and failure handling
+
+These are requirements for the template (RUMI-557) and RUMI-559, each with a test:
+
+- **One turn per session at a time.** A request for a session that has a turn in flight is refused
+  with an `AgentReply` (`status` busy), decided from replicated state. Two turns resuming one SDK
+  session at once would interleave its transcript. A cap also limits concurrent sessions per service.
+- **Every way a turn can end releases what it holds.** The final result, an error, `AgentStop`, the
+  process exiting or crashing, and `close()` each release (or fail) any held ack and end the turn with
+  an `AgentReply`. A held ack that is never released stops every later transaction in the engine.
+  Test: a process that dies mid-turn.
+- **`sessionId` must be a UUID** (the SDK requires one, and it *is* the SDK session id). The request
+  handler checks it and refuses anything else with an error `AgentReply`, before the turn reaches the
+  process.
+- **Large payloads are split.** A tool result can be far larger than a Rumi string should carry. Big
+  notification payloads, reply text and transcript entries are chunked into ordered parts, or
+  truncated with a marker for notifications. Test: a 200 KB tool result.
+- **The connector drains the process's stderr**, on its own thread into the service log, or inherits
+  it (the spike does). Left unread, the pipe fills, the process blocks on its next write and stops
+  producing events, and the turn hangs.
+- **The SDK version is checked on every member, not only in `open()`.** Only the primary opens the
+  connector, so a backup with the wrong SDK would surface only when it fails over. The service checks
+  the version at startup on every member, and Management checks it at deploy time.
 
 ## Conversation state
 
