@@ -41,6 +41,8 @@ public class AgentRoutingSpikeTest extends AbstractTest {
         final org.rumi.quickstart.researcher.Main researcher =
             startApp(org.rumi.quickstart.researcher.Main.class, "quickstart-researcher-1", "quickstart-researcher-1-1", (Properties)env.clone());
 
+        System.out.println("SNO-AFTER-START assistant out=" + assistant.getEngine().getStats().getOutboundSequenceNumber()
+                           + " stable=" + assistant.getEngine().getStats().getOutboundStableSequenceNumber());
         Thread.sleep(2_000);
         System.out.println("FIRSTMSG assistant " + org.rumi.quickstart.assistant.Main.events + " | researcher " + org.rumi.quickstart.researcher.Main.events);
         System.out.println("DUPS dropped as duplicates after 2 s: assistant=" + assistant.getEngine().getStats().getNumDupMsgsRcvd()
@@ -78,6 +80,9 @@ public class AgentRoutingSpikeTest extends AbstractTest {
         assertTrue("the researcher got replies only for what IT asked (a1)",
                    only(r, "gotReply|").stream().allMatch(e -> e.startsWith("gotReply|assistant|a1|")));
         assertEquals("the asker also got the turn's two notifications", 2, only(a, "gotNotification|researcher|r1|").size());
+        System.out.println("SNO-BEFORE-STOP assistant out=" + assistant.getEngine().getStats().getOutboundSequenceNumber()
+                           + " stable=" + assistant.getEngine().getStats().getOutboundStableSequenceNumber()
+                           + " | researcher last broadcast sno received from assistant=" + org.rumi.quickstart.researcher.Main.lastBroadcastSnoReceived);
         cleanup();
     }
 

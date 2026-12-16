@@ -65,7 +65,7 @@ public class AbstractTest {
         // The test profile puts each XVM's store under target/testbed/store/<xvm> (SERVICE_STORE_LOCATION),
         // not under rdat, so wiping rdat alone let every run recover the previous run's state.
         File store = new File(testRoot, "store");
-        if (store.exists()) {
+        if (store.exists() && !Boolean.getBoolean("keepstores")) { // -Dkeepstores=true: diagnostics only
             UtlFile.deleteDirectory(store);
         }
         if (!testRoot.exists()) {
@@ -76,8 +76,10 @@ public class AbstractTest {
     @AfterClass
     public static void cleanup() throws Throwable {
         Throwable error = null;
+        int order = 0;
         for (EmbeddedXVM xvm : xvms) {
             try {
+                System.out.println("STOPPING #" + (++order) + " " + xvm + " via EmbeddedXVM.shutdown()");
                 xvm.shutdown();
             }
             catch (Throwable thrown) {

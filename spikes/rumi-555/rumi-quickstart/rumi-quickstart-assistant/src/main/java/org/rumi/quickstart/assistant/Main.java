@@ -48,6 +48,8 @@ public class Main {
     public static final Queue<String> events = new ConcurrentLinkedQueue<String>();
     /** Spike-only: the peer table built from AgentBroadcast (the template keeps it in state). */
     public static final Map<String, String> peers = new ConcurrentHashMap<String, String>();
+    /** Spike diagnostics: sno of the last AgentBroadcast received from a peer. */
+    public static volatile long lastBroadcastSnoReceived = -1;
 
     private AepEngine _engine;
     private AepMessageSender _messageSender;
@@ -105,6 +107,7 @@ public class Main {
         if (!AGENT_NAME.equals(message.getSenderName())) {
             peers.put(message.getSenderName(), message.getPurpose());
             events.add("peer|" + message.getSenderName());
+            lastBroadcastSnoReceived = message.getMessageSequenceNumber();
         }
     }
 
