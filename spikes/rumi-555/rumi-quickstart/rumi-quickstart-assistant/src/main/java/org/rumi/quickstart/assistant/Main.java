@@ -72,6 +72,15 @@ public class Main {
         _engine = engine;
     }
 
+    /** Spike diagnostics for Rumi core (-Daeptrace=true): message and sequence-number trace on this engine. */
+    @AppInjectionPoint
+    public void injectDescriptor(final com.neeve.aep.AepEngineDescriptor descriptor) {
+        if (Boolean.getBoolean("aeptrace")) {
+            descriptor.setEnableMessageTrace(true);
+            descriptor.setEnableSequenceNumberTrace(true);
+        }
+    }
+
     @AppInjectionPoint
     public void setMessageSender(AepMessageSender messageSender) {
         _messageSender = messageSender;
