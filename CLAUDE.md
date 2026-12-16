@@ -494,9 +494,9 @@ Verified over the wire, not read off the source:
 
 | Primitive | Count | Notes |
 |---|---|---|
-| Tools | **59** | all 59 annotated |
+| Tools | **60** | all 60 annotated |
 | — read-only | 27 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
-| — write, idempotent | 19 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_` |
+| — write, idempotent | 20 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_` |
 | — destructive | 12 | `remove_`/`delete_` |
 | — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
 | Resources | **1** | `rumi-dev://guide/web-tier` |
@@ -543,6 +543,35 @@ RUMI-523 (prompt blocks → resources), RUMI-524 (add prompts), RUMI-525 (more
 guides), RUMI-526 (the `@Path("/")` recommendation). RUMI-522, under RUMI-514,
 covers `apply_model` discarding a whole batch for one bad key and reporting only
 the first.
+
+## Compile verdict (RUMI-416)
+
+`compile_app` (MCP) → `POST /v1/compile` (REST) → `AppCompiler.compile` (SDK) runs the app's Maven
+`test-compile` (code generation, main and test code; tests are not run), for the app or one service with
+`-pl <module> -am`, and returns a verdict **in terms of the model**: `success`, or `errors` with
+module/file/line/column/message/details, each with an `attribution` (model file, kind, type, field, note)
+where it traces to a model element. It is App Builder's only process execution, and it is transient:
+started, waited for and reaped (process tree killed on timeout) inside the call. `mvn` comes from the PATH
+or `$RUMI_APPBUILDER_MVN`.
+
+- **Attribution covers three cases, each taken from a real failure:** an error inside generated code
+  (`target/generated-sources/rumi/adm/<ns>/<Type>.java` → the model type; a generated accessor such as
+  `clearCreated()` → the field); hand-written code using a model type (javac's `location: ... of type <fqn>`,
+  and a missing getter → a field that may no longer exist, with the fields it does have); and the code
+  generator rejecting a model (`messages.xml [9:57]: ... for field 'qty' defined in message 'NewOrder'`).
+  An error that traces to nothing is left unattributed, **never guessed**.
+- **The parser is tested against REAL Maven output** (`src/test/resources/compile/*.log`, captured from a
+  generated app with its path replaced by `@APP@` and the host anonymised). Add a fixture when a new
+  failure shape turns up, rather than writing the regex from memory.
+- ⚠️ **Compare CANONICAL paths.** Maven prints `/private/var/...` on macOS while a caller may name the app
+  through a symlink (`/var/...`); comparing the two unresolved put every file "outside" the app, so the
+  module came back null and Maven's repeated goal-failure line was not recognised as the same module
+  (found by the end-to-end gate, not by the unit tests). `MavenOutputParser.canonical` resolves the nearest
+  existing ancestor, because the file named in an error (generated code) may not exist.
+- Maven prints every javac error **twice**; errors are de-duplicated. A failure with no structured error
+  returns `outputTail`, so a failure is never reported with nothing to go on.
+- `verify-mcp-end-to-end.sh` checks the whole path through the real service: it compiles the app it built,
+  breaks a handler with `rename_field`, and requires one error attributed to that field.
 
 ## The agent service type (RUMI-554)
 

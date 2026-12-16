@@ -62,8 +62,12 @@ class AppBuilderClient:
         *,
         params: dict[str, Any] | None = None,
         json: Any | None = None,
+        timeout: float | None = None,
     ) -> Any:
-        return self._decode(self._http.post(path, params=_clean(params), json=json))
+        # timeout: a per-call override for calls that legitimately take longer than the
+        # client's default (compile_app runs a Maven build). None keeps the client's default.
+        kwargs: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
+        return self._decode(self._http.post(path, params=_clean(params), json=json, **kwargs))
 
     def put(
         self,

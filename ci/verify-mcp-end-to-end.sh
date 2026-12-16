@@ -27,7 +27,8 @@
 #   4. builds a model ENTIRELY through apply_model, then compiles the generated
 #      app -- the composition the unit suites cannot reach: batch-written ADML
 #      -> code generation -> Java that references the generated accessors
-#   5. tears the service down
+#   5. checks compile_app's verdict and attribution on that app (RUMI-416)
+#   6. tears the service down
 #
 # Optional env:
 #   PORT           — loopback port. Defaults to 0, i.e. an ephemeral port the
@@ -80,6 +81,8 @@ EOF
 javac -cp "${CP}" -d "${WORK_DIR}" "${WORK_DIR}/Launcher.java"
 
 say "Starting the REST service"
+# compile_app (RUMI-416) makes the service run Maven itself: give it the same one this script uses.
+export RUMI_APPBUILDER_MVN="${MVN}"
 java -cp "${WORK_DIR}:${CP}" Launcher "${PORT}" > "${WORK_DIR}/server.log" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 60); do grep -q '^READY ' "${WORK_DIR}/server.log" 2>/dev/null && break; sleep 0.5; done
@@ -114,5 +117,9 @@ APP="$(BASE="${BASE_URL}" \
 # check is about (ci/verify-generated-app.sh does the same for the same reason).
 ( cd "${APP}" && "${MVN}" -q test -DfailIfNoTests=false )
 
-say "MCP tools verified end to end against the REST service, and a model built"
-say "entirely through apply_model code-generates and compiles."
+say "compile_app: a verdict in terms of the model, through the real tools (RUMI-416)"
+BASE="${BASE_URL}" "${VENV}/bin/python" "${REPO_DIR}/ci/mcp-e2e/compile_verdict.py" "${APP}"
+
+say "MCP tools verified end to end against the REST service, a model built"
+say "entirely through apply_model code-generates and compiles, and compile_app"
+say "attributes a broken build to the model element."

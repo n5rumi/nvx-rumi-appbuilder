@@ -27,8 +27,10 @@ from .usage import ToolUsage
 # that test proves the verb matches the HTTP method on the wire, and these
 # annotations then describe the same fact to a client. A new verb belongs in
 # both; neither list can derive itself.
+# compile_ (RUMI-416) is here because it is not read-only (it writes build output under the app's
+# target/ directories) yet is idempotent and destroys nothing.
 _MUTATING_PREFIXES = ("add_", "apply_", "create_", "update_", "set_", "rename_",
-                      "deprecate_", "snap_")
+                      "deprecate_", "snap_", "compile_")
 _DESTRUCTIVE_PREFIXES = ("remove_", "delete_")
 _READ_ONLY_PREFIXES = ("list_", "get_", "inspect_", "validate_", "describe_")
 
@@ -626,7 +628,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
     def rename_field(
         app_root: str, service: str, scope: str, type: str, name: str, to: str, dry_run: bool = False
     ) -> dict[str, Any]:
-        """Rename a field (id unchanged; wire-safe). Hand-written Java referencing the old accessor still needs fixing."""
+        """Rename a field (id unchanged; wire-safe). Hand-written Java referencing the old accessor still needs fixing: compile_app finds each place, attributed to this field."""
         return rest.post(
             f"/v1/services/{service}/fields/rename",
             params={"app_root": app_root, "scope": scope, "type": type, "name": name, "to": to, "dry_run": str(dry_run).lower()},
@@ -822,6 +824,26 @@ def build_server(base_url: str | None = None) -> FastMCP:
     def list_factory_ids(app_root: str) -> dict[str, str]:
         """Return a map of every used factory ID to its owner description."""
         return rest.get("/v1/factory-ids", {"app_root": app_root})
+
+    @tool()
+    def compile_app(app_root: str, service: str | None = None, timeout_seconds: int = 600) -> dict[str, Any]:
+        """Compile the app (or one service and what it depends on) and get a verdict IN TERMS OF THE MODEL.
+
+        Use this instead of running mvn yourself. It runs the app's Maven test-compile (code generation,
+        main code and test code; tests are not run) and returns `success`, or `errors`: each with
+        module, file, line, column, message and javac's details, plus an `attribution` when the error
+        traces to a model element: the model file, the kind (message/entity/collection/api), the type,
+        the field, and a `note` saying what to change. `generated: true` means the error is in generated
+        code: never edit that file, fix the model element named in its attribution. An error with no
+        attribution is in hand-written code that does not involve a model type. When the build failed
+        and nothing structured could be read, `outputTail` has the end of Maven's output.
+        """
+        return rest.post(
+            "/v1/compile",
+            params={"app_root": app_root, "service": service, "timeout_seconds": timeout_seconds},
+            # The HTTP wait must outlast the build itself, which the REST side bounds by timeout_seconds.
+            timeout=float(timeout_seconds) + 30.0,
+        )
 
     @tool()
     def next_factory_id(app_root: str) -> dict[str, int]:
