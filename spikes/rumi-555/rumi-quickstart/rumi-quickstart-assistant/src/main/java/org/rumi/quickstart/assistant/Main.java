@@ -13,6 +13,7 @@ import com.neeve.server.app.annotations.AppStateFactoryAccessor;
 import com.neeve.sma.MessageView;
 
 import org.rumi.quickstart.assistant.messages.AgentProcessEvent;
+import org.rumi.quickstart.assistant.messages.AgentStored;
 import org.rumi.quickstart.assistant.messages.AgentTurn;
 import org.rumi.quickstart.assistant.state.Repository;
 import org.rumi.quickstart.roe.AgentNotification;
@@ -73,6 +74,16 @@ public class Main {
     @EventHandler
     public void onAgentProcessEvent(final AgentProcessEvent message, final Repository repository) {
         final String kind = message.getKind();
+        // Store what the agent produced, then tell the connector it is stored: this transaction's
+        // outbound AgentStored is released only after its store commit (the ack chain, RUMI-559).
+        repository.setStoredCount(repository.getStoredCount() + 1);
+        repository.setLastStoredSeq(message.getSeq());
+        final AgentStored stored = AgentStored.create();
+        stored.setSessionId(message.getSessionId());
+        stored.setTurnId(message.getTurnId());
+        stored.setSeq(message.getSeq());
+        stored.setKind(kind);
+        _messageSender.sendMessageThroughBus(AGENT_BUS, stored);
         if ("result".equals(kind) || "error".equals(kind)) {
             final AgentReply reply = AgentReply.create();
             reply.setAgentName(AGENT_NAME);

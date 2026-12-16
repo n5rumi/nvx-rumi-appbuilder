@@ -19,6 +19,7 @@ import com.neeve.sma.spi.connector.Connector;
 import com.neeve.trace.Tracer;
 
 import org.rumi.quickstart.assistant.messages.AgentProcessEvent;
+import org.rumi.quickstart.assistant.messages.AgentStored;
 import org.rumi.quickstart.assistant.messages.AgentTurn;
 
 /**
@@ -29,6 +30,12 @@ import org.rumi.quickstart.assistant.messages.AgentTurn;
 public class Agent implements Connector {
     /** Spike-only: the pid of the last process started, so a test can prove close() leaves no orphan. */
     public static volatile long lastPid = -1;
+    /** Spike-only (ack chain): AgentStored outbounds that reached the connector while their turn's ack was held. */
+    public static final java.util.concurrent.atomic.AtomicInteger storedWhileHeld = new java.util.concurrent.atomic.AtomicInteger();
+    /** Spike-only (ack chain): held turn acks released once the turn's final result was stored. */
+    public static final java.util.concurrent.atomic.AtomicInteger heldReleased = new java.util.concurrent.atomic.AtomicInteger();
+    /** Spike-only timings (System.nanoTime), so a test can order the events. */
+    public static volatile long firstStoredAt, heldReleasedAt;
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -36,6 +43,9 @@ public class Agent implements Connector {
     private Process _process;
     private BufferedWriter _stdin;
     private volatile boolean _closing;
+    private boolean _ackChain;
+    /** Ack chain: the AgentTurn's acknowledger per turn, held until the turn's final result is stored. */
+    private final java.util.Map<String, OutboundAcknowledger> _held = new java.util.concurrent.ConcurrentHashMap<String, OutboundAcknowledger>();
 
     @Override
     final public void open(Properties config) throws Exception, SmaPermanentException {
@@ -45,6 +55,7 @@ public class Agent implements Connector {
         final String python = config.getProperty("agent_python", "python3");
         final String bridge = config.getProperty("agent_bridge");
         final boolean stub = Boolean.parseBoolean(config.getProperty("agent_stub", "false"));
+        _ackChain = Boolean.parseBoolean(config.getProperty("agent_ackchain", "false"));
         if (bridge == null || bridge.isEmpty()) {
             throw new SmaPermanentException("agent_bridge (the agent process script) has not been configured on the connector:// descriptor");
         }
@@ -85,6 +96,7 @@ public class Agent implements Connector {
 
     @Override
     final public void processOutbound(final MessageView view, final OutboundAcknowledger acknowledger, int flags) throws Exception {
+        boolean ackNow = true;
         try {
             if (view instanceof AgentTurn) {
                 final AgentTurn turn = (AgentTurn)view;
@@ -94,14 +106,49 @@ public class Agent implements Connector {
                 request.put("turnId", turn.getTurnId());
                 request.put("prompt", turn.getPrompt());
                 request.put("resume", turn.getResume());
-                _stdin.write(JSON.writeValueAsString(request));
-                _stdin.newLine();
-                _stdin.flush();
+                writeLine(request);
+                if (_ackChain) {
+                    // Hold T0: the transaction that sent this turn does not complete until it is acked.
+                    _held.put(turn.getTurnId(), acknowledger);
+                    ackNow = false;
+                }
+            }
+            else if (view instanceof AgentStored) {
+                // A storage transaction's outbound: its state change is committed (and replicated, to verify).
+                final AgentStored stored = (AgentStored)view;
+                if (firstStoredAt == 0) {
+                    firstStoredAt = System.nanoTime();
+                }
+                if (_held.containsKey(stored.getTurnId())) {
+                    storedWhileHeld.incrementAndGet();
+                }
+                final ObjectNode ack = JSON.createObjectNode();
+                ack.put("op", "stored");
+                ack.put("turnId", stored.getTurnId());
+                ack.put("seq", stored.getSeq());
+                writeLine(ack);
+                if ("result".equals(stored.getKind()) || "error".equals(stored.getKind())) {
+                    // Ack T0 first, then (in finally) this storage transaction.
+                    final OutboundAcknowledger held = _held.remove(stored.getTurnId());
+                    if (held != null) {
+                        heldReleasedAt = System.nanoTime();
+                        held.acknowledge();
+                        heldReleased.incrementAndGet();
+                    }
+                }
             }
         }
         finally {
-            acknowledger.acknowledge();
+            if (ackNow) {
+                acknowledger.acknowledge();
+            }
         }
+    }
+
+    private void writeLine(final ObjectNode line) throws java.io.IOException {
+        _stdin.write(JSON.writeValueAsString(line));
+        _stdin.newLine();
+        _stdin.flush();
     }
 
     @Override

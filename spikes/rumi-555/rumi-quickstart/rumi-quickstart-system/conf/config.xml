@@ -39,7 +39,7 @@
                 </channel>
             </channels>
         </bus>
-        <bus descriptor="connector://.&amp;classname=org.rumi.quickstart.assistant.connector.Agent&amp;inbound_channel=in&amp;agent_bridge=${AGENT_BRIDGE}&amp;agent_python=${AGENT_PYTHON::python3}&amp;agent_stub=${AGENT_STUB::false}" name="quickstart-assistant-agent">
+        <bus descriptor="connector://.&amp;classname=org.rumi.quickstart.assistant.connector.Agent&amp;inbound_channel=in&amp;agent_bridge=${AGENT_BRIDGE}&amp;agent_python=${AGENT_PYTHON::python3}&amp;agent_stub=${AGENT_STUB::false}&amp;agent_ackchain=${AGENT_ACKCHAIN::false}" name="quickstart-assistant-agent">
             <channels>
                 <channel id="1" name="in">
                     <qos>BestEffort</qos>

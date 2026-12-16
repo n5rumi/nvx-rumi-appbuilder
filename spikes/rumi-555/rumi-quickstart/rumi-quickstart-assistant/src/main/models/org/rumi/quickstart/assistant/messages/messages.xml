@@ -19,6 +19,12 @@
             <field id="3" name="prompt" type="String"/>
             <field id="4" name="resume" type="Boolean"/>
         </message>
+        <message id="3" name="AgentStored">
+            <field id="1" name="sessionId" type="String"/>
+            <field id="2" name="turnId" type="String"/>
+            <field id="3" name="seq" type="Integer"/>
+            <field id="4" name="kind" type="String"/>
+        </message>
     </messages>
     <entities/>
 </model>
