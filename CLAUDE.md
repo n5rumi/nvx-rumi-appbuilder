@@ -436,6 +436,17 @@ Rules that fail silently if broken:
   `WebMain`'s `/<svc>/v1`. Equivalent routes (`/orders/{id}` vs `/orders/{orderId}`) are refused.
 - Endpoints are found by the `// @rest-endpoint` marker comments, so hand-written resources are never
   listed or removed.
+- ⚠️ **A generated app's tests must start from empty stores** (RUMI-573). The test profile puts each XVM's
+  store under `${ROOT_DIR}/store/<xvm>` (`SERVICE_STORE_LOCATION`), not under `rdat`, and the generated
+  `AbstractTest` used to wipe only `rdat`. So every run without `mvn clean` recovered the previous run's
+  state: a count read old totals, and recovered stores triggered a platform sequence-number reset (log
+  compaction drops the outbound sno) that made peers drop messages as duplicates. The harness now wipes
+  `store` as well, and pins `ROOT_DIR` to the testbed it wipes. ⚠️ **Pin the BARE `ROOT_DIR`, never
+  `x.env.ROOT_DIR`:** the test profile's own `<ROOT_DIR>` wins over the `x.env.` form, so that pin is
+  silently ignored. It was why `InProcessRun`'s previews used `target/testbed/store`, the TESTS' stores,
+  despite its javadoc (verified on a generated app: `storeRoot=` in its log). Without a pin, the relative
+  `target/testbed` follows the JVM's working directory (an IDE or a parent-project run). Both are fixed,
+  and `TestHarnessStoreWipeTest` pins the wipe, both bare pins, and the absence of `x.env.ROOT_DIR`.
 - ⚠️ **In tests, a service restarted in the same JVM on loopback stops receiving client requests**
   (RUMI-460, cause unproven). The release gate runs `RestEndpointTest` in a JVM of its own for that
   reason; do not fold it back into the shared `mvn test`.
