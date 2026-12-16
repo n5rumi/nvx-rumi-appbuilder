@@ -645,8 +645,16 @@ advisories that **Dependabot cannot see**, because the dependency is transitive.
 Jackson module, not just databind. **`TemplatePinSyncTest` fails the build if the template's
 `jackson.version` or `jetty.version` differs from the REST service's**, so a security bump has to move
 both. (The template's `jersey.version`, 3.1.5, is not synced: it has drifted from the REST service's
-3.1.11 and is a separate decision.) ⚠️ Generated apps also get `jackson-databind` **2.12.7.1 from
-`nvx-rumi-kernel`** itself, which this repo cannot fix; that is Rumi core's RUMI-402.
+3.1.11 and is a separate decision.)
+
+⚠️ **What resolves where.** `nvx-rumi-kernel` declares `jackson-databind` **2.12.7.1**. In a generated
+**webservice** the BOM overrides that too, so the kernel runs on 2.18.11 there (`dependency:tree` shows
+only 2.18.11). The App Builder REST service has run the kernel on 2.18.x since RUMI-381, and both release
+gates boot a generated webservice, so this is exercised. Watch for one thing: Jackson 2.15+ enforces
+`StreamReadConstraints` (string length, nesting depth, number length), so a kernel JSON path given
+very large payloads could throw `StreamConstraintsException` where 2.12 did not. Every **other**
+generated service type (processor, driver, connector) still gets 2.12.7.1 from the kernel. This repo
+cannot fix that; it is Rumi core's RUMI-402.
 
 ### Why the versions plugin is configured the way it is
 
