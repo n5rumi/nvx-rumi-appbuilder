@@ -46,6 +46,15 @@ public class ModelValidatorTest {
 
     private Path tempDir;
 
+    private static final String ENUM_XML =
+            "    <enumerations>\n"
+          + "        <enum name=\"Side\">\n"
+          + "            <const name=\"Buy\" value=\"0\"/>\n"
+          + "            <const name=\"Sell\" value=\"1\"/>\n"
+          + "        </enum>\n"
+          + "    </enumerations>\n";
+
+
     @Before
     public void setUp() throws IOException {
         tempDir = Files.createTempDirectory("modelval-");
@@ -389,6 +398,99 @@ public class ModelValidatorTest {
         String all = r.getErrors().toString();
         assertTrue(all, all.contains("NotInEitherModel"));
         assertFalse("the imported type should have resolved: " + all, all.contains("'Money'"));
+    }
+
+    // --- enums (RUMI-582) --------------------------------------------
+
+    @Test
+    public void acceptsAFieldTypedByALocalEnum() throws Exception {
+        Path f = write("messages.xml", model(
+            ENUM_XML
+          + "    <messages>\n"
+          + "        <message name=\"Order\" id=\"1\">\n"
+          + "            <field name=\"side\" id=\"1\" type=\"Side\"/>\n"
+          + "            <field name=\"sides\" id=\"2\" type=\"Side[]\"/>\n"
+          + "        </message>\n"
+          + "    </messages>\n"
+          + "    <entities>\n"
+          + "        <entity name=\"Leg\" id=\"2\" asEmbedded=\"true\">\n"
+          + "            <field name=\"side\" id=\"1\" type=\"Side\"/>\n"
+          + "        </entity>\n"
+          + "    </entities>\n"));
+        assertTrue(ModelValidator.validateFile(f).getErrors().toString(),
+            ModelValidator.validateFile(f).isOk());
+    }
+
+    @Test
+    public void resolvesAnEnumThroughAReadableImport() throws Exception {
+        write("models/com/acme/trade/roe/messages.xml", model(ENUM_XML));
+        Path f = write("models/com/acme/trade/orders/state/state.xml",
+            "<?xml version=\"1.0\"?>\n"
+          + "<model xmlns=\"http://www.neeveresearch.com/schema/x-adml\" "
+          + "namespace=\"com.acme.trade.orders.state\" defaultFactoryId=\"2\">\n"
+          + "    <import model=\"com/acme/trade/roe/messages.xml\"/>\n"
+          + "    <factories><factory name=\"StateFactory\" id=\"2\"/></factories>\n"
+          + "    <entities>\n"
+          + "        <entity name=\"Repository\" id=\"1\">\n"
+          + "            <field name=\"lastSide\" id=\"1\" type=\"Side\"/>\n"
+          + "            <field name=\"qualified\" id=\"2\" type=\"com.acme.trade.roe.Side\"/>\n"
+          + "            <field name=\"unknown\" id=\"3\" type=\"NotAnEnumAnywhere\"/>\n"
+          + "        </entity>\n"
+          + "    </entities>\n"
+          + "</model>\n");
+        ValidationResult r = ModelValidator.validateFile(f);
+        String all = r.getErrors().toString();
+        // The unknown type proves the check is live; without it an all-clear says nothing.
+        assertTrue(all, all.contains("NotAnEnumAnywhere"));
+        assertFalse("the imported enum should have resolved: " + all, all.contains("'Side'"));
+        assertEquals(all, 1, r.getErrors().size());
+    }
+
+    @Test
+    public void stillRejectsAnUndefinedTypeBesideALocalEnum() throws Exception {
+        Path f = write("messages.xml", model(
+            ENUM_XML
+          + "    <messages>\n"
+          + "        <message name=\"Order\" id=\"1\">\n"
+          + "            <field name=\"side\" id=\"1\" type=\"Sides\"/>\n"
+          + "        </message>\n"
+          + "    </messages>\n"));
+        String msg = firstError(ModelValidator.validateFile(f));
+        assertTrue(msg, msg.contains("'Sides'") && msg.contains("not defined"));
+    }
+
+    @Test
+    public void rejectsAnEnumAsACollectionElement() throws Exception {
+        Path f = write("state.xml", model(
+            ENUM_XML
+          + "    <collections>\n"
+          + "        <collection name=\"Sides\" id=\"2\" is=\"StringMap\" contains=\"Side\"/>\n"
+          + "    </collections>\n"));
+        String msg = firstError(ModelValidator.validateFile(f));
+        assertTrue(msg, msg.contains("which is an enum") && msg.contains("only contain entity or message types"));
+    }
+
+    /** Review of #45: an imported enum is in the imported-type set, which must not let it into a collection. */
+    @Test
+    public void rejectsAnImportedEnumAsACollectionElement() throws Exception {
+        write("models/com/acme/trade/roe/messages.xml", model(ENUM_XML));
+        Path f = write("models/com/acme/trade/orders/state/state.xml",
+            "<?xml version=\"1.0\"?>\n"
+          + "<model xmlns=\"http://www.neeveresearch.com/schema/x-adml\" "
+          + "namespace=\"com.acme.trade.orders.state\" defaultFactoryId=\"2\">\n"
+          + "    <import model=\"com/acme/trade/roe/messages.xml\"/>\n"
+          + "    <factories><factory name=\"StateFactory\" id=\"2\"/></factories>\n"
+          + "    <collections>\n"
+          + "        <collection name=\"Sides\" id=\"1\" is=\"StringMap\" contains=\"Side\"/>\n"
+          + "        <collection name=\"QualifiedSides\" id=\"2\" is=\"StringMap\" "
+          + "contains=\"com.acme.trade.roe.Side\"/>\n"
+          + "    </collections>\n"
+          + "</model>\n");
+        ValidationResult r = ModelValidator.validateFile(f);
+        String all = r.getErrors().toString();
+        assertEquals(all, 2, r.getErrors().size());
+        assertTrue(all, all.contains("collection 'Sides'") && all.contains("collection 'QualifiedSides'"));
+        assertTrue(all, all.contains("which is an enum"));
     }
 
     @Test

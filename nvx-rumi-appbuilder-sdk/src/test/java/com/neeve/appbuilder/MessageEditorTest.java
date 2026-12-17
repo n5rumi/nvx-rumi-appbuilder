@@ -173,6 +173,36 @@ public class MessageEditorTest {
             MessageIntrospector.getMessage(appRoot, "feeder", "C").getId());
     }
 
+    /**
+     * RUMI-582: the validator did not know enum types, so a field typed with an enum the
+     * model defines was refused as undefined. This is the ticket's own reproduction.
+     */
+    @Test
+    public void addMessage_withAFieldTypedByAnEnumTheModelDefines() throws Exception {
+        Path roe = AppIntrospector.resolveRoeMessagesXmlFile(appRoot);
+        Files.createDirectories(roe.getParent());
+        Files.writeString(roe,
+            "<model xmlns=\"http://www.neeveresearch.com/schema/x-adml\">" +
+            "<factories><factory name=\"Factory\" id=\"1\"/></factories>" +
+            "<enumerations><enum name=\"Side\"><const name=\"Buy\" value=\"0\"/>" +
+            "<const name=\"Sell\" value=\"1\"/></enum></enumerations>" +
+            "<messages/><entities/></model>");
+
+        MessageEditor.addMessage(appRoot, "feeder", ModelScope.ROE_MESSAGES, "Order",
+            List.of(new FieldDef("side", "Side", Map.of()), new FieldDef("sides", "Side[]", Map.of())),
+            false);
+
+        MessageDef added = MessageIntrospector.getMessage(appRoot, "feeder", "Order", ModelScope.ROE_MESSAGES);
+        assertNotNull("the message with an enum field was added", added);
+        assertTrue(Files.readString(roe).contains("type=\"Side\""));
+
+        // Every write validates the whole file, so an unrelated edit to a model that now holds an
+        // enum-typed field must not be refused either.
+        MessageEditor.addMessage(appRoot, "feeder", ModelScope.ROE_MESSAGES, "Unrelated",
+            List.of(new FieldDef("qty", "Long", Map.of())), false);
+        assertNotNull(MessageIntrospector.getMessage(appRoot, "feeder", "Unrelated", ModelScope.ROE_MESSAGES));
+    }
+
     @Test
     public void addMessage_toRoeScope_landsInRoeModel() throws Exception {
         // Stand up an empty ROE message model alongside the service one.

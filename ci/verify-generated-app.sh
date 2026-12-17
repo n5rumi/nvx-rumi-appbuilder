@@ -271,8 +271,9 @@ public class Build {
 
     /**
      * RUMI-581: a shared message JacksonJsonTest serialises, with an enum, an embedded entity, arrays and binary
-     * data. The enum, and the field typed with it, are written by hand, as a developer does today: the model
-     * validator does not know enum types yet (RUMI-582), so add_message refuses a field of one.
+     * data. The enum is written by hand, since no editor adds one. The field typed with it goes through
+     * add_message like any other, which proves the validator accepts it (RUMI-582). It stays the last field, so
+     * its id and the golden JSON are unchanged.
      */
     static void addJsonProbe(Path app) throws Exception {
         Path roe = app.resolve(app.getFileName() + "-roe/src/main/models/com/example/demo/roe/messages.xml");
@@ -289,17 +290,10 @@ public class Build {
             new FieldDef("probeId", "String", Map.of()), new FieldDef("count", "Long", Map.of()),
             new FieldDef("live", "Boolean", Map.of()), new FieldDef("leg", "ProbeLeg", Map.of()),
             new FieldDef("legs", "ProbeLeg[]", Map.of()), new FieldDef("tags", "String[]", Map.of()),
-            new FieldDef("blob", "Byte[]", Map.of())), false);
-        xml = new String(Files.readAllBytes(roe), StandardCharsets.UTF_8);
-        int probe = xml.indexOf("name=\"JsonProbe\"");
-        int end = probe < 0 ? -1 : xml.indexOf("</message>", probe);
-        if (end < 0) throw new IllegalStateException("JsonProbe was not written to " + roe);
-        int max = 0;
-        java.util.regex.Matcher ids = java.util.regex.Pattern.compile("<field id=\"(\\d+)\"").matcher(xml.substring(probe, end));
-        while (ids.find()) max = Math.max(max, Integer.parseInt(ids.group(1)));
-        xml = xml.substring(0, end) + "    <field id=\"" + (max + 1) + "\" name=\"side\" type=\"ProbeSide\"/>\n        "
-            + xml.substring(end);
-        Files.write(roe, xml.getBytes(StandardCharsets.UTF_8));
+            new FieldDef("blob", "Byte[]", Map.of()), new FieldDef("side", "ProbeSide", Map.of())), false);
+        if (!new String(Files.readAllBytes(roe), StandardCharsets.UTF_8).contains("type=\"ProbeSide\"")) {
+            throw new IllegalStateException("JsonProbe's enum field was not written to " + roe);
+        }
     }
 }
 EOF

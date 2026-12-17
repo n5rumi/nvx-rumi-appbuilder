@@ -90,6 +90,10 @@ import java.util.Set;
  *       an inherited final method — see {@link ReservedNames}.
  * </ol>
  *
+ * <p>An {@code <enum>} under {@code <enumerations>} is a type too, local or
+ * imported, and a field may be typed with one (RUMI-582). Like a scalar, it
+ * may not be a collection element.
+ *
  * <h2>Conservative by construction</h2>
  *
  * A false rejection here blocks a legitimate edit, which is worse than the
@@ -256,23 +260,25 @@ public final class ModelValidator {
             return errors;
         }
 
-        // Local type inventory: entity name -> asEmbedded, plus message names.
+        // Local type inventory: entity name -> asEmbedded, plus message,
+        // collection and enum names.
         Map<String, Boolean> entities = new HashMap<>();
         Set<String> messages = new HashSet<>();
         Set<String> collections = new HashSet<>();
-        collectTypes(root, entities, messages, collections);
+        Set<String> enums = new HashSet<>();
+        collectTypes(root, entities, messages, collections, enums);
 
         // Imported models widen the set of names that legitimately resolve.
         // If ANY import cannot be read we lose that knowledge, and flagging an
         // unresolved name would then be a guess — so record the fact and skip
         // the resolvability check entirely.
         Set<String> importedTypes = new HashSet<>();
-        boolean allImportsResolved = collectImportedTypes(root, logicalPath, importedTypes);
+        boolean allImportsResolved = collectImportedTypes(root, logicalPath, importedTypes, enums);
 
         for (Element type : childElements(root, "messages", "message")) {
             String owner = "message '" + type.getAttribute("name") + "'";
             for (Element field : directChildren(type, "field")) {
-                checkFieldType(field, owner, entities, messages, collections, importedTypes,
+                checkFieldType(field, owner, entities, messages, collections, enums, importedTypes,
                     allImportsResolved, errors);
             }
         }
@@ -281,12 +287,12 @@ public final class ModelValidator {
             for (Element field : directChildren(type, "field")) {
                 // A field of an entity is serialized the same way a message
                 // field is, so the asEmbedded rule applies identically.
-                checkFieldType(field, owner, entities, messages, collections, importedTypes,
+                checkFieldType(field, owner, entities, messages, collections, enums, importedTypes,
                     allImportsResolved, errors);
             }
         }
         for (Element collection : childElements(root, "collections", "collection")) {
-            checkCollection(collection, entities, messages, importedTypes,
+            checkCollection(collection, entities, messages, enums, importedTypes,
                 allImportsResolved, errors);
         }
         return errors;
@@ -297,6 +303,7 @@ public final class ModelValidator {
                                        Map<String, Boolean> entities,
                                        Set<String> messages,
                                        Set<String> collections,
+                                       Set<String> enums,
                                        Set<String> importedTypes,
                                        boolean allImportsResolved,
                                        List<ValidationError> errors) {
@@ -339,7 +346,8 @@ public final class ModelValidator {
             }
             return;
         }
-        if (messages.contains(type) || collections.contains(type) || importedTypes.contains(type)) {
+        if (messages.contains(type) || collections.contains(type) || enums.contains(type)
+                || importedTypes.contains(type)) {
             return;
         }
         if (isQualified(type)) {
@@ -355,6 +363,7 @@ public final class ModelValidator {
     private static void checkCollection(Element collection,
                                         Map<String, Boolean> entities,
                                         Set<String> messages,
+                                        Set<String> enums,
                                         Set<String> importedTypes,
                                         boolean allImportsResolved,
                                         List<ValidationError> errors) {
@@ -365,10 +374,11 @@ public final class ModelValidator {
         String name = collection.getAttribute("name");
         String type = AdmTypes.stripArraySuffix(contains);
 
-        if (AdmTypes.isScalar(type)) {
+        boolean isEnum = enums.contains(type);
+        if (AdmTypes.isScalar(type) || isEnum) {
             errors.add(error("collection '" + name + "' contains '" + contains
-                + "', which is a scalar. ADML collections may only contain entity or "
-                + "message types."));
+                + "', which is " + (isEnum ? "an enum" : "a scalar")
+                + ". ADML collections may only contain entity or message types."));
             return;
         }
         Boolean asEmbedded = entities.get(type);
@@ -393,7 +403,8 @@ public final class ModelValidator {
     private static void collectTypes(Element root,
                                      Map<String, Boolean> entities,
                                      Set<String> messages,
-                                     Set<String> collections) {
+                                     Set<String> collections,
+                                     Set<String> enums) {
         for (Element e : childElements(root, "entities", "entity")) {
             entities.put(e.getAttribute("name"),
                 Boolean.parseBoolean(e.getAttribute("asEmbedded")));
@@ -404,16 +415,22 @@ public final class ModelValidator {
         for (Element c : childElements(root, "collections", "collection")) {
             collections.add(c.getAttribute("name"));
         }
+        for (Element e : childElements(root, "enumerations", "enum")) {
+            enums.add(e.getAttribute("name"));
+        }
     }
 
     /**
      * Read every {@code <import model="..."/>} and add the type names it
-     * defines to {@code into}.
+     * defines to {@code into}. Its enum names also go into {@code enums}, so
+     * an imported enum is refused as a collection element just as a local one
+     * is (otherwise being in {@code into} would let it through).
      *
      * @return true only if every import was found and parsed. A false return
      *         means the caller must not treat an unresolved name as an error.
      */
-    private static boolean collectImportedTypes(Element root, Path logicalPath, Set<String> into) {
+    private static boolean collectImportedTypes(Element root, Path logicalPath, Set<String> into,
+                                                Set<String> enums) {
         Path modelsRoot = modelsRootOf(logicalPath);
         boolean allResolved = true;
         for (Element imp : directChildren(root, "import")) {
@@ -442,6 +459,10 @@ public final class ModelValidator {
                 }
                 for (Element c : childElements(importedRoot, "collections", "collection")) {
                     addBothForms(into, ns, c.getAttribute("name"));
+                }
+                for (Element en : childElements(importedRoot, "enumerations", "enum")) {
+                    addBothForms(into, ns, en.getAttribute("name"));
+                    addBothForms(enums, ns, en.getAttribute("name"));
                 }
             } catch (Exception e) {
                 allResolved = false;

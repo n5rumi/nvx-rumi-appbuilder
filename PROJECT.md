@@ -731,6 +731,28 @@ about a minute. It has no skip flag, deliberately: every other step has one
 because skipping it degrades a release, whereas skipping this one would let
 through the exact defect it exists to catch.
 
+### The type the validator had never heard of (RUMI-582)
+
+A validator that checks references is only as good as its list of things that can
+be referred to. `ModelValidator` built that list from entities, messages and
+collections, and left out the fourth kind of type ADML has: the `<enum>` under
+`<enumerations>`. So a field typed with an enum the model itself declared was
+refused as "not defined in this model or any imported model", and `add_message`,
+`add_field` and `apply_model` could not add one. Rumi models use enums all the
+time (Datafye's ROE has several), so this was the common case, not an edge.
+
+It was found by accident, building the RUMI-581 release gate: the probe message
+needed an enum field, the editor refused it, and the gate had to write that field
+into the XML by hand. That workaround is the tell. **When a test has to go around
+your own tool, the tool has a bug.** The gate now adds the field through
+`add_message` like any other, so it proves the fix every release.
+
+The fix lists enums, local and imported, as types. An enum is still refused as a
+collection element, with a message that says it is an enum rather than calling it
+undefined. Note the shape of the bug: the conservative design (stay silent when
+unsure) did not help, because the validator was not unsure. It was confidently
+wrong about a whole category it had never been told about.
+
 ## Two audiences, one template: the sample-free scaffold (RUMI-382)
 
 A scaffold is a first impression, and for most of this project's life there was
@@ -1703,4 +1725,4 @@ so it was measured rather than assumed. A probe message with an enum, an embedde
 entity, arrays and binary data writes byte-identical JSON on the kernel's
 2.12.7.1, on 2.15.3 and on 2.18.11, and a 16 MB binary field reads back on both
 ends. Building that probe also turned up an unrelated bug: App Builder's model
-validator didn't know enum types, so it refused a field typed with one (RUMI-582).
+validator didn't know enum types, so it refused a field typed with one (RUMI-582, since fixed: see "The type the validator had never heard of").
