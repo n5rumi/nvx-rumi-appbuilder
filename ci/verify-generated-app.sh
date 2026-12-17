@@ -149,6 +149,7 @@ CP="${REPO_DIR}/nvx-rumi-appbuilder-sdk/target/classes:$(cat "${WORK_DIR}/sdk-cp
 
 info "Preparing the scaffolding driver"
 cat > "${WORK_DIR}/Build.java" <<'EOF'
+import com.neeve.appbuilder.AgentEditor;
 import com.neeve.appbuilder.ApiOperationEditor;
 import com.neeve.appbuilder.ConnectorEditor;
 import com.neeve.appbuilder.EntityEditor;
@@ -205,6 +206,9 @@ public class Build {
         // process (no model, no API key) and reads every result from the backups' replicated state.
         TestAppFactory.addAgent(app, "assistant", true);
         TestAppFactory.addAgent(app, "researcher", true);
+        // RUMI-561: configured through the editor; AgentServiceTest's whoami turn proves the running agent got it.
+        AgentEditor.updateAgentConfig(app, "assistant", "claude-haiku-5-5", 7, List.of("Read", "WebFetch"),
+            "Answers questions for the demo.", null, false);
         // A custom connector snapped into an existing service — a different
         // code path from the `connector` service type above.
         ConnectorEditor.addConnector(app, "order-processor", "audit", false);

@@ -53,7 +53,8 @@ public class AgentServiceTest extends AbstractTest {
         // Discovery: each learns the other from AgentBroadcast, into replicated state.
         waitFor("the researcher learned the assistant from its broadcast",
                 () -> peers(rb).get("assistant") != null, 10_000);
-        assertEquals("assistant agent.", peers(rb).get("assistant").getPurpose().toLowerCase());
+        // RUMI-561: the gate set the assistant's purpose through AgentEditor; its peers hear that one.
+        assertEquals("Answers questions for the demo.", peers(rb).get("assistant").getPurpose());
         waitFor("the assistant learned the researcher", () -> peers(ab).get("researcher") != null, 10_000);
 
         // A turn end to end: request -> connector -> stub process -> events -> reply; state shows it ended.
@@ -113,6 +114,14 @@ public class AgentServiceTest extends AbstractTest {
         a.injectMessage(request("assistant", big, "b1", "big: a long answer"));
         waitFor("the 40 KB turn ended", () -> session(ab, big) != null && session(ab, big).getEstablished(), 20_000);
         assertEquals(0, state(ab).getActiveTurns());
+
+        // RUMI-561: the model, turns and tools the gate configured through AgentEditor reach the running agent.
+        final String who = UUID.randomUUID().toString();
+        a.injectMessage(request("assistant", who, "w1", "whoami:"));
+        waitFor("the whoami turn ended", () -> turnEnded(ab, who, 1), 20_000);
+        assertTrue("the agent process runs with the configured settings: " + tail(transcript(ab, who)),
+                   transcript(ab, who).replace("\\\"", "\"").contains(
+                       "{\"RUMI_AGENT_ALLOWED_TOOLS\": \"Read,WebFetch\", \"RUMI_AGENT_MAX_TURNS\": \"7\", \"RUMI_AGENT_MODEL\": \"claude-haiku-5-5\"}"));
 
         // RUMI-559: the agent process dies mid-turn. The connector replaces it, and the service re-drives the turn on the
         // new process, which continues it: the turn ends normally, its prompt recorded once.

@@ -224,7 +224,11 @@ async def stub_turn(req):
     count = len(users) if continuing else len(users) + 1
     if not continuing:
         await STORE.append(key, [{"type": "user", "uuid": str(uuid.uuid4()), "prompt": prompt}])
-    if prompt.startswith("peers:"):
+    if prompt.startswith("whoami:"):
+        # What this process was started with, so a test can see the service's configuration reach the agent.
+        reply = "whoami: " + json.dumps({name: os.environ.get(name) for name in
+                                         ("RUMI_AGENT_MODEL", "RUMI_AGENT_MAX_TURNS", "RUMI_AGENT_ALLOWED_TOOLS")}, sort_keys=True)
+    elif prompt.startswith("peers:"):
         reply = "peers: " + json.dumps(await PEERS.list(sid))
     elif prompt.startswith("ask:"):
         # ask:<peer>:<request> - the stub's stand-in for the model calling ask_peer.
