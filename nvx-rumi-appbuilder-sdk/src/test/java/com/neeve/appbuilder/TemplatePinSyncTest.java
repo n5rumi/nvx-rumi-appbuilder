@@ -22,6 +22,7 @@
 package com.neeve.appbuilder;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -35,51 +36,58 @@ import java.util.regex.Pattern;
 import org.junit.Test;
 
 /**
- * The generated webservice's server-stack pins must equal the App Builder REST service's own.
+ * A generated app's server-stack and Jackson pins must equal the App Builder REST service's own.
  *
  * <p>The template pom is the pom of GENERATED apps, so it ships to users, yet nothing tied its pins
  * to the REST service's. Jetty drifted nine patch releases behind unnoticed (RUMI-381), and the
  * generated webservice was left on a jackson-databind with known advisories that Dependabot could
  * not see, because it arrived transitively (RUMI-569). A security bump that moves one pom and not
- * the other now fails the build.
+ * the other now fails the build. RUMI-581 moved the Jackson pin to the app's parent pom, because in the webservice's
+ * pom it managed only that module and the app's -system module still shipped Jersey's 2.15.3.
  */
 public class TemplatePinSyncTest {
 
-    private static final String[] SYNCED = { "jackson.version", "jetty.version" };
+    private static final String PARENT = "src/main/resources/templates/maven/app/{{ParentArtifactId}}/pom.xml";
+    private static final String WEBSERVICE = "src/main/resources/templates/maven/service/webservice/sr/{{ServiceArtifactId}}/pom.xml";
+    private static final String AGENT = "src/main/resources/templates/maven/service/agent/sr/{{ServiceArtifactId}}/pom.xml";
 
     @Test
-    public void webserviceTemplatePinsMatchTheRestService() throws IOException {
+    public void webserviceTemplateJettyMatchesTheRestService() throws IOException {
         final String rest = read(new File(sdkDir(), "../nvx-rumi-appbuilder-rest/pom.xml"));
-        final String template = read(new File(sdkDir(),
-            "src/main/resources/templates/maven/service/webservice/sr/{{ServiceArtifactId}}/pom.xml"));
-        for (String property : SYNCED) {
-            final String restValue = property(rest, property);
-            final String templateValue = property(template, property);
-            assertNotNull("the REST service pom no longer declares " + property, restValue);
-            assertNotNull("the webservice template pom no longer declares " + property, templateValue);
-            assertEquals(property + " in the webservice template must equal the REST service's: bump both together",
-                         restValue, templateValue);
-        }
+        final String template = read(new File(sdkDir(), WEBSERVICE));
+        assertNotNull("the REST service pom no longer declares jetty.version", property(rest, "jetty.version"));
+        assertEquals("jetty.version in the webservice template must equal the REST service's: bump both together",
+                     property(rest, "jetty.version"), property(template, "jetty.version"));
     }
 
     @Test
-    public void agentTemplateJacksonMatchesTheRestService() throws IOException {
-        // RUMI-557: the agent's connector parses the agent process's JSON lines with Jackson, pinned the same way.
+    public void parentTemplateJacksonMatchesTheRestService() throws IOException {
+        // RUMI-581: the app's PARENT pins Jackson for every module; a pin in one service's pom reached only that module.
         final String rest = read(new File(sdkDir(), "../nvx-rumi-appbuilder-rest/pom.xml"));
-        final String agent = read(new File(sdkDir(),
-            "src/main/resources/templates/maven/service/agent/sr/{{ServiceArtifactId}}/pom.xml"));
-        assertEquals("jackson.version in the agent template must equal the REST service's: bump both together",
-                     property(rest, "jackson.version"), property(agent, "jackson.version"));
+        final String parent = read(new File(sdkDir(), PARENT));
+        assertNotNull("the REST service pom no longer declares jackson.version", property(rest, "jackson.version"));
+        assertEquals("jackson.version in the app's parent template must equal the REST service's: bump both together",
+                     property(rest, "jackson.version"), property(parent, "jackson.version"));
+        assertEquals("ServiceBuilder.JACKSON_VERSION (what an older app's parent is given) must equal the parent template's",
+                     property(parent, "jackson.version"), ServiceBuilder.JACKSON_VERSION);
     }
 
     @Test
-    public void webserviceTemplateAlignsEveryJacksonModule() throws IOException {
-        final String template = read(new File(sdkDir(),
-            "src/main/resources/templates/maven/service/webservice/sr/{{ServiceArtifactId}}/pom.xml"));
+    public void parentTemplateAlignsEveryJacksonModule() throws IOException {
         // Pinning databind alone leaves core, annotations and the Jakarta modules at Jersey's version.
-        assertTrue("the webservice template must import jackson-bom at ${jackson.version}",
+        assertTrue("the parent template must import jackson-bom at ${jackson.version}",
                    Pattern.compile("<artifactId>jackson-bom</artifactId>\\s*<version>\\$\\{jackson.version\\}</version>\\s*<type>pom</type>\\s*<scope>import</scope>")
-                          .matcher(template).find());
+                          .matcher(read(new File(sdkDir(), PARENT))).find());
+    }
+
+    @Test
+    public void serviceTemplatesLeaveJacksonToTheParent() throws IOException {
+        // A second pin in a service would be a second place to forget on the next bump, and would manage only that module.
+        for (String path : new String[] { WEBSERVICE, AGENT }) {
+            final String pom = read(new File(sdkDir(), path));
+            assertFalse(path + " must not declare jackson.version", pom.contains("<jackson.version>"));
+            assertFalse(path + " must not import jackson-bom", pom.contains("jackson-bom"));
+        }
     }
 
     private static File sdkDir() {

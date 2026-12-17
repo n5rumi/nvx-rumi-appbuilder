@@ -111,6 +111,16 @@ RUMI_VERSION="$(printf '%s' "${RUMI_VERSION}" | strip_ansi | tr -d '[:space:]')"
     || fail "nvx.rumi.version resolved to '$(printf '%q' "${RUMI_VERSION}")', which is not a version"
 info "Verifying generated apps against Rumi ${RUMI_VERSION}"
 
+# RUMI-581: the Jackson every module of a generated app must resolve, read from the
+# REST service's pom (TemplatePinSyncTest keeps the app's parent template equal to it).
+# Colour-proofed the same way as RUMI_VERSION above.
+JACKSON_VERSION="$("${MVN}" -q -B -Dstyle.color=never -N -DforceStdout \
+    help:evaluate -Dexpression=jackson.version -f "${REPO_DIR}/nvx-rumi-appbuilder-rest/pom.xml" 2>/dev/null | tail -1)"
+JACKSON_VERSION="$(printf '%s' "${JACKSON_VERSION}" | strip_ansi | tr -d '[:space:]')"
+[[ "${JACKSON_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] \
+    || fail "jackson.version resolved to '$(printf '%q' "${JACKSON_VERSION}")', which is not a version"
+info "Every module must resolve Jackson ${JACKSON_VERSION}"
+
 WORK_DIR="${WORK_DIR:-$(mktemp -d)}"
 mkdir -p "${WORK_DIR}"
 
@@ -141,6 +151,7 @@ info "Preparing the scaffolding driver"
 cat > "${WORK_DIR}/Build.java" <<'EOF'
 import com.neeve.appbuilder.ApiOperationEditor;
 import com.neeve.appbuilder.ConnectorEditor;
+import com.neeve.appbuilder.EntityEditor;
 import com.neeve.appbuilder.FieldEditor;
 import com.neeve.appbuilder.JavaSourceEditor;
 import com.neeve.appbuilder.MessageEditor;
@@ -148,6 +159,8 @@ import com.neeve.appbuilder.RestEndpointEditor;
 import com.neeve.appbuilder.ServiceClientEditor;
 import com.neeve.appbuilder.model.FieldDef;
 import com.neeve.appbuilder.test.TestAppFactory;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
@@ -157,7 +170,7 @@ import java.util.Map;
  * Scaffolds the system the release is verified against. Uses only builder
  * operations, so what runs is what a user would get.
  *
- * <p>args: <parentDir> <rumiVersion> <includeSamples>. The services are added
+ * <p>args: <parentDir> <rumiVersion> <includeSamples> [webservice-only]. The services are added
  * with no per-service sample setting on purpose: the mode is recorded in the
  * app's .rumi and inherited, and that inheritance is itself part of what this
  * gate proves.
@@ -174,6 +187,15 @@ public class Build {
             .rumiBindingsVersion(rumiVersion)
             .includeSamples(includeSamples)
             .scaffoldAt(parent);
+
+        // RUMI-581: an app whose only service is a webservice. RUMI-569's Jackson pin reached the webservice
+        // module and not the -system module that depends on it; the full app below hid that, because one of its
+        // services declared jackson-databind directly and Maven takes the nearest declaration.
+        if (args.length > 3 && args[3].equals("webservice-only")) {
+            TestAppFactory.addWebservice(app, "gateway");
+            System.out.println(app);
+            return;
+        }
 
         TestAppFactory.addProcessor(app, "order-processor");
         TestAppFactory.addDriver(app, "feeder");
@@ -242,7 +264,42 @@ public class Build {
               + "}", List.of(), false);
         }
 
+        addJsonProbe(app);
+
         System.out.println(app);
+    }
+
+    /**
+     * RUMI-581: a shared message JacksonJsonTest serialises, with an enum, an embedded entity, arrays and binary
+     * data. The enum, and the field typed with it, are written by hand, as a developer does today: the model
+     * validator does not know enum types yet (RUMI-582), so add_message refuses a field of one.
+     */
+    static void addJsonProbe(Path app) throws Exception {
+        Path roe = app.resolve(app.getFileName() + "-roe/src/main/models/com/example/demo/roe/messages.xml");
+        String xml = new String(Files.readAllBytes(roe), StandardCharsets.UTF_8);
+        if (!xml.contains("    </factories>\n")) throw new IllegalStateException("no </factories> in " + roe);
+        xml = xml.replace("    </factories>\n", "    </factories>\n\n    <enumerations>\n        <enum name=\"ProbeSide\">\n"
+            + "            <const name=\"Buy\" value=\"0\"/>\n            <const name=\"Sell\" value=\"1\"/>\n"
+            + "        </enum>\n    </enumerations>\n");
+        Files.write(roe, xml.getBytes(StandardCharsets.UTF_8));
+        EntityEditor.addEntity(app, "order-processor", FieldEditor.ModelScope.ROE_MESSAGES, "ProbeLeg",
+            Map.of("asEmbedded", "true"), List.of(new FieldDef("venue", "String", Map.of()),
+                new FieldDef("px", "Double", Map.of()), new FieldDef("qty", "Long", Map.of())), false);
+        MessageEditor.addMessage(app, "order-processor", FieldEditor.ModelScope.ROE_MESSAGES, "JsonProbe", List.of(
+            new FieldDef("probeId", "String", Map.of()), new FieldDef("count", "Long", Map.of()),
+            new FieldDef("live", "Boolean", Map.of()), new FieldDef("leg", "ProbeLeg", Map.of()),
+            new FieldDef("legs", "ProbeLeg[]", Map.of()), new FieldDef("tags", "String[]", Map.of()),
+            new FieldDef("blob", "Byte[]", Map.of())), false);
+        xml = new String(Files.readAllBytes(roe), StandardCharsets.UTF_8);
+        int probe = xml.indexOf("name=\"JsonProbe\"");
+        int end = probe < 0 ? -1 : xml.indexOf("</message>", probe);
+        if (end < 0) throw new IllegalStateException("JsonProbe was not written to " + roe);
+        int max = 0;
+        java.util.regex.Matcher ids = java.util.regex.Pattern.compile("<field id=\"(\\d+)\"").matcher(xml.substring(probe, end));
+        while (ids.find()) max = Math.max(max, Integer.parseInt(ids.group(1)));
+        xml = xml.substring(0, end) + "    <field id=\"" + (max + 1) + "\" name=\"side\" type=\"ProbeSide\"/>\n        "
+            + xml.substring(end);
+        Files.write(roe, xml.getBytes(StandardCharsets.UTF_8));
     }
 }
 EOF
@@ -271,6 +328,73 @@ EXAMPLES="${REPO_DIR}/.claude/skills/test-the-builder/examples"
 # It runs in a JVM of its own, after the others (see below).
 # FlowTest is deliberately excluded from both: it needs hand edits the builder
 # still has no operation for, so it cannot run unattended.
+# check_jackson <label> <app> [xar]
+#
+# RUMI-581: every module of the app resolves jackson-core, -annotations and
+# -databind at JACKSON_VERSION, and so does the XAR, which is what a deployment
+# actually runs. RUMI-569 pinned Jackson in the webservice's pom, which managed
+# that module only: the -system module, which the XAR and run-in-process.sh are
+# built from, kept Jersey's 2.15.3, and this gate (which then checked nothing
+# about Jackson) passed. Reads Maven's dependency tree for every module, then the
+# jars inside the XAR.
+check_jackson() {
+    local label="$1" app="$2" xar="${3:-}"
+    local tree="${WORK_DIR}/${label}-jackson-tree.txt"
+    # One file PER MODULE (a relative outputFile lands in each module's own
+    # directory), then concatenated. A single shared outputFile is rewritten by
+    # each module in turn, so it ends up holding the last module only (the
+    # -system one) while this check claims to read them all.
+    find "${app}" -name jackson-tree.txt -path '*/target/*' -delete
+    (cd "${app}" && "${MVN}" -q dependency:tree -Dincludes=com.fasterxml.jackson.core \
+        -DoutputFile=target/jackson-tree.txt > "${WORK_DIR}/${label}-jackson-tree.log" 2>&1) \
+        || fail "[${label}] Could not read the generated app's dependency tree; see ${WORK_DIR}/${label}-jackson-tree.log"
+    find "${app}" -name jackson-tree.txt -path '*/target/*' -exec cat {} + > "${tree}"
+    local modules trees
+    # the parent pom reports too: it declares the Rumi kernel for every module
+    modules="$(( $(grep -c '<module>' "${app}/pom.xml") + 1 ))"
+    trees="$(grep -cE '^[^ |\\+]' "${tree}" || true)"
+    # A module with no Jackson at all would write an empty tree; every generated
+    # module depends on the Rumi kernel, which brings Jackson, so all must report.
+    [[ "${trees}" == "${modules}" ]] \
+        || fail "[${label}] Read the Jackson tree of ${trees} modules, but the app has ${modules} (its modules and the parent): the check would skip some; see ${tree}"
+    local wrong
+    wrong="$(grep -oE 'com\.fasterxml\.jackson\.core:jackson-[a-z]+:jar:[^:]+' "${tree}" \
+        | grep -vE ":jar:${JACKSON_VERSION//./\\.}\$" | sort -u || true)"
+    if [[ -n "${wrong}" ]]; then
+        echo >&2; echo "!! [${label}] A module of the generated app resolves another Jackson than ${JACKSON_VERSION}:" >&2
+        echo "${wrong}" >&2
+        echo "!! The app's parent pom must import jackson-bom first in its dependencyManagement (RUMI-581)." >&2
+        echo "!! Trees: ${tree}" >&2
+        exit 1
+    fi
+    local system_tree
+    system_tree="$(awk '/^[^ |\\+]/{m=$0} m ~ /-system:jar:/' "${tree}")"
+    local a
+    for a in core annotations databind; do
+        grep -qE "jackson-${a}:jar:${JACKSON_VERSION//./\\.}" <<<"${system_tree}" \
+            || fail "[${label}] The -system module does not resolve jackson-${a} ${JACKSON_VERSION}; see ${tree}"
+    done
+    if [[ -n "${xar}" ]]; then
+        [[ -f "${xar}" ]] || fail "[${label}] No XAR at ${xar}"
+        # The XAR is a gzipped tar (checked 2026-12-17: `file` says gzip, jars under
+        # jars/). List it on its own line, so a listing that FAILS stops the gate
+        # with tar's message instead of reading as "no Jackson jars" through the
+        # `|| true` below (review of #44).
+        local listing jars
+        listing="$(tar -tzf "${xar}")" \
+            || fail "[${label}] Could not list ${xar} as a gzipped tar; the XAR format may have changed"
+        [[ -n "${listing}" ]] || fail "[${label}] ${xar} lists no entries"
+        jars="$(grep -E '(^|/)jackson-[a-z-]+-[0-9][^/]*\.jar$' <<<"${listing}" || true)"
+        for a in core annotations databind; do
+            [[ "$(grep -cE "(^|/)jackson-${a}-[0-9][^/]*\.jar\$" <<<"${jars}")" == 1 ]] \
+                || fail "[${label}] The XAR does not carry exactly one jackson-${a} jar: ${jars}"
+        done
+        wrong="$(grep -vE -- "-${JACKSON_VERSION//./\\.}\.jar\$" <<<"${jars}" || true)"
+        [[ -z "${wrong}" ]] || fail "[${label}] The XAR ships Jackson jars of another version than ${JACKSON_VERSION}: ${wrong}"
+    fi
+    info "[${label}] Every module${xar:+ and the XAR} resolve Jackson ${JACKSON_VERSION}"
+}
+
 verify_mode() {
     local label="$1"; shift
     local include_samples="$1"; shift
@@ -305,7 +429,8 @@ verify_mode() {
     # this phase's output, and the warning it looks for is emitted HERE and not
     # by the runner. `set -o pipefail` is on, so `if !` still tests mvn's status.
     local build_log="${out_dir}/build.log"
-    if ! (cd "${app}" && "${MVN}" test -DfailIfNoTests=false 2>&1 | tee "${build_log}"); then
+    if ! (cd "${app}" && "${MVN}" test -DfailIfNoTests=false -Dexpected.jackson.version="${JACKSON_VERSION}" \
+            2>&1 | tee "${build_log}"); then
         echo >&2
         echo "!! [${label}] The generated app failed to build or run." >&2
         echo "!! This is a builder defect, not a test defect — the generated app is" >&2
@@ -347,6 +472,9 @@ verify_mode() {
     [[ "${pinned}" != "2.0.0" ]] \
         || fail "[${label}] The generated POM pins 2.0.0, which was never published (RUMI-443)"
     info "[${label}] Packaged; management version ${pinned} resolved"
+
+    # RUMI-581: one Jackson in every module, and in the XAR a deployment runs.
+    check_jackson "${label}" "${app}" "${app}/test-demo-system/target/test-demo-system-1.0.0-SNAPSHOT.xar"
 
     # ---- RUMI-457: a request that crosses two services ----------------------
     # The gateway's generated REST endpoints call the processor through its
@@ -620,11 +748,26 @@ PYEOF
 
 for mode in ${MODES:-samples bare}; do
     case "${mode}" in
-        samples) verify_mode samples true  SystemBootTest WebserviceTest ;;
-        bare)    verify_mode bare    false SystemBootTest BareWebserviceTest ;;
+        samples) verify_mode samples true  SystemBootTest WebserviceTest JacksonJsonTest ;;
+        bare)    verify_mode bare    false SystemBootTest BareWebserviceTest JacksonJsonTest ;;
         *)       fail "Unknown mode '${mode}'; expected 'samples' or 'bare'" ;;
     esac
 done
+
+# ---- RUMI-581: an app whose only service is a webservice ---------------------
+# The full app above cannot show the RUMI-569 defect: its agents declare
+# jackson-databind directly, and Maven takes the nearest declaration, so its
+# -system module resolved the pin by luck. Here nothing but the parent pom can
+# give the -system module the right Jackson.
+info "[webservice-only] Scaffolding an app with only a webservice"
+WEB_ONLY_DIR="${WORK_DIR}/out-webservice-only"
+mkdir -p "${WEB_ONLY_DIR}"
+web_only_app="$("${JAVA_HOME}/bin/java" -cp "${CP}:${WORK_DIR}" Build \
+    "${WEB_ONLY_DIR}" "${RUMI_VERSION}" false webservice-only | tail -1)"
+[[ -d "${web_only_app}" ]] || fail "[webservice-only] Scaffolding did not produce an app at '${web_only_app}'"
+(cd "${web_only_app}" && "${MVN}" package -DskipTests > "${WEB_ONLY_DIR}/package.log" 2>&1) \
+    || fail "[webservice-only] The app failed to package; see ${WEB_ONLY_DIR}/package.log"
+check_jackson webservice-only "${web_only_app}" "${web_only_app}/test-demo-system/target/test-demo-system-1.0.0-SNAPSHOT.xar"
 
 info "Generated apps built and ran cleanly against Rumi ${RUMI_VERSION} in every scaffold mode"
 

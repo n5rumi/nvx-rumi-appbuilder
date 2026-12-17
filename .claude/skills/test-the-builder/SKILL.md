@@ -164,13 +164,20 @@ reach the processor, and that a body that is not a JSON object is a 400. Mode-ag
 the endpoints, the operation and the processor's handler, which `ci/verify-generated-app.sh` adds
 with builder operations (see its `Build.java`).
 
+**JacksonJsonTest** — the Jackson the app runs (RUMI-581): in the -system module (the XAR's
+classpath), exactly one jackson-core, -annotations and -databind, all one version (and
+`-Dexpected.jackson.version` when given); then Rumi's JSON for a probe message with an enum, an
+embedded entity, arrays and binary data, compared as exact text, read back, and a 16 MB binary field
+round-tripped. Needs `JsonProbe`, `ProbeLeg` and `ProbeSide` in the ROE model, which
+`ci/verify-generated-app.sh` adds (`Build.addJsonProbe`; the enum by hand edit until RUMI-582).
+
 **FlowTest** — functional message flow: the driver sends N `Tick` messages, the processor's
 `onTick` handler counts them, assert the count matches. Requires the Step 2b edits.
 
 If you scaffolded sample-free (`includeSamples=false`), pair `SystemBootTest` with
 `BareWebserviceTest`; otherwise pair it with `WebserviceTest`. `ci/verify-generated-app.sh`
-runs both modes on every release and picks the pairs the same way, adding `RestEndpointTest` to
-both.
+runs both modes on every release and picks the pairs the same way, adding `RestEndpointTest` and
+`JacksonJsonTest` to both.
 
 Substitute the app package / service xvm+app names if you scaffolded different ones. Key
 points the tests rely on:
@@ -207,6 +214,8 @@ Real bugs this harness has already caught and fixed:
   JAXB annotations → engine never started (fixed: ship both namespaces side by side).
 - `--` inside an XML comment in the system POM template (illegal XML).
 - Webservice default port 8080 collisions.
+- A Jackson pin in the webservice's pom reached that module only; the -system module (the XAR)
+  shipped Jersey's 2.15.3 (fixed: the parent pom imports jackson-bom first, RUMI-581).
 
 ## Builder gaps this surfaced (candidate new operations)
 

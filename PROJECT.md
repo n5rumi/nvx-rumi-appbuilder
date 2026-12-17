@@ -1672,3 +1672,35 @@ effect*: the install smoke reads the sockets of the really installed REST and MC
 then proves `xvm.sh stop` still reaches the process over the loopback-only
 acceptor before cleanup's `pkill` could hide a hang. A test that only reads
 configuration would have passed on a service that could no longer be stopped.
+
+### The fix that was right in the wrong module (RUMI-581)
+
+RUMI-569 fixed a Jackson version with known advisories. The webservice template
+imported Jackson's BOM, the webservice module's dependency tree showed 2.18.11,
+and every check passed. Two releases later Sutra's developer scaffolded a fresh
+app, ran the same dependency tree on the **-system** module, and found 2.15.3.
+
+The -system module is the one that matters. It is what the XAR is built from,
+and what the in-process runner puts on its classpath: it *is* the running app.
+It depends on the webservice, but Maven resolves each module's versions with
+that module's own `dependencyManagement`, so a BOM imported in the webservice's
+pom manages the webservice and nothing downstream of it. It's a parking permit
+that's valid in one garage: the car that actually parks elsewhere gets ticketed.
+
+Why did the release gate stay green? Its app's first-listed agent service
+declared `jackson-databind` directly, and Maven takes the nearest declaration.
+The gate's app got the right version through a dependency nobody had looked at.
+
+The fix moves the pin to the app's parent pom, first in its
+`dependencyManagement`, so every module (the Rumi kernel's included) resolves
+one version. Apps generated earlier get the import when a webservice or an
+agent is added to them. And the gate now checks where the version takes effect
+rather than where it is declared: every module's dependency tree, the jars inside
+the XAR, and an app whose only service is a webservice, the case that failed.
+
+Moving the kernel's Jackson ahead of Rumi core's own upgrade was a real decision,
+so it was measured rather than assumed. A probe message with an enum, an embedded
+entity, arrays and binary data writes byte-identical JSON on the kernel's
+2.12.7.1, on 2.15.3 and on 2.18.11, and a 16 MB binary field reads back on both
+ends. Building that probe also turned up an unrelated bug: App Builder's model
+validator didn't know enum types, so it refused a field typed with one (RUMI-582).

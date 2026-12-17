@@ -739,22 +739,42 @@ pin before anyone noticed. `ci/verify-generated-app.sh` is what proves such a
 bump has not broken generated apps: it boots a scaffolded webservice and
 exercises the HTTP round trip.
 
-⚠️ **It also pins `jackson.version`, through Jackson's BOM** (RUMI-569). Without it a generated
-webservice took whatever Jersey's JSON module brought (2.15.3 with Jersey 3.1.5), which carried known
-advisories that **Dependabot cannot see**, because the dependency is transitive. The BOM aligns every
-Jackson module, not just databind. **`TemplatePinSyncTest` fails the build if the template's
-`jackson.version` or `jetty.version` differs from the REST service's**, so a security bump has to move
-both. (The template's `jersey.version`, 3.1.5, is not synced: it has drifted from the REST service's
-3.1.11 and is a separate decision.)
+⚠️ **Jackson is pinned in the app's PARENT pom, not in a service** (RUMI-569, then RUMI-581). The generated
+parent declares `jackson.version` and imports `jackson-bom` **first** in its `dependencyManagement` (when two
+imported BOMs manage the same artifact, the first wins). Without a pin a generated webservice took whatever
+Jersey's JSON module brought (2.15.3 with Jersey 3.1.5), which carried known advisories that **Dependabot
+cannot see**, because the dependency is transitive. The BOM aligns every Jackson module, not just databind.
+**`TemplatePinSyncTest` fails the build if the parent template's `jackson.version`, or
+`ServiceBuilder.JACKSON_VERSION`, differs from the REST service's, or if a service template pins Jackson
+again**, so a security bump has to move the REST pom, the parent template and that constant together. The
+webservice template's `jetty.version` is synced the same way. (Its `jersey.version`, 3.1.5, is not: it has
+drifted from the REST service's 3.1.11 and is a separate decision.)
 
-⚠️ **What resolves where.** `nvx-rumi-kernel` declares `jackson-databind` **2.12.7.1**. In a generated
-**webservice** the BOM overrides that too, so the kernel runs on 2.18.11 there (`dependency:tree` shows
-only 2.18.11). The App Builder REST service has run the kernel on 2.18.x since RUMI-381, and both release
-gates boot a generated webservice, so this is exercised. Watch for one thing: Jackson 2.15+ enforces
-`StreamReadConstraints` (string length, nesting depth, number length), so a kernel JSON path given
-very large payloads could throw `StreamConstraintsException` where 2.12 did not. Every **other**
-generated service type (processor, driver, connector) still gets 2.12.7.1 from the kernel. This repo
-cannot fix that; it is Rumi core's RUMI-402.
+⚠️ **A BOM imported in one module manages that module only** (RUMI-581). RUMI-569 put the import in the
+webservice's pom. The webservice module then showed 2.18.11, but the **-system module**, which depends on it
+and is what the XAR and `run-in-process.sh` build their classpath from, resolves its own versions and took
+Jersey's 2.15.3. So the app that ran still carried the advisories. The release gate missed it because its app's
+agent services declared `jackson-databind` directly, and Maven takes the nearest declaration: databind came out
+right by luck, while **jackson-annotations stayed at 2.15.3 beside it**, a mixed set nobody looked at. Now
+`verify-generated-app.sh` reads **every** module's dependency tree and the jars in the XAR, scaffolds an app
+whose only service is a webservice (the case that failed), and runs `JacksonJsonTest` in the -system module.
+**Check a version where it runs, not where it is declared.** ⚠️ `dependency:tree -DoutputFile=<one file>` with
+`-DappendOutput=true` still leaves only the LAST module's tree (each module rewrites it), so a check over it
+reads -system alone while claiming to read them all. The gate writes one file per module and requires as many
+trees as the app has modules plus its parent.
+
+**Apps generated before RUMI-581:** adding a webservice or an agent adds the import to the app's parent
+(`ServiceBuilder.ensureParentManagesJackson`), keeping a developer's own `jackson.version`. It must: those
+templates declare Jackson with no version, so an agent's `jackson-databind` would not even resolve. A
+processor, driver or connector leaves the parent's Jackson alone.
+
+⚠️ **What resolves where.** `nvx-rumi-kernel` declares `jackson-databind` **2.12.7.1** (with core 2.12.7). The
+parent's import moves the kernel to 2.18.11 in **every** module of a generated app, ahead of Rumi core's own
+move (RUMI-402, whose floor is also 2.18.11). Measured on Rumi 4.0.669 (`JacksonJsonTest`): a message with an
+enum, an embedded entity, arrays and binary data writes **byte-identical JSON** on 2.12.7.1, 2.12.7, 2.15.3 and
+2.18.11, reads back, and a 16 MB binary field round-trips on both 2.12.7.1 and 2.18.11. Jackson 2.15+
+enforces `StreamReadConstraints` (string length, nesting depth, number length), so a kernel JSON path given a
+very large *string* could still throw `StreamConstraintsException` where 2.12 did not; a binary field did not.
 
 ### Why the versions plugin is configured the way it is
 

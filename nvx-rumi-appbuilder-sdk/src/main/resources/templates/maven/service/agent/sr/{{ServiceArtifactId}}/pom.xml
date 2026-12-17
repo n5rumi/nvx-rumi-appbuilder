@@ -11,30 +11,14 @@
         <version>1.0.0-SNAPSHOT</version>
     </parent>
 
-    <properties>
-        <!-- Kept equal to the App Builder REST service's jackson.version, like the webservice's
-             (TemplatePinSyncTest). The connector parses the agent process's JSON lines with it. -->
-        <jackson.version>2.18.11</jackson.version>
-    </properties>
-
-    <dependencyManagement>
-        <dependencies>
-            <dependency>
-                <groupId>com.fasterxml.jackson</groupId>
-                <artifactId>jackson-bom</artifactId>
-                <version>${jackson.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-        </dependencies>
-    </dependencyManagement>
-
     <dependencies>
         <dependency>
             <groupId>{{GroupId}}</groupId>
             <artifactId>{{RoeArtifactId}}</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- The connector parses the agent process's JSON lines. No version: the app's
+             parent pom manages every Jackson module (RUMI-581). -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
