@@ -18,6 +18,9 @@
             <field name="turnId" type="String" id="2"/>
             <field name="prompt" type="String" id="3"/>
             <field name="resume" type="Boolean" id="4"/>
+            <!-- RUMI-559: the turn was in flight on an agent process that is gone (a failover or a process restart);
+                 the new process continues it rather than starting it afresh. -->
+            <field name="redrive" type="Boolean" id="5"/>
         </message>
         <message name="AgentProcessEvent" id="2">
             <field name="sessionId" type="String" id="1"/>
@@ -25,6 +28,8 @@
             <field name="seq" type="Integer" id="3"/>
             <field name="kind" type="String" id="4"/>
             <field name="payload" type="String" id="5"/>
+            <!-- RUMI-559: the process waits for AgentStored with this id before it writes anything else. -->
+            <field name="ackId" type="Long" id="6"/>
         </message>
         <message name="AgentTurnStop" id="3">
             <field name="sessionId" type="String" id="1"/>
@@ -40,15 +45,16 @@
         <message name="AgentTranscriptAppend" id="5">
             <field name="sessionId" type="String" id="1"/>
             <field name="subpath" type="String" id="2"/>
-            <field name="appendId" type="Long" id="3"/>
+            <field name="ackId" type="Long" id="3"/>
             <field name="data" type="String" id="4"/>
             <field name="more" type="Boolean" id="5"/>
             <field name="last" type="Boolean" id="6"/>
         </message>
-        <!-- To the agent process: the append is in replicated state, so the session store's append() may return. -->
+        <!-- To the agent process: an event or a transcript append is in replicated state, so the process may go on
+             (RUMI-559). Its arrival also releases the acknowledgements the connector holds. -->
         <message name="AgentStored" id="6">
             <field name="sessionId" type="String" id="1"/>
-            <field name="appendId" type="Long" id="2"/>
+            <field name="ackId" type="Long" id="2"/>
         </message>
         <!-- To a new agent process, from the FirstMessage: one stored transcript part, pushed back in order. -->
         <message name="AgentTranscriptSeed" id="7">
@@ -56,6 +62,15 @@
             <field name="subpath" type="String" id="2"/>
             <field name="data" type="String" id="3"/>
             <field name="more" type="Boolean" id="4"/>
+        </message>
+        <!-- To a fresh agent process, after its transcripts: it may start turns now (RUMI-559). Turns it is sent
+             earlier wait, so a resumed session is never loaded before its transcript has arrived. -->
+        <message name="AgentProcessReady" id="8">
+            <field name="sessions" type="Integer" id="1"/>
+        </message>
+        <!-- From the connector: the agent process died and a new one was started in its place (RUMI-559). -->
+        <message name="AgentProcessRestarted" id="9">
+            <field name="restarts" type="Integer" id="1"/>
         </message>
     </messages>
 

@@ -15,6 +15,8 @@ import com.neeve.trace.Tracer;
 
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentBroadcastTick;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessEvent;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessReady;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessRestarted;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentStored;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptAppend;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptSeed;
@@ -50,6 +52,11 @@ import {{AppPackageName}}.roe.AgentStop;
  *     forwarded by the process's session store into {@code transcript}, replicated like any other state, and the
  *     store's {@code append} returns only once it is stored. The FirstMessage pushes every stored transcript to the
  *     fresh agent process, so a new primary's agent resumes each conversation where it left off.</li>
+ * <li><b>No turn is lost</b> (RUMI-559). The agent process waits for each event to be stored (an
+ *     {@code AgentStored}) before it writes the next, and the connector holds the acknowledgement of the transaction that
+ *     started a turn until the next store commit. A turn in flight is kept in state, prompt included, so when a new agent
+ *     process starts (a failover, or the connector restarting one that died) the turn is re-driven rather than lost, and
+ *     its notifications' {@code seq} keeps rising.</li>
  * <li><b>Discovery.</b> Every {@link #BROADCAST_INTERVAL_MILLIS} the agent announces its name and
  *     {@link #AGENT_PURPOSE} on {@code agent-broadcast}, armed from the FirstMessage so a new primary
  *     re-arms it after a failover, and records the peers it hears from in {@code peers}.</li>
@@ -106,8 +113,7 @@ public class Main {
     @EventHandler
     public void onAgentBroadcastTick(final AgentBroadcastTick tick, final Repository repository) {
         if (tick.getStartup()) {
-            endTurnsFromAPreviousProcess(repository);
-            pushTranscripts(repository);
+            recoverOnNewProcess(repository);
         }
         final AgentBroadcast broadcast = AgentBroadcast.create();
         broadcast.setSenderName(AGENT_NAME);
@@ -119,20 +125,44 @@ public class Main {
     }
 
     /**
-     * Messaging just started (a restart, or this member just became primary on a failover): the agent process
-     * behind any turn still recorded in state is gone, and the new one knows nothing of it. End each such turn
-     * with an error reply rather than leave its session, and the agent's turn count, busy for ever.
+     * A new agent process has started: this member just became primary (a failover, or a restart), or the connector
+     * replaced a process that died. The new process knows nothing, so it is sent, in this order and in this one
+     * transaction: every stored transcript, every turn the old process left in flight (re-driven: the process continues
+     * it), and {@code AgentProcessReady}, before which it starts no turn (RUMI-558, RUMI-559).
      */
-    private void endTurnsFromAPreviousProcess(final Repository repository) {
+    private void recoverOnNewProcess(final Repository repository) {
+        pushTranscripts(repository);
+        int active = 0;
         for (AgentSession session : repository.getSessions().values()) {
-            if (session.getActiveTurnId() != null) {
+            if (session.getActiveTurnId() != null && session.getActivePrompt() != null) {
+                final AgentTurn turn = AgentTurn.create();
+                turn.setSessionId(session.getSessionId());
+                turn.setTurnId(session.getActiveTurnId());
+                turn.setPrompt(session.getActivePrompt());
+                // Resume whatever the SDK stored of this session, this turn's own progress included.
+                turn.setResume(session.getEstablished() || session.getTranscriptParts() > 0);
+                turn.setRedrive(true);
+                _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, turn);
+                active++;
+            }
+            else if (session.getActiveTurnId() != null) {
+                // A turn recorded without its prompt cannot be continued: end it rather than leave the session busy.
                 reply(session.getSessionId(), session.getActiveTurnId(), session.getActiveRequester(), "error",
                       "the agent restarted or failed over during this turn; send the request again");
-                session.setActiveTurnId(null);
-                session.setActiveRequester(null);
+                endTurn(session);
             }
         }
-        repository.setActiveTurns(0);
+        repository.setActiveTurns(active);
+        final AgentProcessReady ready = AgentProcessReady.create();
+        ready.setSessions(repository.getSessions().size());
+        _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, ready);
+    }
+
+    /** The connector replaced an agent process that died: recover exactly as a new primary does. */
+    @EventHandler
+    public void onAgentProcessRestarted(final AgentProcessRestarted restarted, final Repository repository) {
+        TRACER.log("the agent process was restarted (" + restarted.getRestarts() + " restart(s)); continuing its turns", Tracer.Level.WARNING);
+        recoverOnNewProcess(repository);
     }
 
     /**
@@ -185,10 +215,7 @@ public class Main {
         session.getTranscript().put(index, part);
         session.setTranscriptParts(index + 1);
         if (append.getLast()) {
-            final AgentStored stored = AgentStored.create();
-            stored.setSessionId(append.getSessionId());
-            stored.setAppendId(append.getAppendId());
-            _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, stored);
+            acknowledge(append.getSessionId(), append.getAckId());
         }
     }
 
@@ -242,12 +269,15 @@ public class Main {
                 }
                 session.setActiveTurnId(request.getTurnId());
                 session.setActiveRequester(request.getRequester());
+                session.setActivePrompt(request.getPrompt());
+                session.setActiveSeq(0);
                 repository.setActiveTurns(repository.getActiveTurns() + 1);
                 final AgentTurn turn = AgentTurn.create();
                 turn.setSessionId(request.getSessionId());
                 turn.setTurnId(request.getTurnId());
                 turn.setPrompt(request.getPrompt());
                 turn.setResume(resume);
+                turn.setRedrive(false);
                 _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, turn);
             }
         }
@@ -265,6 +295,11 @@ public class Main {
         }
     }
 
+    /**
+     * One event from the agent process. Whatever it is, it is acknowledged with {@code AgentStored} once this transaction
+     * is stored, because the process writes nothing more until then (RUMI-559): an event for a turn that is no longer
+     * current (stopped, or already ended) is acknowledged too, or the process would wait for ever.
+     */
     @EventHandler
     public void onAgentProcessEvent(final AgentProcessEvent event, final Repository repository) {
         final AgentSession session = repository.getSessions().get(event.getSessionId());
@@ -274,10 +309,15 @@ public class Main {
             final boolean last = "result".equals(kind) || "error".equals(kind) || "stopped".equals(kind);
             final String requester = session.getActiveRequester();
             final String payload = event.getPayload() == null ? "" : event.getPayload();
-            if (last) {
+            if ("started".equals(kind)) {
+                // The process took the turn on. Only a re-driven turn is worth telling the requester about.
+                if ("redrive".equals(payload)) {
+                    notify(session, event, requester, "resumed", "the agent restarted or failed over during this turn and is continuing it");
+                }
+            }
+            else if (last) {
                 reply(event.getSessionId(), event.getTurnId(), requester, "result".equals(kind) ? "ok" : kind, payload);
-                session.setActiveTurnId(null);
-                session.setActiveRequester(null);
+                endTurn(session);
                 session.setTurns(session.getTurns() + 1);
                 if ("result".equals(kind)) {
                     session.setEstablished(true);
@@ -287,18 +327,38 @@ public class Main {
             else {
                 // A long payload arrives in pieces: the connector splits it under Rumi's string limit, sending the
                 // earlier pieces as kind "part" (a reply's earlier pieces too), so a requester reassembles them in seq order.
-                notify(event, requester, kind, payload);
+                notify(session, event, requester, kind, payload);
             }
+        }
+        acknowledge(event.getSessionId(), event.getAckId());
+    }
+
+    /** Tells the agent process that what it sent with this id is stored (a piece without an id waits for its last). */
+    private void acknowledge(final String sessionId, final long ackId) {
+        if (ackId > 0) {
+            final AgentStored stored = AgentStored.create();
+            stored.setSessionId(sessionId);
+            stored.setAckId(ackId);
+            _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, stored);
         }
     }
 
-    private void notify(final AgentProcessEvent event, final String requester, final String kind, final String payload) {
+    private static void endTurn(final AgentSession session) {
+        session.setActiveTurnId(null);
+        session.setActiveRequester(null);
+        session.setActivePrompt(null);
+    }
+
+    /** Notifications are numbered here, in state, so their seq keeps rising when a re-driven turn starts over. */
+    private void notify(final AgentSession session, final AgentProcessEvent event, final String requester, final String kind, final String payload) {
+        final int seq = session.getActiveSeq() + 1;
+        session.setActiveSeq(seq);
         final AgentNotification notification = AgentNotification.create();
         notification.setAgentName(AGENT_NAME);
         notification.setRequester(requester);
         notification.setSessionId(event.getSessionId());
         notification.setTurnId(event.getTurnId());
-        notification.setSeq(event.getSeq());
+        notification.setSeq(seq);
         notification.setKind(kind);
         notification.setPayload(payload);
         _messageSender.sendMessage(AGENTS_BUS, "agent-replies", notification);

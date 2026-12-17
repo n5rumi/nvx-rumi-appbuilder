@@ -3,19 +3,25 @@
 Protocol: JSON lines. The connector writes one object per line to stdin; this writes one object per line
 to stdout. Anything for humans goes to stderr, never stdout.
 
-  in : {"op": "turn", "sessionId", "turnId", "prompt", "resume": bool}
+  in : {"op": "turn", "sessionId", "turnId", "prompt", "resume": bool, "redrive": bool}
        {"op": "stop", "sessionId", "turnId"}
-       {"op": "stored", "sessionId", "appendId"}          an append is in the service's replicated state
+       {"op": "stored", "sessionId", "ackId"}           what was sent with ackId is in replicated state
        {"op": "seed", "sessionId", "subpath", "data", "more": bool}
-                                                       a stored transcript, pushed to a fresh process (failover)
-  out: {"sessionId", "turnId", "seq", "kind", "payload"}
-       kind: text, thinking, tool_use, tool_result, result, error, stopped, mirror_error
-       {"op": "append", "sessionId", "subpath", "appendId", "entries": [...]}
+                                                       a stored transcript, pushed to a fresh process
+       {"op": "ready"}                                 every transcript is here: turns may start
+  out: {"sessionId", "turnId", "seq", "kind", "payload", "ackId"}
+       kind: started, text, thinking, tool_use, tool_result, mirror_error, and last: result, error, stopped
+       {"op": "append", "sessionId", "subpath", "ackId", "entries": [...]}
+
+Nothing is lost (RUMI-559): every line written to stdout carries an ackId, and nothing more is written until the
+service answers "stored" for it, so each event and transcript entry is in replicated state before the agent goes on.
+A turn starts with a "started" event, which releases the service's request transaction after one store commit.
 
 Conversations (RUMI-558): the Agent SDK's session_store is RumiSessionStore. Its append() forwards the entries to
-the service, which stores them in replicated state, and returns only once the service answers "stored". After a
-failover the new primary pushes every stored transcript back ("seed") before any turn, and load() serves resumes
-from that, so a conversation continues on whichever member is primary.
+the service, which stores them, and returns once "stored" comes back. A fresh process (after a failover, or after
+the connector replaced one that died) is pushed every stored transcript ("seed"), then "ready"; turns sent before
+"ready" wait for it, so a resumed session is never loaded before its transcript is here. A turn the old process was
+running arrives again with redrive set, and is continued rather than started afresh.
 
 Modes:
   --stub  canned events, no model, no network, no API key (tests and the release gate)
@@ -34,11 +40,40 @@ import uuid
 
 STUB = "--stub" in sys.argv
 
+# What a re-driven turn is asked, when the SDK session already holds the interrupted turn.
+CONTINUE = ("[The service running you restarted or failed over while you were working on the request below. "
+            "Everything you had done and said before that is in this conversation. Continue from where you left off "
+            "without repeating work already done, and finish the request.]\n\n")
 
-def emit(session_id, turn_id, seq, kind, payload):
-    sys.stdout.write(json.dumps({"sessionId": session_id, "turnId": turn_id, "seq": seq,
-                                 "kind": kind, "payload": payload}) + "\n")
-    sys.stdout.flush()
+
+class Acks:
+    """Every line this process writes waits for the service's "stored" before the caller goes on."""
+
+    def __init__(self):
+        self._next = 0
+        self._waiting = {}  # ackId -> Future
+
+    async def send(self, line):
+        self._next += 1
+        ack_id = self._next
+        stored = asyncio.get_running_loop().create_future()
+        self._waiting[ack_id] = stored
+        line["ackId"] = ack_id
+        sys.stdout.write(json.dumps(line) + "\n")
+        sys.stdout.flush()
+        await stored
+
+    def stored(self, req):
+        stored = self._waiting.pop(req.get("ackId"), None)
+        if stored is not None and not stored.done():
+            stored.set_result(None)
+
+
+ACKS = Acks()
+
+
+async def emit(session_id, turn_id, seq, kind, payload):
+    await ACKS.send({"sessionId": session_id, "turnId": turn_id, "seq": seq, "kind": kind, "payload": payload})
 
 
 class RumiSessionStore:
@@ -52,8 +87,6 @@ class RumiSessionStore:
         self._entries = {}   # (sessionId, subpath) -> [entry, ...]
         self._uuids = {}     # (sessionId, subpath) -> {uuid, ...}, so a re-sent entry is stored once
         self._partial = {}   # (sessionId, subpath) -> [piece, ...] of a seeded entry still arriving
-        self._waiting = {}   # appendId -> Future, resolved by the service's "stored"
-        self._next_id = 0
 
     @staticmethod
     def _key(key):
@@ -71,25 +104,14 @@ class RumiSessionStore:
         if fresh:
             for entry in fresh:
                 self._remember(k, entry)
-            self._next_id += 1
-            append_id = self._next_id
-            stored = asyncio.get_running_loop().create_future()
-            self._waiting[append_id] = stored
-            sys.stdout.write(json.dumps({"op": "append", "sessionId": k[0], "subpath": k[1],
-                                         "appendId": append_id, "entries": fresh}) + "\n")
-            sys.stdout.flush()
-            await stored  # returns only once the entries are in the service's replicated state
+            # Returns only once the entries are in the service's replicated state.
+            await ACKS.send({"op": "append", "sessionId": k[0], "subpath": k[1], "entries": fresh})
 
     async def load(self, key):
         return list(self._entries[self._key(key)]) if self._key(key) in self._entries else None
 
     async def list_subkeys(self, key):
         return [sub for (sid, sub) in self._entries if sid == key["session_id"] and sub]
-
-    def stored(self, req):
-        stored = self._waiting.pop(req.get("appendId"), None)
-        if stored is not None and not stored.done():
-            stored.set_result(None)
 
     def seed(self, req):
         k = (req["sessionId"], req.get("subpath") or "")
@@ -102,7 +124,7 @@ STORE = RumiSessionStore()
 
 
 async def stub_turn(req):
-    """Canned events, through the same session store as a real turn, so tests prove the transcript's path."""
+    """Canned events, through the same session store and acknowledgements as a real turn, so tests prove their path."""
     sid, tid = req["sessionId"], req["turnId"]
     key = {"project_key": "stub", "session_id": sid}
     history = []
@@ -110,20 +132,33 @@ async def stub_turn(req):
         history = await STORE.load(key)
         if history is None:  # as the SDK does: a session that cannot be loaded cannot be resumed
             raise RuntimeError("no stored transcript for session %s to resume" % sid)
-    count = 1 + sum(1 for entry in history if entry.get("type") == "user")
     prompt = req["prompt"]
-    await STORE.append(key, [{"type": "user", "uuid": str(uuid.uuid4()), "prompt": prompt}])
+    users = [entry for entry in history if entry.get("type") == "user"]
+    # A re-driven turn whose prompt the transcript already holds continues it; otherwise the prompt is recorded now.
+    continuing = req.get("redrive") and users and users[-1].get("prompt") == prompt
+    count = len(users) if continuing else len(users) + 1
+    if not continuing:
+        await STORE.append(key, [{"type": "user", "uuid": str(uuid.uuid4()), "prompt": prompt}])
     if prompt.startswith("noise:"):
         print("not an event: a library writing to stdout", flush=True)  # the connector must skip this line
-    emit(sid, tid, 1, "text", "Thinking about: " + prompt)
+    await emit(sid, tid, 1, "text", "Thinking about: " + prompt)
+    if prompt.startswith("die-once:"):
+        # The process dies mid-turn the first time only (a marker in its working directory), so a test sees the
+        # connector replace it and the new process continue the turn.
+        marker = os.path.join(os.getcwd(), "died-" + tid)
+        if not os.path.exists(marker):
+            open(marker, "w").close()
+            os._exit(3)
     if prompt.startswith("slow:"):
         await asyncio.sleep(30)  # lets a test stop a turn in flight
+    if prompt.startswith("pause:"):
+        await asyncio.sleep(4)  # in flight long enough for a test to fail over, short enough to finish after
     if prompt.startswith("big:"):
         reply = "x" * 40000  # larger than one Rumi string: the connector must split it, reply and transcript entry
     else:
-        reply = "stub reply to '%s' (turn %d of this session)" % (prompt, count)
+        reply = "stub reply to '%s' (turn %d of this session%s)" % (prompt, count, ", continued" if continuing else "")
     await STORE.append(key, [{"type": "assistant", "uuid": str(uuid.uuid4()), "text": reply}])
-    emit(sid, tid, 2, "result", reply)
+    await emit(sid, tid, 2, "result", reply)
 
 
 def _system_prompt():
@@ -149,63 +184,84 @@ async def real_turn(req):
         session_store=STORE,
         session_store_flush="eager",
     )
+    prompt = req["prompt"]
     if req.get("resume"):
         options["resume"] = sid
+        if req.get("redrive"):
+            prompt = CONTINUE + prompt
     else:
         options["session_id"] = sid
     seq = 0
-    async for msg in query(prompt=req["prompt"], options=ClaudeAgentOptions(**options)):
+    async for msg in query(prompt=prompt, options=ClaudeAgentOptions(**options)):
         if isinstance(msg, AssistantMessage):
             for block in msg.content:
                 seq += 1
                 if isinstance(block, TextBlock):
-                    emit(sid, tid, seq, "text", block.text)
+                    await emit(sid, tid, seq, "text", block.text)
                 elif isinstance(block, ThinkingBlock):
-                    emit(sid, tid, seq, "thinking", block.thinking)
+                    await emit(sid, tid, seq, "thinking", block.thinking)
                 elif isinstance(block, ToolUseBlock):
-                    emit(sid, tid, seq, "tool_use", json.dumps({"name": block.name, "input": block.input}))
+                    await emit(sid, tid, seq, "tool_use", json.dumps({"name": block.name, "input": block.input}))
         elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
             for block in msg.content:
                 if isinstance(block, ToolResultBlock):
                     seq += 1
-                    emit(sid, tid, seq, "tool_result", json.dumps({"id": block.tool_use_id, "content": str(block.content)[:4000]}))
+                    await emit(sid, tid, seq, "tool_result", json.dumps({"id": block.tool_use_id, "content": str(block.content)[:4000]}))
         elif isinstance(msg, MirrorErrorMessage):
             # The SDK gave up on storing a batch: a failover now would resume this session without it.
             seq += 1
-            emit(sid, tid, seq, "mirror_error", msg.error or "a transcript batch could not be stored")
+            await emit(sid, tid, seq, "mirror_error", msg.error or "a transcript batch could not be stored")
         elif isinstance(msg, ResultMessage):
             seq += 1
-            emit(sid, tid, seq, "error" if msg.is_error else "result", msg.result or "")
+            await emit(sid, tid, seq, "error" if msg.is_error else "result", msg.result or "")
 
 
 async def main():
     run_turn = stub_turn if STUB else real_turn
     loop = asyncio.get_running_loop()
-    running = {}  # (sessionId, turnId) -> asyncio.Task; a turn id is unique only within its session
+    running = {}   # (sessionId, turnId) -> asyncio.Task; a turn id is unique only within its session
+    waiting = []   # turns sent before "ready"
+    ready = False
 
     async def run(req):
+        sid, tid = req.get("sessionId", ""), req.get("turnId", "")
         try:
+            # First, so the service's request transaction completes after one store commit, not after the model.
+            await emit(sid, tid, 0, "started", "redrive" if req.get("redrive") else "")
             await run_turn(req)
         except asyncio.CancelledError:
-            emit(req["sessionId"], req["turnId"], 0, "stopped", "the turn was stopped")
+            await emit(sid, tid, 0, "stopped", "the turn was stopped")
         except Exception as e:  # every failure ends the turn with an error event; never die silently
-            emit(req.get("sessionId", ""), req.get("turnId", ""), 0, "error", "%s: %s" % (type(e).__name__, e))
+            await emit(sid, tid, 0, "error", "%s: %s" % (type(e).__name__, e))
         finally:
-            running.pop((req.get("sessionId"), req.get("turnId")), None)
+            running.pop((sid, tid), None)
+
+    def start(req):
+        key = (req.get("sessionId"), req.get("turnId"))
+        if key not in running:  # a turn re-driven while it is already running here runs once
+            running[key] = asyncio.create_task(run(req))
 
     while True:
         line = await loop.run_in_executor(None, sys.stdin.readline)
         if not line:
             break
         req = json.loads(line)
+        op = req.get("op")
         key = (req.get("sessionId"), req.get("turnId"))
-        if req.get("op") == "stored":
-            STORE.stored(req)
-        elif req.get("op") == "seed":
+        if op == "stored":
+            ACKS.stored(req)
+        elif op == "seed":
             STORE.seed(req)
-        elif req.get("op") == "turn":
-            running[key] = asyncio.create_task(run(req))
-        elif req.get("op") == "stop" and key in running:
+        elif op == "ready":
+            ready = True
+            for req in waiting:
+                start(req)
+            waiting = []
+        elif op == "turn" and ready:
+            start(req)
+        elif op == "turn":
+            waiting.append(req)
+        elif op == "stop" and key in running:
             running[key].cancel()
     for task in list(running.values()):
         task.cancel()
