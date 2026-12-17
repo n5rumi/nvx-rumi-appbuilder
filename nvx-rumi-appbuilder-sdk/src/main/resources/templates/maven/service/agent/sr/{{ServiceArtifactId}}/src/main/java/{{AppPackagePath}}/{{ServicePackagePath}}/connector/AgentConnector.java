@@ -28,6 +28,9 @@ import com.neeve.sma.spi.connector.Connector;
 import com.neeve.trace.Tracer;
 
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessEvent;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentStored;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptAppend;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptSeed;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurn;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
 
@@ -39,11 +42,15 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
  *     buses, so only the primary runs it.</li>
  * <li>{@code run()} turns each JSON line the process writes into an inbound {@code AgentProcessEvent}.</li>
  * <li>{@code processOutbound()} writes each {@code AgentTurn} / {@code AgentTurnStop} to the process.</li>
+ * <li><b>Transcripts</b> (RUMI-558): the process's session store writes {@code {"op": "append"}} lines, which become
+ *     {@code AgentTranscriptAppend} parts; the service's {@code AgentStored} goes back as {@code {"op": "stored"}}, and
+ *     the FirstMessage's {@code AgentTranscriptSeed} parts as {@code {"op": "seed"}}.</li>
  * <li>{@code close()} closes the process's stdin (it exits), and kills it after a grace period.</li>
  * </ul>
  * If the process dies mid-turn, or the reader fails, each active turn gets an {@code error} event, so every turn
  * still ends with a reply. A payload longer than {@link #MAX_PAYLOAD_CHARS} is split HERE, before it is put in a
- * Rumi message: the earlier pieces as kind {@code part}, the last with its own kind. A Rumi string field holds at
+ * Rumi message: the earlier pieces as kind {@code part}, the last with its own kind (a transcript entry likewise, as
+ * parts with {@code more} set on all but the last). A Rumi string field holds at
  * most 32767 bytes, and a character takes up to 3 in UTF-8. Settings ride this bus's {@code connector://} descriptor ({@code agent_*} parameters, filled from
  * the config's env); {@code open(Properties)} receives them.
  */
@@ -130,8 +137,11 @@ public class AgentConnector implements Connector {
         }
     }
 
-    /** One line from the process: a JSON event, delivered as one or more messages. Anything else is skipped. */
-    private void deliver(final BindingCallback callback, final String line) {
+    /**
+     * One line from the process: a transcript append, or a JSON event, delivered as one or more messages. Anything
+     * else is skipped.
+     */
+    private void deliver(final BindingCallback callback, final String line) throws IOException {
         JsonNode event = null;
         try {
             event = JSON.readTree(line);
@@ -143,6 +153,9 @@ public class AgentConnector implements Connector {
             // A library printing to stdout must not take the agent down with it.
             TRACER.log("ignored a line from the agent process that is not an event: " + line, Tracer.Level.WARNING);
         }
+        else if ("append".equals(event.path("op").asText())) {
+            deliverAppend(callback, event);
+        }
         else {
             final String sessionId = event.path("sessionId").asText();
             final String turnId = event.path("turnId").asText();
@@ -152,14 +165,61 @@ public class AgentConnector implements Connector {
             if ("result".equals(kind) || "error".equals(kind) || "stopped".equals(kind)) {
                 _activeTurns.remove(key(sessionId, turnId));
             }
-            int start = 0;
-            while (payload.length() - start > MAX_PAYLOAD_CHARS) {
-                callback.processInbound(event(sessionId, turnId, seq, "part", payload.substring(start, start + MAX_PAYLOAD_CHARS)),
-                                        0L, 0L, 0L, null);
-                start += MAX_PAYLOAD_CHARS;
+            final List<String> pieces = pieces(payload);
+            for (int i = 0; i < pieces.size(); i++) {
+                final boolean lastPiece = i == pieces.size() - 1;
+                callback.processInbound(event(sessionId, turnId, seq, lastPiece ? kind : "part", pieces.get(i)), 0L, 0L, 0L, null);
             }
-            callback.processInbound(event(sessionId, turnId, seq, kind, payload.substring(start)), 0L, 0L, 0L, null);
         }
+    }
+
+    /**
+     * A batch of transcript entries from the process's session store: each entry, as JSON, in one or more parts. The
+     * batch's last part is marked, so the service answers once the whole batch is stored. An empty batch is answered
+     * at once: there is nothing to store.
+     */
+    private void deliverAppend(final BindingCallback callback, final JsonNode append) throws IOException {
+        final String sessionId = append.path("sessionId").asText();
+        final String subpath = append.path("subpath").asText("");
+        final long appendId = append.path("appendId").asLong();
+        final JsonNode entries = append.path("entries");
+        if (entries.size() == 0) {
+            write(stored(sessionId, appendId));
+        }
+        for (int e = 0; e < entries.size(); e++) {
+            final List<String> pieces = pieces(JSON.writeValueAsString(entries.get(e)));
+            for (int i = 0; i < pieces.size(); i++) {
+                final boolean more = i < pieces.size() - 1;
+                final AgentTranscriptAppend part = AgentTranscriptAppend.create();
+                part.setSessionId(sessionId);
+                part.setSubpath(subpath);
+                part.setAppendId(appendId);
+                part.setData(pieces.get(i));
+                part.setMore(more);
+                part.setLast(!more && e == entries.size() - 1);
+                callback.processInbound(part, 0L, 0L, 0L, null);
+            }
+        }
+    }
+
+    /** Text cut into pieces of at most {@link #MAX_PAYLOAD_CHARS}, so each fits a Rumi string. Never empty. */
+    static List<String> pieces(final String text) {
+        final List<String> pieces = new ArrayList<String>();
+        int start = 0;
+        while (text.length() - start > MAX_PAYLOAD_CHARS) {
+            pieces.add(text.substring(start, start + MAX_PAYLOAD_CHARS));
+            start += MAX_PAYLOAD_CHARS;
+        }
+        pieces.add(text.substring(start));
+        return pieces;
+    }
+
+    private static ObjectNode stored(final String sessionId, final long appendId) {
+        final ObjectNode stored = JSON.createObjectNode();
+        stored.put("op", "stored");
+        stored.put("sessionId", sessionId);
+        stored.put("appendId", appendId);
+        return stored;
     }
 
     private static String key(final String sessionId, final String turnId) {
@@ -186,6 +246,20 @@ public class AgentConnector implements Connector {
                 request.put("op", "stop");
                 request.put("sessionId", stop.getSessionId());
                 request.put("turnId", stop.getTurnId());
+                write(request);
+            }
+            else if (view instanceof AgentStored) {
+                final AgentStored stored = (AgentStored)view;
+                write(stored(stored.getSessionId(), stored.getAppendId()));
+            }
+            else if (view instanceof AgentTranscriptSeed) {
+                final AgentTranscriptSeed seed = (AgentTranscriptSeed)view;
+                final ObjectNode request = JSON.createObjectNode();
+                request.put("op", "seed");
+                request.put("sessionId", seed.getSessionId());
+                request.put("subpath", seed.getSubpath() == null ? "" : seed.getSubpath());
+                request.put("data", seed.getData() == null ? "" : seed.getData());
+                request.put("more", seed.getMore());
                 write(request);
             }
         }
@@ -271,7 +345,8 @@ public class AgentConnector implements Connector {
         }
     }
 
-    private void write(final ObjectNode line) throws IOException {
+    /** Synchronized: the reader thread answers an empty append while the engine writes outbound messages. */
+    private synchronized void write(final ObjectNode line) throws IOException {
         _stdin.write(JSON.writeValueAsString(line));
         _stdin.newLine();
         _stdin.flush();

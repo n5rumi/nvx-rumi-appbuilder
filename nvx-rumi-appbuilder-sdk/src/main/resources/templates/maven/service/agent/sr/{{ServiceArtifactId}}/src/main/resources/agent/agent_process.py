@@ -5,8 +5,17 @@ to stdout. Anything for humans goes to stderr, never stdout.
 
   in : {"op": "turn", "sessionId", "turnId", "prompt", "resume": bool}
        {"op": "stop", "sessionId", "turnId"}
+       {"op": "stored", "sessionId", "appendId"}          an append is in the service's replicated state
+       {"op": "seed", "sessionId", "subpath", "data", "more": bool}
+                                                       a stored transcript, pushed to a fresh process (failover)
   out: {"sessionId", "turnId", "seq", "kind", "payload"}
-       kind: text, thinking, tool_use, tool_result, result, error, stopped
+       kind: text, thinking, tool_use, tool_result, result, error, stopped, mirror_error
+       {"op": "append", "sessionId", "subpath", "appendId", "entries": [...]}
+
+Conversations (RUMI-558): the Agent SDK's session_store is RumiSessionStore. Its append() forwards the entries to
+the service, which stores them in replicated state, and returns only once the service answers "stored". After a
+failover the new primary pushes every stored transcript back ("seed") before any turn, and load() serves resumes
+from that, so a conversation continues on whichever member is primary.
 
 Modes:
   --stub  canned events, no model, no network, no API key (tests and the release gate)
@@ -21,6 +30,7 @@ import asyncio
 import json
 import os
 import sys
+import uuid
 
 STUB = "--stub" in sys.argv
 
@@ -31,23 +41,89 @@ def emit(session_id, turn_id, seq, kind, payload):
     sys.stdout.flush()
 
 
-_stub_turns = {}
+class RumiSessionStore:
+    """The Agent SDK's session store: transcripts live in the service's replicated state, not on this host.
+
+    Keys are (session id, subpath). The SDK's project_key is ignored on purpose: it derives from this process's
+    working directory, which can differ between the members of a cluster, and one agent is one project.
+    """
+
+    def __init__(self):
+        self._entries = {}   # (sessionId, subpath) -> [entry, ...]
+        self._uuids = {}     # (sessionId, subpath) -> {uuid, ...}, so a re-sent entry is stored once
+        self._partial = {}   # (sessionId, subpath) -> [piece, ...] of a seeded entry still arriving
+        self._waiting = {}   # appendId -> Future, resolved by the service's "stored"
+        self._next_id = 0
+
+    @staticmethod
+    def _key(key):
+        return key["session_id"], key.get("subpath") or ""
+
+    def _remember(self, k, entry):
+        self._entries.setdefault(k, []).append(entry)
+        if entry.get("uuid"):
+            self._uuids.setdefault(k, set()).add(entry["uuid"])
+
+    async def append(self, key, entries):
+        k = self._key(key)
+        seen = self._uuids.get(k, set())
+        fresh = [e for e in entries if not e.get("uuid") or e["uuid"] not in seen]
+        if fresh:
+            for entry in fresh:
+                self._remember(k, entry)
+            self._next_id += 1
+            append_id = self._next_id
+            stored = asyncio.get_running_loop().create_future()
+            self._waiting[append_id] = stored
+            sys.stdout.write(json.dumps({"op": "append", "sessionId": k[0], "subpath": k[1],
+                                         "appendId": append_id, "entries": fresh}) + "\n")
+            sys.stdout.flush()
+            await stored  # returns only once the entries are in the service's replicated state
+
+    async def load(self, key):
+        return list(self._entries[self._key(key)]) if self._key(key) in self._entries else None
+
+    async def list_subkeys(self, key):
+        return [sub for (sid, sub) in self._entries if sid == key["session_id"] and sub]
+
+    def stored(self, req):
+        stored = self._waiting.pop(req.get("appendId"), None)
+        if stored is not None and not stored.done():
+            stored.set_result(None)
+
+    def seed(self, req):
+        k = (req["sessionId"], req.get("subpath") or "")
+        self._partial.setdefault(k, []).append(req.get("data") or "")
+        if not req.get("more"):
+            self._remember(k, json.loads("".join(self._partial.pop(k))))
+
+
+STORE = RumiSessionStore()
 
 
 async def stub_turn(req):
+    """Canned events, through the same session store as a real turn, so tests prove the transcript's path."""
     sid, tid = req["sessionId"], req["turnId"]
-    count = _stub_turns.get(sid, 0) + 1
-    _stub_turns[sid] = count
+    key = {"project_key": "stub", "session_id": sid}
+    history = []
+    if req.get("resume"):
+        history = await STORE.load(key)
+        if history is None:  # as the SDK does: a session that cannot be loaded cannot be resumed
+            raise RuntimeError("no stored transcript for session %s to resume" % sid)
+    count = 1 + sum(1 for entry in history if entry.get("type") == "user")
     prompt = req["prompt"]
+    await STORE.append(key, [{"type": "user", "uuid": str(uuid.uuid4()), "prompt": prompt}])
     if prompt.startswith("noise:"):
         print("not an event: a library writing to stdout", flush=True)  # the connector must skip this line
     emit(sid, tid, 1, "text", "Thinking about: " + prompt)
     if prompt.startswith("slow:"):
         await asyncio.sleep(30)  # lets a test stop a turn in flight
     if prompt.startswith("big:"):
-        emit(sid, tid, 2, "result", "x" * 40000)  # larger than one Rumi string: the connector must split it
+        reply = "x" * 40000  # larger than one Rumi string: the connector must split it, reply and transcript entry
     else:
-        emit(sid, tid, 2, "result", "stub reply to '%s' (turn %d of this session)" % (prompt, count))
+        reply = "stub reply to '%s' (turn %d of this session)" % (prompt, count)
+    await STORE.append(key, [{"type": "assistant", "uuid": str(uuid.uuid4()), "text": reply}])
+    emit(sid, tid, 2, "result", reply)
 
 
 def _system_prompt():
@@ -57,8 +133,8 @@ def _system_prompt():
 
 
 async def real_turn(req):
-    from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock,
-                                  ThinkingBlock, ToolResultBlock, ToolUseBlock, UserMessage, query)
+    from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, MirrorErrorMessage, ResultMessage,
+                                  TextBlock, ThinkingBlock, ToolResultBlock, ToolUseBlock, UserMessage, query)
     sid, tid = req["sessionId"], req["turnId"]
     tools = [t.strip() for t in os.environ.get("RUMI_AGENT_ALLOWED_TOOLS", "").split(",") if t.strip()]
     options = dict(
@@ -68,6 +144,10 @@ async def real_turn(req):
         cwd=os.environ.get("RUMI_AGENT_CWD") or None,
         setting_sources=[],  # never load the host's project or user settings into the agent
         system_prompt=_system_prompt(),
+        # Every transcript entry goes to the service's replicated state as it is written, and the SDK flushes
+        # before it yields the turn's result, so a turn's reply never goes out ahead of its transcript.
+        session_store=STORE,
+        session_store_flush="eager",
     )
     if req.get("resume"):
         options["resume"] = sid
@@ -89,6 +169,10 @@ async def real_turn(req):
                 if isinstance(block, ToolResultBlock):
                     seq += 1
                     emit(sid, tid, seq, "tool_result", json.dumps({"id": block.tool_use_id, "content": str(block.content)[:4000]}))
+        elif isinstance(msg, MirrorErrorMessage):
+            # The SDK gave up on storing a batch: a failover now would resume this session without it.
+            seq += 1
+            emit(sid, tid, seq, "mirror_error", msg.error or "a transcript batch could not be stored")
         elif isinstance(msg, ResultMessage):
             seq += 1
             emit(sid, tid, seq, "error" if msg.is_error else "result", msg.result or "")
@@ -115,7 +199,11 @@ async def main():
             break
         req = json.loads(line)
         key = (req.get("sessionId"), req.get("turnId"))
-        if req.get("op") == "turn":
+        if req.get("op") == "stored":
+            STORE.stored(req)
+        elif req.get("op") == "seed":
+            STORE.seed(req)
+        elif req.get("op") == "turn":
             running[key] = asyncio.create_task(run(req))
         elif req.get("op") == "stop" and key in running:
             running[key].cancel()

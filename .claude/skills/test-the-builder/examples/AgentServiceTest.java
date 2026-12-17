@@ -12,6 +12,8 @@ import java.util.function.BooleanSupplier;
 
 import org.junit.Test;
 
+import com.neeve.server.embedded.EmbeddedXVM;
+
 import com.example.demo.roe.AgentRequest;
 import com.example.demo.roe.AgentStop;
 
@@ -19,6 +21,12 @@ import com.example.demo.roe.AgentStop;
  * RUMI-557: two generated agent services, run in process with the stub agent (no model, no API key).
  * Both agents run CLUSTERED (primary + backup). Requests go to the primaries; every result is read from the
  * BACKUPS' replicated state, which proves it was replicated (a running primary will not hand out its state).
+ *
+ * RUMI-558: then the assistant FAILS OVER with a turn in flight. The old primary rejoins as the new backup, so the
+ * new primary's state can be read: the in-flight turn was ended at startup, and the conversation continues where it
+ * left off, from the transcript the new primary pushed to its fresh agent process. The stub agent refuses to resume a
+ * session it has no transcript for, and counts the turns from the transcript, so "turn 3" is only reachable through
+ * the replicated transcript.
  */
 public class AgentServiceTest extends AbstractTest {
 
@@ -30,7 +38,8 @@ public class AgentServiceTest extends AbstractTest {
         env.setProperty("nv.ddl.profiles", "test");
         env.setProperty("AGENT_STUB", "true");
         env.setProperty("SERVICE_CLUSTERING_ENABLED", "true");
-        final com.neeve.aep.AepEngine a = engineOf(startApp(com.example.demo.assistant.Main.class, "demo-assistant-1", "demo-assistant-1-1", (Properties)env.clone()));
+        final Object assistant = startApp(com.example.demo.assistant.Main.class, "demo-assistant-1", "demo-assistant-1-1", (Properties)env.clone());
+        final com.neeve.aep.AepEngine a = engineOf(assistant);
         waitFor("assistant 1-1 is primary", a::isPrimary, 20_000);
         final com.neeve.aep.AepEngine ab = engineOf(startApp(com.example.demo.assistant.Main.class, "demo-assistant-1", "demo-assistant-1-2", (Properties)env.clone()));
         final com.neeve.aep.AepEngine r = engineOf(startApp(com.example.demo.researcher.Main.class, "demo-researcher-1", "demo-researcher-1-1", (Properties)env.clone()));
@@ -106,8 +115,49 @@ public class AgentServiceTest extends AbstractTest {
 
         final long[] pids = agentProcesses();
         assertEquals("one agent process per agent service: only the PRIMARIES opened their connector", 2, pids.length);
-        cleanup();
+
+        // RUMI-558: every transcript entry is in replicated state, in order; one larger than a Rumi string in parts.
+        assertTrue("the conversation's transcript was replicated, in order",
+                   transcript(ab, session).matches("(?s).*\"prompt\": ?\"hello\".*turn 1 of this session.*\"prompt\": ?\"again\".*turn 2 of this session.*"));
+        assertTrue("the 40 KB reply's transcript entry was stored in parts", parts(ab, big) > 4);
+        assertTrue("and reassembles whole", transcript(ab, big).contains("x".repeat(40000)));
+
+        // A turn in flight when the assistant's primary goes away.
+        final String inflight = UUID.randomUUID().toString();
+        a.injectMessage(request("assistant", inflight, "f1", "slow: in flight at the failover"));
+        waitFor("the in-flight turn started", () -> session(ab, inflight) != null && "f1".equals(session(ab, inflight).getActiveTurnId()), 10_000);
+        final EmbeddedXVM primary = xvmOf(assistant, "demo-assistant-1");
+        primary.shutdown();
+        xvms.remove(primary);
+        waitFor("the backup took over as primary", ab::isPrimary, 30_000);
+        // The old primary rejoins as the new backup, so the new primary's state can be read.
+        final com.neeve.aep.AepEngine a2 = engineOf(startApp(com.example.demo.assistant.Main.class, "demo-assistant-1", "demo-assistant-1-1", (Properties)env.clone()));
+        Thread.sleep(3_000);
+        assertFalse("the old primary rejoined as the backup", a2.isPrimary());
+
+        // Startup turn recovery: the new primary ended the turn the old agent process was running.
+        waitFor("the in-flight turn was ended on the new primary",
+                () -> session(a2, inflight) != null && session(a2, inflight).getActiveTurnId() == null, 20_000);
+        assertEquals("no turn left active after the failover", 0, state(a2).getActiveTurns());
+
+        // The conversation continues where it left off: turn 3, counted from the transcript the new primary pushed.
+        ab.injectMessage(request("assistant", session, "t3", "after the failover"));
+        waitFor("turn t3 ended on the new primary",
+                () -> session(a2, session) != null && session(a2, session).getTurns() == 3 && session(a2, session).getActiveTurnId() == null, 20_000);
+        assertTrue("the new primary's agent continued the conversation from its transcript: " + tail(transcript(a2, session)),
+                   transcript(a2, session).contains("stub reply to 'after the failover' (turn 3 of this session)"));
+        assertTrue("and the 40 KB entry came through the failover whole", transcript(a2, big).contains("x".repeat(40000)));
+
+        final long[] after = agentProcesses();
+        assertEquals("after the failover, still one agent process per agent service", 2, after.length);
         for (long pid : pids) {
+            if (java.util.Arrays.stream(after).noneMatch(p -> p == pid)) {
+                assertFalse("the old primary's agent process is gone (pid " + pid + ")",
+                            ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+            }
+        }
+        cleanup();
+        for (long pid : after) {
             assertFalse("no agent process left running (pid " + pid + ")",
                         ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
         }
@@ -162,6 +212,46 @@ public class AgentServiceTest extends AbstractTest {
         final com.example.demo.assistant.state.AgentSessions sessions =
             (com.example.demo.assistant.state.AgentSessions)collection(state(engine), "_usrSessions");
         return sessions == null ? null : sessions.get(id);
+    }
+
+    /** The in-process container (XVM) running this app instance, so a test can take it away. */
+    private static EmbeddedXVM xvmOf(final Object app, final String appName) {
+        EmbeddedXVM found = null;
+        for (EmbeddedXVM xvm : xvms) {
+            if (xvm.getApplication(appName) == app) {
+                found = xvm;
+            }
+        }
+        assertNotNull("no container runs " + appName, found);
+        return found;
+    }
+
+    /** How many parts a session's transcript is stored in. */
+    private static long parts(final com.neeve.aep.AepEngine engine, final String id) {
+        return session(engine, id).getTranscriptParts();
+    }
+
+    /**
+     * A session's transcript as replicated, read like the other collections (without creating it): its parts
+     * reassembled in order, one transcript entry per line.
+     */
+    private static String transcript(final com.neeve.aep.AepEngine engine, final String id) {
+        final com.example.demo.assistant.state.AgentSession session = session(engine, id);
+        final com.example.demo.assistant.state.AgentTranscript parts =
+            (com.example.demo.assistant.state.AgentTranscript)collection(session, "_usrTranscript");
+        final StringBuilder text = new StringBuilder();
+        for (long index = 0; parts != null && index < session.getTranscriptParts(); index++) {
+            final com.example.demo.assistant.state.TranscriptPart part = parts.get(index);
+            text.append(part.getData());
+            if (!part.getMore()) {
+                text.append('\n');
+            }
+        }
+        return text.toString();
+    }
+
+    private static String tail(final String text) {
+        return text.length() > 600 ? "..." + text.substring(text.length() - 600) : text;
     }
 
     /** Peers of either agent, typed loosely: the two services generate the same shape in different packages. */
