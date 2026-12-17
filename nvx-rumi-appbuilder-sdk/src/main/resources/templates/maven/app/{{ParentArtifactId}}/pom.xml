@@ -25,6 +25,16 @@
         <nvx.rumi.bindings.version>{{RumiBindingsVersion}}</nvx.rumi.bindings.version>
         <nvx.rumi.management.version>{{RumiMgmtVersion}}</nvx.rumi.management.version>
         <nvx.rumi.encoding>{{EncodingType}}</nvx.rumi.encoding>
+        <!-- ONE Jackson for the whole app (RUMI-581). Imported through Jackson's BOM in
+             dependencyManagement below, FIRST, so every module resolves it: the ROE and
+             the processors (whose Rumi kernel declares 2.12.7.1) as much as a webservice
+             (whose Jersey brings 2.15.3). It has to be HERE: a BOM imported in one
+             service's pom manages only that module, and the -system module, which the
+             XAR and run-in-process.sh build their classpath from, resolves its own
+             versions, so it shipped Jersey's 2.15.3 (RUMI-569 put it in the webservice
+             only). Kept equal to the App Builder REST service's jackson.version:
+             TemplatePinSyncTest fails the build if the two differ. -->
+        <jackson.version>2.18.11</jackson.version>
     </properties>
 
     <modules>
@@ -34,6 +44,17 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- First: when two imported BOMs manage the same artifact, the first
+                 declaration wins. The BOM aligns every Jackson module (core,
+                 annotations, databind, the Jakarta modules Jersey uses), not just
+                 databind. -->
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>com.neeve</groupId>
                 <artifactId>nvx-rumi-bindings-bom</artifactId>

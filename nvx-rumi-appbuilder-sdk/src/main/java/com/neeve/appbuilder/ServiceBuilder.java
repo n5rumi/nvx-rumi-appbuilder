@@ -281,6 +281,70 @@ public class ServiceBuilder {
         }
     }
 
+    /**
+     * The Jackson every module of a generated app resolves (RUMI-581). Equal to the parent template's
+     * {@code jackson.version} and the App Builder REST service's; {@code TemplatePinSyncTest} checks both.
+     */
+    static final String JACKSON_VERSION = "2.18.11";
+
+    private static final String JACKSON_BOM_IMPORT =
+          "            <!-- Added by App Builder (RUMI-581): one Jackson for every module of the app. First,\n"
+        + "                 because when two imported BOMs manage the same artifact the first one wins. -->\n"
+        + "            <dependency>\n"
+        + "                <groupId>com.fasterxml.jackson</groupId>\n"
+        + "                <artifactId>jackson-bom</artifactId>\n"
+        + "                <version>${jackson.version}</version>\n"
+        + "                <type>pom</type>\n"
+        + "                <scope>import</scope>\n"
+        + "            </dependency>";
+
+    /**
+     * Makes an app's parent pom manage Jackson, for an app generated before the parent template did (RUMI-581).
+     *
+     * <p>The webservice and agent templates declare Jackson with no version, because the parent manages it for
+     * every module. In an older app's parent nothing does: an agent's jackson-databind would not resolve at all,
+     * and a webservice would take Jersey's 2.15.3. A BOM imported in one module would not help, since it manages
+     * only that module and the -system module (what the XAR and the in-process runner run) resolves its own. So
+     * the import goes into the parent, first in its dependencyManagement, with a {@code jackson.version} property
+     * unless the parent already declares one (a developer's own pin is kept). A parent that already imports
+     * jackson-bom is left alone.
+     */
+    static void ensureParentManagesJackson(Path parentPom) throws IOException {
+        String pom = new String(Files.readAllBytes(parentPom), java.nio.charset.StandardCharsets.UTF_8);
+        if (!pom.contains("<artifactId>jackson-bom</artifactId>")) {
+            StringBuilder out = new StringBuilder(pom);
+            int dm = pom.indexOf("<dependencyManagement>");
+            int deps = dm < 0 ? -1 : pom.indexOf("<dependencies>", dm);
+            if (deps >= 0) {
+                int lineEnd = pom.indexOf('\n', deps);
+                out.insert(lineEnd + 1, JACKSON_BOM_IMPORT + "\n");
+            }
+            else {
+                int top = pom.indexOf("\n    <dependencies>");
+                if (top < 0) {
+                    throw new IOException("Could not find where to manage Jackson in " + parentPom
+                        + ": it has no <dependencyManagement> and no <dependencies>");
+                }
+                out.insert(top + 1, "    <dependencyManagement>\n        <dependencies>\n" + JACKSON_BOM_IMPORT
+                    + "\n        </dependencies>\n    </dependencyManagement>\n\n");
+            }
+            // the property after the bom, so the bom's offsets above were taken on the unchanged text
+            if (!pom.contains("<jackson.version>")) {
+                int props = out.indexOf("<properties>");
+                if (props >= 0) {
+                    int lineEnd = out.indexOf("\n", props);
+                    out.insert(lineEnd + 1, "        <jackson.version>" + JACKSON_VERSION + "</jackson.version>\n");
+                }
+                else {
+                    int project = out.indexOf("\n", out.indexOf("<modelVersion>"));
+                    out.insert(project + 1, "    <properties>\n        <jackson.version>" + JACKSON_VERSION
+                        + "</jackson.version>\n    </properties>\n");
+                }
+            }
+            Files.write(parentPom, out.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
     private void updateSystemModulePom(Path appRoot, ServiceParams params) throws IOException {
         // get the tokens
         Map<String, String> tokens = params.getTokenMap();
@@ -469,6 +533,11 @@ public class ServiceBuilder {
 
         // update the parent pom
         updateParentPom(appRoot, params);
+
+        // a webservice or agent declares Jackson with no version of its own: the parent manages it (RUMI-581)
+        if (params.getServiceType() == ServiceType.WEBSERVICE || params.getServiceType() == ServiceType.AGENT) {
+            ensureParentManagesJackson(appRoot.resolve("pom.xml"));
+        }
 
         // record the factory ids this service now owns into the app-global ledger
         // so they are never reused even after the service is later removed.
