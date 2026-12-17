@@ -34,6 +34,7 @@ public class AgentServiceTest extends AbstractTest {
     public void generatedAgentsRunTurnsAndFindEachOther() throws Throwable {
         System.setProperty("demo.assistant.agent.broadcastMillis", "300");
         System.setProperty("demo.researcher.agent.broadcastMillis", "300");
+        System.setProperty("demo.assistant.agent.askTimeoutMillis", "3000"); // RUMI-560: a silent peer fails fast here
         final Properties env = new Properties();
         env.setProperty("nv.ddl.profiles", "test");
         env.setProperty("AGENT_STUB", "true");
@@ -131,6 +132,41 @@ public class AgentServiceTest extends AbstractTest {
         waitFor("a turn on the replacement process ended", () -> session(ab, session).getTurns() == 3
                                                                && session(ab, session).getActiveTurnId() == null, 20_000);
         assertTrue(tail(transcript(ab, session)), transcript(ab, session).contains("stub reply to 'on the new process' (turn 3 of this session)"));
+
+        // RUMI-560: agents ask each other for help. The assistant's tools list its peers and ask the researcher, which
+        // runs the request as an ordinary turn of its own; its progress and reply come back to the asking turn.
+        final String asking = UUID.randomUUID().toString();
+        a.injectMessage(request("assistant", asking, "p1", "peers: who is there"));
+        waitFor("the peers turn ended", () -> turnEnded(ab, asking, 1), 20_000);
+        assertTrue("list_peers names the researcher and its purpose: " + tail(transcript(ab, asking)),
+                   transcript(ab, asking).contains("researcher") && transcript(ab, asking).contains("Researcher agent."));
+
+        a.injectMessage(request("assistant", asking, "p2", "ask:researcher:what is the capital of France"));
+        waitFor("the asking turn ended", () -> turnEnded(ab, asking, 2), 20_000);
+        final String asked = transcript(ab, asking);
+        assertTrue("the researcher's reply came back to the tool call: " + tail(asked),
+                   asked.contains("asked researcher (ok)") && asked.contains("stub reply to 'what is the capital of France' (turn 1 of this session)"));
+        assertTrue("and its progress with it", asked.contains("Thinking about: what is the capital of France"));
+        final String peerSession = UUID.nameUUIDFromBytes(("assistant/" + asking + "/researcher").getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        assertEquals("the researcher ran it as a turn of its own, in replicated state", 1, researcherTurns(rb, peerSession));
+        // A second ask in the same conversation reaches the same peer session, so the researcher keeps its context.
+        a.injectMessage(request("assistant", asking, "p3", "ask:researcher:and of Italy"));
+        waitFor("the second ask ended", () -> turnEnded(ab, asking, 3), 20_000);
+        assertTrue(tail(transcript(ab, asking)), transcript(ab, asking).contains("stub reply to 'and of Italy' (turn 2 of this session)"));
+
+        // An unknown peer is refused at once, as a failed tool call, and the turn goes on to its end.
+        a.injectMessage(request("assistant", asking, "p4", "ask:nobody:hello"));
+        waitFor("the turn that asked nobody ended", () -> turnEnded(ab, asking, 4), 10_000);
+        assertTrue(tail(transcript(ab, asking)), transcript(ab, asking).contains("asked nobody (failed)")
+                                                && transcript(ab, asking).contains("unknown peer 'nobody'"));
+
+        // A peer that does not reply in time (3 s here) is stopped, and the ask fails rather than hangs.
+        a.injectMessage(request("assistant", asking, "p5", "ask:researcher:slow: ponder"));
+        waitFor("the timed-out ask ended", () -> turnEnded(ab, asking, 5), 15_000);
+        assertTrue(tail(transcript(ab, asking)), transcript(ab, asking).contains("did not reply within 3 s"));
+        waitFor("the researcher's turn was stopped", () -> researcherTurns(rb, peerSession) == 3, 10_000);
+        assertEquals("no ask left open", 0, asksOpen(ab));
+        assertEquals(0, state(ab).getActiveTurns());
 
         final long[] pids = agentProcesses();
         assertEquals("one agent process per agent service: only the PRIMARIES opened their connector", 2, pids.length);
@@ -269,6 +305,31 @@ public class AgentServiceTest extends AbstractTest {
             }
         }
         return text.toString();
+    }
+
+    private static boolean turnEnded(final com.neeve.aep.AepEngine engine, final String id, final int turns) {
+        return session(engine, id) != null && session(engine, id).getTurns() == turns && session(engine, id).getActiveTurnId() == null;
+    }
+
+    /** Turns the researcher has ended in one session, read from its BACKUP (its state classes are its own). */
+    private static int researcherTurns(final com.neeve.aep.AepEngine engine, final String id) {
+        int turns = -1;
+        try {
+            final Object sessions = collection(engine.getApplicationState(0), "_usrSessions");
+            final Object session = sessions == null ? null : sessions.getClass().getMethod("get", Object.class).invoke(sessions, id);
+            final boolean ended = session != null && session.getClass().getMethod("getActiveTurnId").invoke(session) == null;
+            turns = ended ? (Integer)session.getClass().getMethod("getTurns").invoke(session) : -1;
+        }
+        catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        return turns;
+    }
+
+    private static int asksOpen(final com.neeve.aep.AepEngine engine) {
+        final com.example.demo.assistant.state.AgentAsks asks =
+            (com.example.demo.assistant.state.AgentAsks)collection(state(engine), "_usrAsks");
+        return asks == null ? 0 : asks.size();
     }
 
     private static int count(final String text, final String part) {
