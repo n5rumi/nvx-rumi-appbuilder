@@ -238,6 +238,9 @@ public final class AppIntrospector {
      * @throws IllegalArgumentException if the service module directory does
      *         not exist.
      */
+    /** The agent process script an agent service ships (RUMI-557); its presence marks the agent type. */
+    static final String AGENT_PROCESS_RESOURCE = "src/main/resources/agent/agent_process.py";
+
     public static ServiceBuilder.ServiceType resolveServiceType(Path appRoot, String serviceName) throws IOException {
         Path moduleDir = resolveServiceModuleDir(appRoot, serviceName);
         if (!Files.isDirectory(moduleDir)) {
@@ -246,6 +249,10 @@ public final class AppIntrospector {
         }
         if (Files.exists(resolveHttpServerJavaFile(appRoot, serviceName))) {
             return ServiceBuilder.ServiceType.WEBSERVICE;
+        }
+        // Before the processor check: an agent service also has a state model.
+        if (Files.exists(moduleDir.resolve(AGENT_PROCESS_RESOURCE))) {
+            return ServiceBuilder.ServiceType.AGENT;
         }
         if (Files.exists(resolveStateXmlFile(appRoot, serviceName))) {
             return ServiceBuilder.ServiceType.PROCESSOR;

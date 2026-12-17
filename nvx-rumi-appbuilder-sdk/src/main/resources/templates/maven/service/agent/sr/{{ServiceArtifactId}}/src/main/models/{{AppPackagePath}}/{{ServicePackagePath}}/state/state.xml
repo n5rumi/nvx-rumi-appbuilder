@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-adml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" namespace="{{AppPackageName}}.{{ServicePackageName}}.state" defaultFactoryId="{{ServiceStateModelId}}">
+    <import model="{{AppPackagePath}}/roe/messages.xml"/>
+
+    <factories>
+        <factory name="StateFactory" id="{{ServiceStateModelId}}"/>
+    </factories>
+
+    <entities>
+        <entity name="Repository" id="1">
+            <field name="activeTurns" type="Integer" id="1"/>
+            <!-- A collection is a TYPE; the state root holds it through a field of that type. -->
+            <field name="sessions" type="AgentSessions" id="2"/>
+            <field name="peers" type="AgentPeers" id="3"/>
+        </entity>
+        <!-- One per conversation. The session id IS the Agent SDK's session id. -->
+        <entity name="AgentSession" id="2">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="activeTurnId" type="String" id="2"/>
+            <field name="activeRequester" type="String" id="3"/>
+            <field name="turns" type="Integer" id="4"/>
+            <!-- True once a turn has completed, so the Agent SDK session exists and later turns resume it. -->
+            <field name="established" type="Boolean" id="5"/>
+        </entity>
+        <!-- One per peer agent, from its AgentBroadcast. -->
+        <entity name="AgentPeer" id="3">
+            <field name="name" type="String" id="1"/>
+            <field name="purpose" type="String" id="2"/>
+            <field name="lastSeenMillis" type="Long" id="3"/>
+        </entity>
+    </entities>
+
+    <collections>
+        <collection name="AgentSessions" is="StringMap" contains="AgentSession" id="4"/>
+        <collection name="AgentPeers" is="StringMap" contains="AgentPeer" id="5"/>
+    </collections>
+</model>

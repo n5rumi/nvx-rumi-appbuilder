@@ -116,20 +116,51 @@ class ConfigInjector {
         // config is later loaded by a validating parser (e.g. EmbeddedXVM).
         Document fragmentDoc = XmlDomUtils.parseXmlString(
                 "<nv-x-ddl-fragment xmlns=\"" + XDDL_NAMESPACE + "\">" + blockXml + "</nv-x-ddl-fragment>");
-        Node newNode = firstElementChild(fragmentDoc.getDocumentElement());
-
-        // Dedup against existing direct children.
-        NodeList children = parent.getChildNodes();
-        for (int i = 0; i < children.getLength(); i++) {
-            Node child = children.item(i);
-            if (child.getNodeType() == Node.ELEMENT_NODE
-                    && XmlDomUtils.nodesAreEquivalent((Element) child, (Element) newNode)) {
-                return; // duplicate; skip injection
+        // A fragment may hold several sibling elements (an agent service declares two buses in one buses/
+        // fragment, RUMI-557); each is injected, and each is skipped if an equivalent child already exists.
+        NodeList fragmentNodes = fragmentDoc.getDocumentElement().getChildNodes();
+        for (int f = 0; f < fragmentNodes.getLength(); f++) {
+            Node newNode = fragmentNodes.item(f);
+            if (newNode.getNodeType() == Node.ELEMENT_NODE && !hasEquivalentChild(parent, (Element) newNode)) {
+                parent.appendChild(doc.importNode(newNode, true));
             }
         }
+    }
 
-        Node importedNode = doc.importNode(newNode, true);
-        parent.appendChild(importedNode);
+    /**
+     * True when the parent already holds this element. Equivalence is the general rule. Two kinds are also matched
+     * by IDENTITY, because a second copy of either is always invalid config: a bus under {@code <buses>} by its
+     * name, and a variable under an {@code <env>} by its tag. So a shared agents bus the user has customised, or
+     * one an older App Builder wrote, is kept rather than duplicated (RUMI-557, review of #43).
+     */
+    private static boolean hasEquivalentChild(Element parent, Element candidate) {
+        boolean found = false;
+        String parentName = parent.getLocalName() != null ? parent.getLocalName() : parent.getNodeName();
+        String candidateName = candidate.getLocalName() != null ? candidate.getLocalName() : candidate.getNodeName();
+        NodeList children = parent.getChildNodes();
+        for (int i = 0; i < children.getLength() && !found; i++) {
+            Node child = children.item(i);
+            if (child.getNodeType() == Node.ELEMENT_NODE) {
+                Element existing = (Element) child;
+                String existingName = existing.getLocalName() != null ? existing.getLocalName() : existing.getNodeName();
+                boolean sameBus = "buses".equals(parentName) && "bus".equals(candidateName) && "bus".equals(existingName)
+                                  && !candidate.getAttribute("name").isEmpty()
+                                  && candidate.getAttribute("name").equals(existing.getAttribute("name"));
+                boolean sameVariable = "env".equals(parentName) && candidateName.equals(existingName)
+                                       && !hasElementChild(candidate);
+                found = sameBus || sameVariable || XmlDomUtils.nodesAreEquivalent(existing, candidate);
+            }
+        }
+        return found;
+    }
+
+    private static boolean hasElementChild(Element element) {
+        boolean found = false;
+        NodeList children = element.getChildNodes();
+        for (int i = 0; i < children.getLength() && !found; i++) {
+            found = children.item(i).getNodeType() == Node.ELEMENT_NODE;
+        }
+        return found;
     }
 
     /**
@@ -153,14 +184,4 @@ class ConfigInjector {
         return profile;
     }
 
-    /** First element child of {@code parent}, or {@code null} if it has none. */
-    private static Node firstElementChild(Node parent) {
-        NodeList kids = parent.getChildNodes();
-        for (int i = 0; i < kids.getLength(); i++) {
-            if (kids.item(i).getNodeType() == Node.ELEMENT_NODE) {
-                return kids.item(i);
-            }
-        }
-        return null;
-    }
 }

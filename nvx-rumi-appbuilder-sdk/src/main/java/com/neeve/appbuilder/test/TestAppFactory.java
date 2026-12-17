@@ -108,6 +108,19 @@ public final class TestAppFactory {
         new ServiceBuilder().createService(params);
     }
 
+    /** Add an agent service (state-replicated, unclustered, 1 partition), RUMI-557. */
+    public static void addAgent(Path appRoot, String serviceName) throws Exception {
+        addAgent(appRoot, serviceName, false);
+    }
+
+    /** Add an agent service, optionally clustered (a primary and a backup). */
+    public static void addAgent(Path appRoot, String serviceName, boolean clustered) throws Exception {
+        ServiceBuilder.ServiceParams params = new ServiceBuilder.ServiceParams(
+            appRoot.toString(), serviceName, ServiceType.AGENT,
+            ServiceBuilder.ServiceHAModel.STATE_REPLICATION, clustered, 1);
+        new ServiceBuilder().createService(params);
+    }
+
     /**
      * Recursively delete {@code root}. Safe to call on a non-existent
      * path (no-op). Useful for test tear-down.

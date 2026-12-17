@@ -179,6 +179,10 @@ public class Build {
         TestAppFactory.addDriver(app, "feeder");
         TestAppFactory.addConnector(app, "sink");
         TestAppFactory.addWebservice(app, "gateway");
+        // RUMI-557: two agent services, each a primary and a backup. AgentServiceTest runs them on the stub agent
+        // process (no model, no API key) and reads every result from the backups' replicated state.
+        TestAppFactory.addAgent(app, "assistant", true);
+        TestAppFactory.addAgent(app, "researcher", true);
         // A custom connector snapped into an existing service — a different
         // code path from the `connector` service type above.
         ConnectorEditor.addConnector(app, "order-processor", "audit", false);
@@ -355,7 +359,8 @@ verify_mode() {
     info "[${label}] Calling the generated REST endpoints across two services"
     # With samples, SampleEchoTest also calls the processor's sample echo
     # through its client (RUMI-459); it needs a JVM of its own for the same reason.
-    local own_jvm=(RestEndpointTest)
+    # AgentServiceTest (RUMI-557) too: it runs two clustered agents and sets system properties.
+    local own_jvm=(RestEndpointTest AgentServiceTest)
     [[ "${include_samples}" == "true" ]] && own_jvm+=(SampleEchoTest)
     local t2
     for t2 in "${own_jvm[@]}"; do
@@ -363,7 +368,7 @@ verify_mode() {
         if ! (cd "${app}" && "${MVN}" test -Dtest="${t2}" -Dsurefire.failIfNoSpecifiedTests=false \
                 2>&1 | tee "${out_dir}/${t2}.log"); then
             echo >&2
-            echo "!! [${label}] ${t2}: a REST endpoint did not get its reply from the processor." >&2
+            echo "!! [${label}] ${t2} failed: see ${out_dir}/${t2}.log" >&2
             echo "!! Inspect the app at: ${app}" >&2
             exit 1
         fi
@@ -527,9 +532,13 @@ PYEOF
     #
     # The gateway port is moved off 8080 on purpose: a developer machine often has
     # something on it, and a bind failure here would look like a runner defect.
+    # AGENT_STUB=true (RUMI-557): the runner starts EVERY container, the agents
+    # included, and a gate must never need the Agent SDK, a model or an API key.
+    # Without it the agents' connectors refuse to start (no SDK under python3),
+    # which is exactly what they should do on a host that is not an agent host.
     info "[${label}] Running the in-process runner"
     local run_log="${WORK_DIR}/${label}-in-process.log"
-    (cd "${app}" && ./run-in-process.sh -Ddemo.local.gateway.http.port=8188 \
+    (cd "${app}" && ./run-in-process.sh -Ddemo.local.gateway.http.port=8188 -DAGENT_STUB=true \
         > "${run_log}" 2>&1) &
     local runner_job=$!
     local waited=0

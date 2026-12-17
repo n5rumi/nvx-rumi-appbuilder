@@ -63,6 +63,16 @@ public class TemplatePinSyncTest {
     }
 
     @Test
+    public void agentTemplateJacksonMatchesTheRestService() throws IOException {
+        // RUMI-557: the agent's connector parses the agent process's JSON lines with Jackson, pinned the same way.
+        final String rest = read(new File(sdkDir(), "../nvx-rumi-appbuilder-rest/pom.xml"));
+        final String agent = read(new File(sdkDir(),
+            "src/main/resources/templates/maven/service/agent/sr/{{ServiceArtifactId}}/pom.xml"));
+        assertEquals("jackson.version in the agent template must equal the REST service's: bump both together",
+                     property(rest, "jackson.version"), property(agent, "jackson.version"));
+    }
+
+    @Test
     public void webserviceTemplateAlignsEveryJacksonModule() throws IOException {
         final String template = read(new File(sdkDir(),
             "src/main/resources/templates/maven/service/webservice/sr/{{ServiceArtifactId}}/pom.xml"));
