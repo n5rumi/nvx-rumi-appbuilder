@@ -6,7 +6,7 @@ import com.neeve.aep.IAepApplicationStateFactory;
 import com.neeve.aep.annotations.EventHandler;
 import com.neeve.aep.event.AepEngineStoppedEvent;
 import com.neeve.aep.event.AepMessagingPrestartEvent;
-import com.neeve.config.Config;
+import com.neeve.cli.annotations.Configured;
 import com.neeve.server.app.annotations.AppHAPolicy;
 import com.neeve.server.app.annotations.AppInjectionPoint;
 import com.neeve.server.app.annotations.AppStateFactoryAccessor;
@@ -33,13 +33,24 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.EchoResponse;
  */
 @AppHAPolicy(value = AepEngine.HAPolicy.{{ServiceHAModel}})
 public class Main implements AepEngineProvider {
-    private static final int DEFAULT_HTTP_PORT = {{ServiceHttpPort}};
     private static final String RESOURCE_PACKAGE = "{{AppPackageName}}.{{ServicePackageName}}.resources";
 
     private final Tracer _tracer = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}");
     private AepEngine _engine;
     private AepMessageSender _messageSender;
     private HttpServer _httpServer;
+
+    /**
+     * The HTTP port, injected when the app loads. It is read there and not in
+     * {@link #onMessagingPrestart}, because Rumi's configuration is one per JVM:
+     * when several containers share a JVM (the in-process runner, the tests),
+     * the next container's startup replaces it while this engine's thread is
+     * still starting up, and a read from that thread can get another
+     * container's settings, so the default port (RUMI-583). Injection happens
+     * while this container's own configuration is in effect.
+     */
+    @Configured(property = "{{AppTokenName}}.{{ServicePackageName}}.http.port", defaultValue = "{{ServiceHttpPort}}")
+    private int _httpPort;
 
     /** Exposes the engine to the JAX-RS layer (see {@link HttpServer}). */
     @Override
@@ -70,10 +81,9 @@ public class Main implements AepEngineProvider {
     /** Start the embedded HTTP server once messaging is about to come up. */
     @EventHandler
     final public void onMessagingPrestart(final AepMessagingPrestartEvent event) throws Exception {
-        final int port = Config.getValue("{{AppTokenName}}.{{ServicePackageName}}.http.port", DEFAULT_HTTP_PORT);
-        _httpServer = new HttpServer(port);
+        _httpServer = new HttpServer(_httpPort);
         _httpServer.start(this, RESOURCE_PACKAGE);
-        _tracer.log("started HTTP server on port " + port, Tracer.Level.INFO);
+        _tracer.log("started HTTP server on port " + _httpPort, Tracer.Level.INFO);
     }
 
     /** Stop the embedded HTTP server when the engine stops. */

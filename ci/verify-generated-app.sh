@@ -659,6 +659,25 @@ PYEOF
     # Without it the agents' connectors refuse to start (no SDK under python3),
     # which is exactly what they should do on a host that is not an agent host.
     info "[${label}] Running the in-process runner"
+    # Teardown for EVERY failure path once the runner is started (RUMI-583, and the
+    # review of #46, which found two more): the gate exits right after, so a
+    # runner that ignores one SIGTERM, or Maven and the JVM under the background
+    # subshell, would otherwise outlive it. Only this gate's own process tree is
+    # touched, never a pattern match (see the RUMI-532 cleanup rule).
+    kill_tree() {
+        local child
+        for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "${child}"; done
+        kill -9 "$1" 2>/dev/null || true
+    }
+    stop_runner() { # <runner pid or empty> <background job pid>
+        if [[ -n "$1" ]]; then
+            kill -TERM "$1" 2>/dev/null || true
+            local _
+            for _ in $(seq 1 12); do kill -0 "$1" 2>/dev/null || break; sleep 3; done
+            kill -9 "$1" 2>/dev/null || true
+        fi
+        kill_tree "$2"
+    }
     local run_log="${WORK_DIR}/${label}-in-process.log"
     (cd "${app}" && ./run-in-process.sh -Ddemo.local.gateway.http.port=8188 -DAGENT_STUB=true \
         > "${run_log}" 2>&1) &
@@ -672,7 +691,7 @@ PYEOF
     if ! grep -q 'service(s): pid=' "${run_log}"; then
         echo >&2; echo "!! [${label}] The in-process runner never came up. Log:" >&2
         tail -30 "${run_log}" >&2
-        kill -9 "${runner_job}" 2>/dev/null || true
+        stop_runner "" "${runner_job}"
         exit 1
     fi
     local run_pid
@@ -692,11 +711,13 @@ PYEOF
     if awk '/\(sev\)/ && $0 !~ /^\[in-process\]/{f=1} END{exit !f}' "${run_log}"; then
         echo >&2; echo "!! [${label}] A service faulted after starting:" >&2
         awk '/\(sev\)/ && $0 !~ /^\[in-process\]/' "${run_log}" | head -5 >&2
-        kill -TERM "${run_pid}" 2>/dev/null || true
+        stop_runner "${run_pid}" "${runner_job}"
         exit 1
     fi
-    [[ -d "${app}/test-demo-system/target/inprocess" ]] \
-        || fail "[${label}] The runner did not use its own store root (target/inprocess)"
+    if [[ ! -d "${app}/test-demo-system/target/inprocess" ]]; then
+        stop_runner "${run_pid}" "${runner_job}"
+        fail "[${label}] The runner did not use its own store root (target/inprocess)"
+    fi
     # And it must be killable: the graceful path can hang inside the engine, so
     # the runner bounds it and halts. If this times out, that bound is broken.
     kill -TERM "${run_pid}" 2>/dev/null || true
@@ -707,6 +728,7 @@ PYEOF
     done
     if (( gone == 0 )); then
         kill -9 "${run_pid}" 2>/dev/null || true
+        kill_tree "${runner_job}"
         fail "[${label}] The runner did not exit on SIGTERM -- the bounded shutdown is broken"
     fi
     info "[${label}] In-process runner started, served, and exited on SIGTERM"

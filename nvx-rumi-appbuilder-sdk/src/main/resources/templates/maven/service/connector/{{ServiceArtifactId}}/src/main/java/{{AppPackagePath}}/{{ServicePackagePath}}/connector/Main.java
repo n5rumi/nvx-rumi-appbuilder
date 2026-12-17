@@ -2,7 +2,6 @@ package {{AppPackageName}}.{{ServicePackageName}}.connector;
 
 import java.util.Properties;
 
-import com.neeve.config.Config;
 import com.neeve.sma.MessageView;
 import com.neeve.sma.SmaPermanentException;
 import com.neeve.sma.spi.connector.Connector;
@@ -29,7 +28,8 @@ public class Main implements Connector {
 
     /**
      * Called once when the bus binding opens. Read any configuration the
-     * connector needs (via {@link Config}) and establish connections to the
+     * connector needs from {@code config}, this binding's own properties (put
+     * them on the bus's {@code connector://} descriptor), and establish connections to the
      * external system. Throw {@link SmaPermanentException} to fail the
      * binding permanently (no retry).
      */
@@ -37,8 +37,13 @@ public class Main implements Connector {
     final public void open(Properties config) throws Exception, SmaPermanentException {
         _tracer = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}.connector");
 
-        // Example: read a configured endpoint for the external system.
-        // final String endpoint = Config.getValue("{{AppTokenName}}.{{ServicePackageName}}.connector.endpoint", null);
+        // Example: read a configured endpoint for the external system. Add
+        //   &endpoint=${{{AppTokenName}}.{{ServicePackageName}}.connector.endpoint::}
+        // to this bus's connector:// descriptor and read it from `config`. Not
+        // Config.getValue: configuration is one per JVM, and when several containers
+        // share one (the in-process runner, tests) a read here can get another
+        // container's settings (RUMI-583).
+        // final String endpoint = config.getProperty("endpoint");
         // if (endpoint == null) {
         //     throw new SmaPermanentException("connector endpoint has not been configured");
         // }

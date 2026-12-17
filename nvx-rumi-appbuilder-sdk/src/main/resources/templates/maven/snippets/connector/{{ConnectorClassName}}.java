@@ -2,7 +2,6 @@ package {{AppPackageName}}.{{ServicePackageName}}.connector;
 
 import java.util.Properties;
 
-import com.neeve.config.Config;
 import com.neeve.sma.MessageView;
 import com.neeve.sma.SmaPermanentException;
 import com.neeve.sma.spi.connector.Connector;
@@ -32,7 +31,13 @@ public class {{ConnectorClassName}} implements Connector {
         _tracer = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}.connector.{{ConnectorTokenName}}");
 
         // Example: read a configured endpoint and connect to the external system.
-        // final String endpoint = Config.getValue("{{AppTokenName}}.{{ServicePackageName}}.connector.{{ConnectorTokenName}}.endpoint", null);
+        // Put the setting on this bus's connector:// descriptor, e.g.
+        //   &endpoint=${{{AppTokenName}}.{{ServicePackageName}}.connector.{{ConnectorTokenName}}.endpoint::}
+        // and read it from `config`, which holds this binding's own values. Do not use
+        // Config.getValue here: configuration is one per JVM, and when several containers
+        // share one (the in-process runner, tests) a read at this point can get another
+        // container's settings (RUMI-583).
+        // final String endpoint = config.getProperty("endpoint");
         // if (endpoint == null) {
         //     throw new SmaPermanentException("connector '{{ConnectorTokenName}}' endpoint has not been configured");
         // }

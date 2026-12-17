@@ -753,6 +753,32 @@ undefined. Note the shape of the bug: the conservative design (stay silent when
 unsure) did not help, because the validator was not unsure. It was confidently
 wrong about a whole category it had never been told about.
 
+### One JVM, one configuration: the port that was usually right (RUMI-583)
+
+The in-process runner starts every container of an app in one JVM, one after
+another. Rumi's configuration is not per container: `Config` is a static
+singleton, and `EmbeddedXVM.create` resets it for each new container. In
+production that never matters, because a deployed container has a JVM to
+itself. In the runner it means there is a moment, just after a container
+reports "startup complete", when its engine thread is still starting up while
+the next container has already replaced the configuration.
+
+The generated webservice read its HTTP port in exactly that moment, in its
+messaging-prestart handler. Most of the time it won the race and read 8188;
+about one run in five it read the next container's settings, found no port,
+and used the default 8080. On a machine with 8080 free that is invisible,
+which is how it survived until a Docker container on the dev Mac took 8080 and
+the release gate started failing in bare mode, on unchanged `develop` too. The
+lesson worth keeping: **a flaky failure that appears "after my change" needs a
+control run on the code without it before anyone debugs the change.** The
+control here failed one run in three and settled the question in minutes.
+
+The fix is Rumi's own idiom: a `@Configured` field, which the container injects
+while it loads the app, on the thread that is starting it, with its own
+configuration in effect. The gate had a second, quieter bug: on this failure it
+sent one SIGTERM and exited, leaving the runner JVM behind. It now waits and
+then kills its own process tree, never a pattern match.
+
 ## Two audiences, one template: the sample-free scaffold (RUMI-382)
 
 A scaffold is a first impression, and for most of this project's life there was
