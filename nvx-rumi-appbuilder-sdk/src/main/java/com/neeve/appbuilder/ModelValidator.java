@@ -273,7 +273,7 @@ public final class ModelValidator {
         // unresolved name would then be a guess — so record the fact and skip
         // the resolvability check entirely.
         Set<String> importedTypes = new HashSet<>();
-        boolean allImportsResolved = collectImportedTypes(root, logicalPath, importedTypes);
+        boolean allImportsResolved = collectImportedTypes(root, logicalPath, importedTypes, enums);
 
         for (Element type : childElements(root, "messages", "message")) {
             String owner = "message '" + type.getAttribute("name") + "'";
@@ -422,12 +422,15 @@ public final class ModelValidator {
 
     /**
      * Read every {@code <import model="..."/>} and add the type names it
-     * defines to {@code into}.
+     * defines to {@code into}. Its enum names also go into {@code enums}, so
+     * an imported enum is refused as a collection element just as a local one
+     * is (otherwise being in {@code into} would let it through).
      *
      * @return true only if every import was found and parsed. A false return
      *         means the caller must not treat an unresolved name as an error.
      */
-    private static boolean collectImportedTypes(Element root, Path logicalPath, Set<String> into) {
+    private static boolean collectImportedTypes(Element root, Path logicalPath, Set<String> into,
+                                                Set<String> enums) {
         Path modelsRoot = modelsRootOf(logicalPath);
         boolean allResolved = true;
         for (Element imp : directChildren(root, "import")) {
@@ -459,6 +462,7 @@ public final class ModelValidator {
                 }
                 for (Element en : childElements(importedRoot, "enumerations", "enum")) {
                     addBothForms(into, ns, en.getAttribute("name"));
+                    addBothForms(enums, ns, en.getAttribute("name"));
                 }
             } catch (Exception e) {
                 allResolved = false;

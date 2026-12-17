@@ -470,6 +470,29 @@ public class ModelValidatorTest {
         assertTrue(msg, msg.contains("which is an enum") && msg.contains("only contain entity or message types"));
     }
 
+    /** Review of #45: an imported enum is in the imported-type set, which must not let it into a collection. */
+    @Test
+    public void rejectsAnImportedEnumAsACollectionElement() throws Exception {
+        write("models/com/acme/trade/roe/messages.xml", model(ENUM_XML));
+        Path f = write("models/com/acme/trade/orders/state/state.xml",
+            "<?xml version=\"1.0\"?>\n"
+          + "<model xmlns=\"http://www.neeveresearch.com/schema/x-adml\" "
+          + "namespace=\"com.acme.trade.orders.state\" defaultFactoryId=\"2\">\n"
+          + "    <import model=\"com/acme/trade/roe/messages.xml\"/>\n"
+          + "    <factories><factory name=\"StateFactory\" id=\"2\"/></factories>\n"
+          + "    <collections>\n"
+          + "        <collection name=\"Sides\" id=\"1\" is=\"StringMap\" contains=\"Side\"/>\n"
+          + "        <collection name=\"QualifiedSides\" id=\"2\" is=\"StringMap\" "
+          + "contains=\"com.acme.trade.roe.Side\"/>\n"
+          + "    </collections>\n"
+          + "</model>\n");
+        ValidationResult r = ModelValidator.validateFile(f);
+        String all = r.getErrors().toString();
+        assertEquals(all, 2, r.getErrors().size());
+        assertTrue(all, all.contains("collection 'Sides'") && all.contains("collection 'QualifiedSides'"));
+        assertTrue(all, all.contains("which is an enum"));
+    }
+
     @Test
     public void acceptsAnArrayOfAScalar() throws Exception {
         Path f = write("messages.xml", model(
