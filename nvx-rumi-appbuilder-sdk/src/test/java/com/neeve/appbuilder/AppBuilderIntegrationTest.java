@@ -146,6 +146,34 @@ public class AppBuilderIntegrationTest {
         assertTrue("http port wired into config", config.contains("http.port"));
     }
 
+    /**
+     * RUMI-583: the webservice reads its HTTP port when the app loads, through a
+     * {@code @Configured} field, never with {@code Config.getValue} on the engine
+     * thread. Rumi's configuration is one per JVM, and when several containers share
+     * one (the in-process runner, the tests) the next container's startup replaces it
+     * while this engine is still starting, so a late read got the default port.
+     */
+    @Test
+    public void webserviceReadsItsPortWhenTheAppLoads() throws Exception {
+        TestAppFactory.addWebservice(appRoot, "gateway");
+        String main = Files.readString(AppIntrospector.resolveMainJavaFile(appRoot, "gateway"));
+        java.util.regex.Matcher configured = java.util.regex.Pattern
+            .compile("@Configured\\(property = \"([^\"]+)\", defaultValue = \"8080\"\\)\\s+private int _httpPort;")
+            .matcher(main);
+        assertTrue("the port is a @Configured field:\n" + main, configured.find());
+        assertFalse("nothing reads configuration on the engine thread", main.contains("Config.getValue"));
+        assertTrue("the HTTP server uses the injected port", main.contains("new HttpServer(_httpPort)"));
+
+        // The property is the one the container's <env> maps the per-deployment override onto.
+        String property = configured.group(1);
+        assertTrue(property, property.endsWith(".http.port"));
+        String envElement = property.substring(0, property.length() - ".http.port".length());
+        String config = Files.readString(appRoot.resolve("test-trading-system").resolve("conf/config.xml"));
+        assertTrue("config.xml maps <" + envElement + "><http><port>",
+            config.replaceAll("\\s+", "").replaceAll("<!--.*?-->", "")
+                .matches("(?s).*<" + java.util.regex.Pattern.quote(envElement) + "><http><port>[^<]+</port>.*"));
+    }
+
     @Test
     public void addingServicesAllocatesUniqueFactoryIds() throws Exception {
         TestAppFactory.addProcessor(appRoot, "order-processor");

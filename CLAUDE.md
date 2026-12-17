@@ -455,6 +455,18 @@ Rules that fail silently if broken:
 - ⚠️ **In tests, a service restarted in the same JVM on loopback stops receiving client requests**
   (RUMI-460, cause unproven). The release gate runs `RestEndpointTest` in a JVM of its own for that
   reason; do not fold it back into the shared `mvn test`.
+- ⚠️ **Generated code reads its configuration when the app LOADS, never later on the engine thread**
+  (RUMI-583). Rumi's `Config` is one per JVM, and `EmbeddedXVM.create` resets it for every container, so
+  when several containers share a JVM (the in-process runner, the tests) a read on the engine thread after
+  `start()` returns can land on the NEXT container's environment. The webservice read its HTTP port in
+  `onMessagingPrestart` and got the 8080 default about one run in five, which failed whenever something
+  else held 8080. It is now a `@Configured` field, injected during app load while the container's own
+  environment is in effect; `webserviceReadsItsPortWhenTheAppLoads` pins it. A new template setting goes
+  the same way. In production one container is one JVM, so this only bites in-process, but there it
+  bites the developer who moves a port exactly as `run-in-process.sh` tells them to.
+- **The gate's failure paths stop the runner** (RUMI-583): `stop_runner` sends SIGTERM, waits, then
+  kills the gate's own process tree. It used to send one SIGTERM and exit, leaving the runner JVM, and
+  the Maven process under it, running after a failed gate.
 
 ## The REST service listens on loopback (RUMI-532)
 
