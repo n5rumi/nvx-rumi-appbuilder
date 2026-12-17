@@ -659,7 +659,8 @@ PYEOF
     # Without it the agents' connectors refuse to start (no SDK under python3),
     # which is exactly what they should do on a host that is not an agent host.
     info "[${label}] Running the in-process runner"
-    # Teardown for the FAILURE paths (RUMI-583): the gate exits right after, so a
+    # Teardown for EVERY failure path once the runner is started (RUMI-583, and the
+    # review of #46, which found two more): the gate exits right after, so a
     # runner that ignores one SIGTERM, or Maven and the JVM under the background
     # subshell, would otherwise outlive it. Only this gate's own process tree is
     # touched, never a pattern match (see the RUMI-532 cleanup rule).
@@ -713,8 +714,10 @@ PYEOF
         stop_runner "${run_pid}" "${runner_job}"
         exit 1
     fi
-    [[ -d "${app}/test-demo-system/target/inprocess" ]] \
-        || fail "[${label}] The runner did not use its own store root (target/inprocess)"
+    if [[ ! -d "${app}/test-demo-system/target/inprocess" ]]; then
+        stop_runner "${run_pid}" "${runner_job}"
+        fail "[${label}] The runner did not use its own store root (target/inprocess)"
+    fi
     # And it must be killable: the graceful path can hang inside the engine, so
     # the runner bounds it and halts. If this times out, that bound is broken.
     kill -TERM "${run_pid}" 2>/dev/null || true
@@ -725,6 +728,7 @@ PYEOF
     done
     if (( gone == 0 )); then
         kill -9 "${run_pid}" 2>/dev/null || true
+        kill_tree "${runner_job}"
         fail "[${label}] The runner did not exit on SIGTERM -- the bounded shutdown is broken"
     fi
     info "[${label}] In-process runner started, served, and exited on SIGTERM"
