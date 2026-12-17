@@ -166,6 +166,11 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.6`.
   `type="long"`, a non-`asEmbedded` entity used as a field type, and an
   undefined type all pass. `ModelValidator`'s semantic layer covers those, and
   is conservative: it stays silent when an `<import>` could not be read.
+  Its type inventory is entities, messages, collections **and enums**
+  (`<enumerations>/<enum>`, local and imported; RUMI-582). Before that, a field
+  typed with an enum the model declared was refused as undefined. A new ADML type
+  kind has to be added to `collectTypes` **and** `collectImportedTypes`, or every
+  field of that kind is refused.
 - **`ModelValidationException` extends `IllegalStateException`**, which is what
   gives it the REST layer's 422 mapping. Do not change that hierarchy.
 - **A new mutating operation needs a test in `MutatingOperationValidityTest`.**
