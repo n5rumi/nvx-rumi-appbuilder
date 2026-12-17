@@ -636,9 +636,8 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   the in-process runner works too) runs the stub process. `verify-generated-app.sh` scaffolds two clustered
   agents and runs `AgentServiceTest` (turns, resume, refusal, stop, discovery, no orphan process) in its own JVM.
 - **Every turn ends, whatever happens** (review of #43): a stray non-JSON stdout line is skipped, not fatal;
-  the reader's exit by ANY path ends the in-flight turns; a reopened connector resets its state; the startup
-  FirstMessage ends turns a previous process left in replicated state (a failover or restart) and resets the
-  count; a request without `turnId`/`requester` is refused. Turns are keyed by **sessionId + turnId** in both the
+  a reopened connector resets its state; a request without `turnId`/`requester` is refused. (Since RUMI-559 a
+  turn a previous process left in flight is RE-DRIVEN, not ended: see below.) Turns are keyed by **sessionId + turnId** in both the
   connector and the Python process (a turn id is unique only within its session). ⚠️ **Split payloads in the
   CONNECTOR**, before the inbound message exists: Rumi refuses a string over 32767 bytes there
   ("maximum length supported by an XString"), so splitting in `Main` came too late. `established` (a turn has
@@ -647,8 +646,35 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   `scripts/agent`; `ServiceRemover` also takes `{service}-agent`; an existing ROE `Agent*` message missing a
   field is refused before anything is written; `ConfigInjector` matches a `<bus>` by name and an env variable
   by tag, so a customised shared bus is never duplicated.
-- Not here yet: the acknowledgement chain and conversation-state failover (RUMI-558/559), peer tools
-  (RUMI-560), and `add_service type=agent` in the REST/MCP docs and editors (RUMI-561).
+- **Conversations are replicated state (RUMI-558).** The process's `RumiSessionStore` is the SDK's
+  `session_store`: `append` goes through the connector into `AgentSession.transcript` (a `LongMap` of
+  `TranscriptPart`s keyed 0..n-1, an entry split across parts with `more`), and returns only on `stored`. With a
+  store set, the SDK ALWAYS resumes from it. The store ignores `project_key` (derived from the cwd, which differs
+  between members). ⚠️ Entities and collections share ONE id space in a factory.
+- **Nothing is written ahead of its store commit (RUMI-559).** Every process line carries an `ackId` and waits
+  for `{"op":"stored"}`; a turn opens with a `started` event so the request's transaction completes after one
+  store commit, not after the model's first token. The connector HOLDS the `AgentTurn`'s acknowledgement until
+  the next `AgentStored` (release held, then its own). Main acknowledges EVERY event, current turn or not, or the
+  process waits for ever.
+- **A new process is recovered the same way, whatever started it** (`recoverOnNewProcess`): the FirstMessage on a
+  new primary, or `AgentProcessRestarted` when the connector replaced a process that died (at most 3 within
+  60 s, then the binding fails). Order, in one transaction: transcripts, re-driven in-flight turns (prompt kept
+  in state, `redrive` set), then `AgentProcessReady`; the process starts no turn before `ready`. A re-sent
+  (possible duplicate) `AgentTurn` is dropped; notification `seq` lives in state so it keeps rising.
+- ⚠️ **The forced-failover test is unreliable until RUMI-584 ships** (a new primary that re-sends an in-doubt
+  outbound message stops itself: the retained copy's metadata is read-only). Don't treat a failure there as an
+  agent defect, and don't add the agent type to the Dev MCP until failover is tested on the fixed Rumi
+  (Girish, 2026-12-17).
+- **Peers (RUMI-560):** `list_peers` / `ask_peer` are in-process SDK MCP tools. An ask is an ordinary
+  `AgentRequest` with this agent as requester, in one peer session per conversation and peer
+  (`nameUUIDFromBytes(self/session/peer)`); an unknown or silent (3x broadcast) peer is refused at once, and
+  `askTimeoutMillis` stops a peer that never answers. ⚠️ The SDK's final transcript flush is shielded from
+  cancellation: on stdin EOF the process fails every pending wait AND refuses new sends, or it never exits.
+- **Configuration (RUMI-561):** `AgentEditor` (REST `GET/PUT /v1/services/{name}/agent`) edits model,
+  maxTurns, allowedTools (global env entries whose keys it reads from the connector descriptor), purpose
+  (`AGENT_PURPOSE`) and the system prompt, refusing bad values before writing. The gate configures its assistant
+  through it and a stub `whoami:` turn proves the process received the settings. Stub prompts the gate uses:
+  `slow:` `pause:` `big:` `noise:` `die-once:` `peers:` `ask:<peer>:<q>` `whoami:`.
 
 ## Key Design Decisions
 

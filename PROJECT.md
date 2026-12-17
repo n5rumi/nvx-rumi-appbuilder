@@ -779,6 +779,80 @@ configuration in effect. The gate had a second, quieter bug: on this failure it
 sent one SIGTERM and exited, leaving the runner JVM behind. It now waits and
 then kills its own process tree, never a pattern match.
 
+## Agents that outlive their own process (RUMI-558 to 561)
+
+An agent service is a Rumi microservice with a Claude agent inside it (the design is in
+`docs/design/agent-service.md`). The agent runs in a Python process that the service's connector owns,
+and that process is the fragile part: it can crash, and the primary it runs on can fail over. Four
+stories made the agent survive both, and each one taught something.
+
+### The transcript is state, not a file (RUMI-558)
+
+The Agent SDK keeps a conversation in a JSONL file on the host. After a failover the new primary is a
+different host, so that file is simply not there. The SDK has a hook for this, `session_store`:
+`append(key, entries)` and `load(key)`. Our adapter forwards every `append` through the connector into
+the session's replicated state, and returns only when the service says "stored". When a new agent
+process starts, the service pushes every stored transcript back to it, and `load` serves resumes from
+memory.
+
+Two details decided whether it worked. First, **with a session store set, the SDK always resumes from
+the store**, never from a local file, so the replicated copy is the truth. A real turn proved it: a fresh
+process with an empty config directory, given only the pushed transcript, remembered a codeword from the
+first turn. Second, **ADML has no list**: transcripts are ordered parts in a `LongMap` keyed 0, 1, 2…,
+because one entry (a tool result) can be far larger than a Rumi string.
+
+A small trap: entities and collections share one id space in a model's factory. The first build failed
+with "AgentSessions and TranscriptPart have the same type id".
+
+### Wait for "stored" before you speak again (RUMI-559)
+
+Girish's acknowledgement chain needs the agent to pause after every write until the service confirms it is
+in replicated state. So every line the process writes carries an `ackId`, and nothing more goes out until
+`stored` comes back. The connector holds the acknowledgement of the transaction that started a turn until
+the next store commit, never longer: the engine completes transactions in order, so a long hold freezes
+the whole service.
+
+A turn now opens with a tiny `started` event. Without it, the first thing the process said might be the
+model's first token, seconds later, and the held acknowledgement would stall every other session for
+those seconds.
+
+When the process dies, the connector replaces it, and the service *re-drives* the turn that was in
+flight. The prompt is kept in state for exactly this. The new process continues the conversation rather
+than starting over. The same recovery runs when a new primary takes over. A fresh process starts no turn
+until the service says `ready`, so a resumed session is never loaded before its transcript has arrived.
+
+### A failover test found a platform bug (RUMI-584)
+
+The first forced-failover test passed, then failed 2 runs in 5. On takeover, the new primary re-sends
+the outbound messages of transactions still in doubt. The copy it re-sends was deserialized from the
+replication stream, so its metadata is read-only. The send then stamps a timestamp on it, the
+stamp is refused, and the new primary stops itself. It was never an agent bug: any clustered
+state-replication service can hit it. The core developer confirmed it from the code and filed
+RUMI-584. Girish is folding it into an emergency Rumi patch.
+The lesson is in how it showed up: a test that "passes" once proves very little. Repeat it, and read the
+log of the run that failed rather than retrying.
+
+### Agents asking agents (RUMI-560)
+
+Each turn gets two in-process tools: `list_peers` and `ask_peer`. Asking is just an ordinary
+`AgentRequest` with this agent as requester, so the peer cannot tell an agent from any other caller. One
+peer session per conversation lets the peer remember what it was asked before. The failures had to be
+loud: an unknown or silent peer is refused at once, and a peer that never answers is stopped when the
+ask times out, so a tool call never hangs.
+
+A real model found the tools on its own (through tool search) and used them correctly first time.
+Running it also caught a shutdown hang. The SDK's last transcript flush is shielded from cancellation, so
+it waited for ever for a `stored` from a service that had gone. On end of input the process now fails
+every pending wait and refuses new ones.
+
+### Configure it, then prove the configuration arrived (RUMI-561)
+
+`AgentEditor` reads and updates an agent's model, turns, tools, purpose and system prompt. The model,
+turns and tools are settings on the connector's descriptor, whose env key the editor reads from the
+descriptor itself rather than assuming it. Unit tests can only show the editor wrote a file. So the
+release gate configures its assistant through the editor, and a stub `whoami` turn reports what the
+agent process actually received.
+
 ## Two audiences, one template: the sample-free scaffold (RUMI-382)
 
 A scaffold is a first impression, and for most of this project's life there was
