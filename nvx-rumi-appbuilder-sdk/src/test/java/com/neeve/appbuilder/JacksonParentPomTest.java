@@ -135,11 +135,45 @@ public class JacksonParentPomTest {
         write(pom, "<project>\n    <modelVersion>4.0.0</modelVersion>\n\n    <dependencies>\n    </dependencies>\n</project>\n");
         ServiceBuilder.ensureParentManagesJackson(pom);
         final String result = read(pom);
+        assertBomIsManagedByTheProject(result);
         assertEquals(ServiceBuilder.JACKSON_VERSION, property(result, "jackson.version"));
         assertTrue(result, Pattern.compile("<dependencyManagement>\\s*<dependencies>\\s*<!--[^>]*-->\\s*<dependency>\\s*"
                                          + "<groupId>com\\.fasterxml\\.jackson</groupId>").matcher(result).find());
         assertTrue("the managed block comes before the dependencies", result.indexOf("<dependencyManagement>")
                    < result.indexOf("\n    <dependencies>"));
+    }
+
+    @Test
+    public void anEmptyDependencyManagementIsCompletedNotSkipped() throws Exception {
+        // review of #44: the next <dependencies> after an empty <dependencyManagement/> is the project's own, where an
+        // import-scoped dependency fails the build
+        final String result = ensured("<project>\n    <modelVersion>4.0.0</modelVersion>\n    <dependencyManagement/>\n"
+            + "    <dependencies>\n        <dependency><groupId>x</groupId><artifactId>y</artifactId></dependency>\n"
+            + "    </dependencies>\n</project>\n");
+        assertBomIsManagedByTheProject(result);
+    }
+
+    @Test
+    public void aDependencyManagementWithNoDependenciesGetsThem() throws Exception {
+        final String result = ensured("<project>\n    <modelVersion>4.0.0</modelVersion>\n    <dependencyManagement>\n"
+            + "    </dependencyManagement>\n    <dependencies>\n    </dependencies>\n</project>\n");
+        assertBomIsManagedByTheProject(result);
+    }
+
+    @Test
+    public void aProfilesDependencyManagementAndAPluginsDependenciesAreNotTheProjects() throws Exception {
+        final String result = ensured("<project>\n    <modelVersion>4.0.0</modelVersion>\n    <build>\n        <plugins>\n"
+            + "            <plugin>\n                <artifactId>p</artifactId>\n                <configuration>\n"
+            + "                    <properties>\n                    </properties>\n                </configuration>\n"
+            + "                <dependencies>\n                </dependencies>\n            </plugin>\n        </plugins>\n"
+            + "    </build>\n    <profiles>\n        <profile>\n            <id>p</id>\n            <properties>\n"
+            + "            </properties>\n            <dependencyManagement>\n                <dependencies>\n"
+            + "                </dependencies>\n            </dependencyManagement>\n        </profile>\n    </profiles>\n"
+            + "    <dependencies>\n    </dependencies>\n</project>\n");
+        assertBomIsManagedByTheProject(result);
+        final org.w3c.dom.Document doc = parse(result);
+        assertEquals("jackson.version belongs to the project's properties", "project",
+                     doc.getElementsByTagName("jackson.version").item(0).getParentNode().getParentNode().getNodeName());
     }
 
     /** An app as App Builder generated it before RUMI-581: its parent pom does not mention Jackson. */
@@ -152,6 +186,38 @@ public class JacksonParentPomTest {
         assertFalse("the older-app fixture still mentions Jackson:\n" + pom, pom.contains("jackson"));
         write(parentPom, pom);
         return app;
+    }
+
+    private String ensured(final String pom) throws Exception {
+        final Path file = tmp.newFolder().toPath().resolve("pom.xml");
+        write(file, pom);
+        ServiceBuilder.ensureParentManagesJackson(file);
+        return read(file);
+    }
+
+    /** Exactly one jackson-bom, and it sits at project/dependencyManagement/dependencies/dependency. */
+    private static void assertBomIsManagedByTheProject(final String pom) throws Exception {
+        final org.w3c.dom.Document doc = parse(pom);
+        final org.w3c.dom.NodeList artifacts = doc.getElementsByTagName("artifactId");
+        int boms = 0;
+        for (int i = 0; i < artifacts.getLength(); i++) {
+            final org.w3c.dom.Node artifact = artifacts.item(i);
+            if ("jackson-bom".equals(artifact.getTextContent())) {
+                boms++;
+                final org.w3c.dom.Node dependency = artifact.getParentNode();
+                final org.w3c.dom.Node dependencies = dependency.getParentNode();
+                final org.w3c.dom.Node management = dependencies.getParentNode();
+                assertEquals(pom, "dependencies", dependencies.getNodeName());
+                assertEquals(pom, "dependencyManagement", management.getNodeName());
+                assertEquals(pom, "project", management.getParentNode().getNodeName());
+            }
+        }
+        assertEquals(pom, 1, boms);
+    }
+
+    private static org.w3c.dom.Document parse(final String xml) throws Exception {
+        return javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(new java.io.ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
     }
 
     private Path newApp() throws Exception {

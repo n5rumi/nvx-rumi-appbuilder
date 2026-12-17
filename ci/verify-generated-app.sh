@@ -376,8 +376,15 @@ check_jackson() {
     done
     if [[ -n "${xar}" ]]; then
         [[ -f "${xar}" ]] || fail "[${label}] No XAR at ${xar}"
-        local jars
-        jars="$(tar -tzf "${xar}" | grep -E '(^|/)jackson-[a-z-]+-[0-9][^/]*\.jar$' || true)"
+        # The XAR is a gzipped tar (checked 2026-12-17: `file` says gzip, jars under
+        # jars/). List it on its own line, so a listing that FAILS stops the gate
+        # with tar's message instead of reading as "no Jackson jars" through the
+        # `|| true` below (review of #44).
+        local listing jars
+        listing="$(tar -tzf "${xar}")" \
+            || fail "[${label}] Could not list ${xar} as a gzipped tar; the XAR format may have changed"
+        [[ -n "${listing}" ]] || fail "[${label}] ${xar} lists no entries"
+        jars="$(grep -E '(^|/)jackson-[a-z-]+-[0-9][^/]*\.jar$' <<<"${listing}" || true)"
         for a in core annotations databind; do
             [[ "$(grep -cE "(^|/)jackson-${a}-[0-9][^/]*\.jar\$" <<<"${jars}")" == 1 ]] \
                 || fail "[${label}] The XAR does not carry exactly one jackson-${a} jar: ${jars}"

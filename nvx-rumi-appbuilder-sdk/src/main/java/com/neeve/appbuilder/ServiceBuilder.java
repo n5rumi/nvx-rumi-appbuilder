@@ -305,44 +305,111 @@ public class ServiceBuilder {
      * every module. In an older app's parent nothing does: an agent's jackson-databind would not resolve at all,
      * and a webservice would take Jersey's 2.15.3. A BOM imported in one module would not help, since it manages
      * only that module and the -system module (what the XAR and the in-process runner run) resolves its own. So
-     * the import goes into the parent, first in its dependencyManagement, with a {@code jackson.version} property
-     * unless the parent already declares one (a developer's own pin is kept). A parent that already imports
-     * jackson-bom is left alone.
+     * the import goes into the parent, first in the PROJECT's dependencyManagement (never a profile's, and never a
+     * plugin's dependencies under build), which is created or completed if it is missing or empty, with a
+     * {@code jackson.version} property unless the parent already declares one (a developer's own pin is kept).
+     * A parent that already imports jackson-bom is left alone. Text edits, not a DOM rewrite, so the rest of the
+     * developer's pom keeps its formatting and comments.
      */
     static void ensureParentManagesJackson(Path parentPom) throws IOException {
         String pom = new String(Files.readAllBytes(parentPom), java.nio.charset.StandardCharsets.UTF_8);
         if (!pom.contains("<artifactId>jackson-bom</artifactId>")) {
-            StringBuilder out = new StringBuilder(pom);
-            int dm = pom.indexOf("<dependencyManagement>");
-            int deps = dm < 0 ? -1 : pom.indexOf("<dependencies>", dm);
-            if (deps >= 0) {
+            // <profiles> and <build> hold blocks of the same names (a profile's own dependencyManagement and
+            // properties, a plugin's dependencies, the versions plugin's <properties>): never the project's
+            List<int[]> nested = new ArrayList<>();
+            nested.addAll(regions(pom, "<profiles>", "</profiles>"));
+            nested.addAll(regions(pom, "<build>", "</build>"));
+            String withBom = withJacksonBom(pom, parentPom, nested);
+            String result = withBom;
+            if (!pom.contains("<jackson.version>")) {
+                List<int[]> nestedAfter = new ArrayList<>();
+                nestedAfter.addAll(regions(withBom, "<profiles>", "</profiles>"));
+                nestedAfter.addAll(regions(withBom, "<build>", "</build>"));
+                result = withJacksonVersion(withBom, nestedAfter);
+            }
+            Files.write(parentPom, result.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    /** The import, first in the project's own dependencyManagement, which is created or completed if needed. */
+    private static String withJacksonBom(String pom, Path parentPom, List<int[]> nested) throws IOException {
+        String result;
+        int dm = firstOutside(pom, "<dependencyManagement", nested);
+        if (dm >= 0 && pom.startsWith("<dependencyManagement/>", dm)) {
+            result = pom.substring(0, dm) + "<dependencyManagement>\n        <dependencies>\n" + JACKSON_BOM_IMPORT
+                + "\n        </dependencies>\n    </dependencyManagement>" + pom.substring(dm + "<dependencyManagement/>".length());
+        }
+        else if (dm >= 0) {
+            int dmEnd = pom.indexOf("</dependencyManagement>", dm);
+            int deps = pom.indexOf("<dependencies>", dm);
+            if (deps >= 0 && deps < dmEnd) {
                 int lineEnd = pom.indexOf('\n', deps);
-                out.insert(lineEnd + 1, JACKSON_BOM_IMPORT + "\n");
+                result = pom.substring(0, lineEnd + 1) + JACKSON_BOM_IMPORT + "\n" + pom.substring(lineEnd + 1);
             }
             else {
-                int top = pom.indexOf("\n    <dependencies>");
-                if (top < 0) {
-                    throw new IOException("Could not find where to manage Jackson in " + parentPom
-                        + ": it has no <dependencyManagement> and no <dependencies>");
-                }
-                out.insert(top + 1, "    <dependencyManagement>\n        <dependencies>\n" + JACKSON_BOM_IMPORT
-                    + "\n        </dependencies>\n    </dependencyManagement>\n\n");
+                int lineStart = pom.lastIndexOf('\n', dmEnd) + 1;
+                result = pom.substring(0, lineStart) + "        <dependencies>\n" + JACKSON_BOM_IMPORT
+                    + "\n        </dependencies>\n" + pom.substring(lineStart);
             }
-            // the property after the bom, so the bom's offsets above were taken on the unchanged text
-            if (!pom.contains("<jackson.version>")) {
-                int props = out.indexOf("<properties>");
-                if (props >= 0) {
-                    int lineEnd = out.indexOf("\n", props);
-                    out.insert(lineEnd + 1, "        <jackson.version>" + JACKSON_VERSION + "</jackson.version>\n");
-                }
-                else {
-                    int project = out.indexOf("\n", out.indexOf("<modelVersion>"));
-                    out.insert(project + 1, "    <properties>\n        <jackson.version>" + JACKSON_VERSION
-                        + "</jackson.version>\n    </properties>\n");
-                }
-            }
-            Files.write(parentPom, out.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
+        else {
+            int deps = firstOutside(pom, "<dependencies>", nested);
+            if (deps < 0) {
+                throw new IOException("Could not find where to manage Jackson in " + parentPom
+                    + ": it has no <dependencyManagement> and no <dependencies>");
+            }
+            int lineStart = pom.lastIndexOf('\n', deps) + 1;
+            result = pom.substring(0, lineStart) + "    <dependencyManagement>\n        <dependencies>\n"
+                + JACKSON_BOM_IMPORT + "\n        </dependencies>\n    </dependencyManagement>\n\n" + pom.substring(lineStart);
+        }
+        return result;
+    }
+
+    /** {@code jackson.version} in the project's own properties, which are created if there are none. */
+    private static String withJacksonVersion(String pom, List<int[]> nested) {
+        String result;
+        String property = "        <jackson.version>" + JACKSON_VERSION + "</jackson.version>\n";
+        int props = firstOutside(pom, "<properties>", nested);
+        if (props >= 0) {
+            int lineEnd = pom.indexOf('\n', props);
+            result = pom.substring(0, lineEnd + 1) + property + pom.substring(lineEnd + 1);
+        }
+        else {
+            int lineEnd = pom.indexOf('\n', pom.indexOf("<modelVersion>"));
+            result = pom.substring(0, lineEnd + 1) + "    <properties>\n" + property + "    </properties>\n"
+                + pom.substring(lineEnd + 1);
+        }
+        return result;
+    }
+
+    /** The [start, end) spans of every {@code open ... close} element in {@code text}. */
+    private static List<int[]> regions(String text, String open, String close) {
+        List<int[]> spans = new ArrayList<>();
+        int from = text.indexOf(open);
+        while (from >= 0) {
+            int end = text.indexOf(close, from);
+            int stop = end < 0 ? text.length() : end + close.length();
+            spans.add(new int[] { from, stop });
+            from = text.indexOf(open, stop);
+        }
+        return spans;
+    }
+
+    /** The first index of {@code token} that lies in none of the {@code excluded} spans, or -1. */
+    private static int firstOutside(String text, String token, List<int[]> excluded) {
+        int found = -1;
+        int at = text.indexOf(token);
+        while (at >= 0 && found < 0) {
+            boolean inside = false;
+            for (int[] span : excluded) {
+                inside |= at >= span[0] && at < span[1];
+            }
+            if (!inside) {
+                found = at;
+            }
+            at = text.indexOf(token, at + 1);
+        }
+        return found;
     }
 
     private void updateSystemModulePom(Path appRoot, ServiceParams params) throws IOException {
@@ -534,15 +601,16 @@ public class ServiceBuilder {
         // update the parent pom
         updateParentPom(appRoot, params);
 
-        // a webservice or agent declares Jackson with no version of its own: the parent manages it (RUMI-581)
-        if (params.getServiceType() == ServiceType.WEBSERVICE || params.getServiceType() == ServiceType.AGENT) {
-            ensureParentManagesJackson(appRoot.resolve("pom.xml"));
-        }
-
         // record the factory ids this service now owns into the app-global ledger
         // so they are never reused even after the service is later removed.
         // First, so a failure below cannot leave them unrecorded.
         FactoryIdCollector.recordAllocatedIds(appRoot);
+
+        // a webservice or agent declares Jackson with no version of its own: the parent manages it (RUMI-581).
+        // After the ledger, which must come first.
+        if (params.getServiceType() == ServiceType.WEBSERVICE || params.getServiceType() == ServiceType.AGENT) {
+            ensureParentManagesJackson(appRoot.resolve("pom.xml"));
+        }
 
         // a processor scaffolded with samples gets a working request-reply
         // operation, so a webservice can show calling it through a client
