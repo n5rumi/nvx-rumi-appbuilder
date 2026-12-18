@@ -501,6 +501,15 @@ Rules that fail silently if broken:
   drives the real MCP tools, then builds a model entirely through `apply_model` and compiles
   the generated app.
 
+⚠️ **Prove a gate change in the release container, not on your machine** (RUMI-595). The container
+(`ci/Dockerfile`) runs **Maven 3.8.7**; a developer Mac runs 3.9. A goal run with no lifecycle phase across a
+generated app (`mvn dependency:tree`) resolves the app's unpublished sibling modules from their `target/` under
+3.9 but only from the local repository under 3.8, so RUMI-581's Jackson check passed locally and failed the 1.0.32
+cut ("Could not find artifact com.example:test-demo-roe") after parent/sdk/rest had already deployed. It now runs
+in the same session as `package`. Reproduce as TC does: `docker build --platform linux/amd64 -t
+appbuilder-build-tools:amd64 ci`, then run the gate in it against an EMPTY scratch `.m2` (never the shared one: the
+gate installs the SDK).
+
 Neither carries a `SKIP_` flag, deliberately: skipping either lets through exactly the defect
 it exists to catch. The MCP gate is proven to gate — reintroducing the RUMI-412 scope bug
 makes it fail.

@@ -358,7 +358,11 @@ check_jackson() {
     # each module in turn, so it ends up holding the last module only (the
     # -system one) while this check claims to read them all.
     find "${app}" -name jackson-tree.txt -path '*/target/*' -delete
-    (cd "${app}" && "${MVN}" -q dependency:tree -Dincludes=com.fasterxml.jackson.core \
+    # In the SAME session as `package` (RUMI-595): dependency:tree on its own asks Maven to resolve the app's sibling
+    # modules, built but never installed. Maven 3.9 finds them in their target/; Maven 3.8, which the release
+    # container runs (ci/Dockerfile), looks only in the local repository and fails ("Could not find artifact
+    # com.example:test-demo-roe"). It passed on a developer's machine and failed the 1.0.32 cut.
+    (cd "${app}" && "${MVN}" -q -DskipTests package dependency:tree -Dincludes=com.fasterxml.jackson.core \
         -DoutputFile=target/jackson-tree.txt > "${WORK_DIR}/${label}-jackson-tree.log" 2>&1) \
         || fail "[${label}] Could not read the generated app's dependency tree; see ${WORK_DIR}/${label}-jackson-tree.log"
     find "${app}" -name jackson-tree.txt -path '*/target/*' -exec cat {} + > "${tree}"
