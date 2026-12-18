@@ -15,11 +15,16 @@ import com.neeve.trace.Tracer;
 
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentBroadcastTick;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessEvent;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentStored;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptAppend;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptSeed;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurn;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
 import {{AppPackageName}}.{{ServicePackageName}}.state.AgentPeer;
 import {{AppPackageName}}.{{ServicePackageName}}.state.AgentSession;
+import {{AppPackageName}}.{{ServicePackageName}}.state.AgentTranscript;
 import {{AppPackageName}}.{{ServicePackageName}}.state.Repository;
+import {{AppPackageName}}.{{ServicePackageName}}.state.TranscriptPart;
 import {{AppPackageName}}.roe.AgentBroadcast;
 import {{AppPackageName}}.roe.AgentNotification;
 import {{AppPackageName}}.roe.AgentReply;
@@ -41,11 +46,15 @@ import {{AppPackageName}}.roe.AgentStop;
  * <li><b>Turn rules.</b> One turn per session at a time; at most {@link #MAX_ACTIVE_TURNS} turns at once;
  *     the session id must be a UUID (it IS the Agent SDK's session id); every way a turn ends produces an
  *     {@code AgentReply}: {@code ok}, {@code error}, {@code stopped}, {@code busy} or {@code invalid}.</li>
+ * <li><b>Conversations survive a failover</b> (RUMI-558). Every transcript entry the Agent SDK writes is
+ *     forwarded by the process's session store into {@code transcript}, replicated like any other state, and the
+ *     store's {@code append} returns only once it is stored. The FirstMessage pushes every stored transcript to the
+ *     fresh agent process, so a new primary's agent resumes each conversation where it left off.</li>
  * <li><b>Discovery.</b> Every {@link #BROADCAST_INTERVAL_MILLIS} the agent announces its name and
  *     {@link #AGENT_PURPOSE} on {@code agent-broadcast}, armed from the FirstMessage so a new primary
  *     re-arms it after a failover, and records the peers it hears from in {@code peers}.</li>
  * </ul>
- * Sessions, active turns and peers live in replicated state.
+ * Sessions, their transcripts, active turns and peers live in replicated state.
  */
 @AppHAPolicy(value = AepEngine.HAPolicy.StateReplication)
 public class Main {
@@ -82,7 +91,10 @@ public class Main {
         _messageSender = messageSender;
     }
 
-    /** FirstMessage: runs whenever messaging starts, on a new primary after a failover too. */
+    /**
+     * FirstMessage: runs whenever messaging starts, on a new primary after a failover too. It is the first message
+     * this engine processes, so what its handler sends the agent process arrives before any request's turn.
+     */
     @EventHandler
     public void onMessagingPrestart(final AepMessagingPrestartEvent event) {
         final AgentBroadcastTick tick = AgentBroadcastTick.create();
@@ -95,6 +107,7 @@ public class Main {
     public void onAgentBroadcastTick(final AgentBroadcastTick tick, final Repository repository) {
         if (tick.getStartup()) {
             endTurnsFromAPreviousProcess(repository);
+            pushTranscripts(repository);
         }
         final AgentBroadcast broadcast = AgentBroadcast.create();
         broadcast.setSenderName(AGENT_NAME);
@@ -120,6 +133,63 @@ public class Main {
             }
         }
         repository.setActiveTurns(0);
+    }
+
+    /**
+     * Pushes every stored conversation to the agent process that has just started, in the order it was stored, for
+     * its session store to load when a session is resumed (RUMI-558). This runs in the FirstMessage's transaction,
+     * so the process has every transcript before it sees any request. An entry left incomplete by a failover in the
+     * middle of storing it is dropped first: its append never returned, so the old process never relied on it.
+     */
+    private void pushTranscripts(final Repository repository) {
+        for (AgentSession session : repository.getSessions().values()) {
+            long parts = session.getTranscriptParts();
+            if (parts > 0) {
+                final AgentTranscript transcript = session.getTranscript();
+                while (parts > 0 && transcript.get(parts - 1).getMore()) {
+                    transcript.remove(parts - 1);
+                    parts--;
+                }
+                session.setTranscriptParts(parts);
+                for (long index = 0; index < parts; index++) {
+                    final TranscriptPart part = transcript.get(index);
+                    final AgentTranscriptSeed seed = AgentTranscriptSeed.create();
+                    seed.setSessionId(session.getSessionId());
+                    seed.setSubpath(part.getSubpath());
+                    seed.setData(part.getData());
+                    seed.setMore(part.getMore());
+                    _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, seed);
+                }
+            }
+        }
+    }
+
+    /**
+     * One part of a transcript append from the agent process's session store (RUMI-558). Each part is stored in its
+     * own transaction; the batch's last part answers the process with {@code AgentStored}, which reaches the connector
+     * only once this transaction, and so every earlier part, is replicated.
+     */
+    @EventHandler
+    public void onAgentTranscriptAppend(final AgentTranscriptAppend append, final Repository repository) {
+        AgentSession session = repository.getSessions().get(append.getSessionId());
+        if (session == null) {
+            session = AgentSession.create();
+            session.setSessionId(append.getSessionId());
+            repository.getSessions().put(append.getSessionId(), session);
+        }
+        final TranscriptPart part = TranscriptPart.create();
+        part.setSubpath(append.getSubpath());
+        part.setData(append.getData());
+        part.setMore(append.getMore());
+        final long index = session.getTranscriptParts();
+        session.getTranscript().put(index, part);
+        session.setTranscriptParts(index + 1);
+        if (append.getLast()) {
+            final AgentStored stored = AgentStored.create();
+            stored.setSessionId(append.getSessionId());
+            stored.setAppendId(append.getAppendId());
+            _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, stored);
+        }
     }
 
     @EventHandler

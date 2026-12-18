@@ -35,6 +35,28 @@
             <!-- True on the FirstMessage: the turns recorded in state belong to an agent process that is gone. -->
             <field name="startup" type="Boolean" id="2"/>
         </message>
+        <!-- RUMI-558, from the agent process: one part of a batch of transcript entries the Agent SDK's session store
+             was asked to append. The batch's last part has last = true; storing it answers the process with AgentStored. -->
+        <message name="AgentTranscriptAppend" id="5">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="subpath" type="String" id="2"/>
+            <field name="appendId" type="Long" id="3"/>
+            <field name="data" type="String" id="4"/>
+            <field name="more" type="Boolean" id="5"/>
+            <field name="last" type="Boolean" id="6"/>
+        </message>
+        <!-- To the agent process: the append is in replicated state, so the session store's append() may return. -->
+        <message name="AgentStored" id="6">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="appendId" type="Long" id="2"/>
+        </message>
+        <!-- To a new agent process, from the FirstMessage: one stored transcript part, pushed back in order. -->
+        <message name="AgentTranscriptSeed" id="7">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="subpath" type="String" id="2"/>
+            <field name="data" type="String" id="3"/>
+            <field name="more" type="Boolean" id="4"/>
+        </message>
     </messages>
 
     <entities>

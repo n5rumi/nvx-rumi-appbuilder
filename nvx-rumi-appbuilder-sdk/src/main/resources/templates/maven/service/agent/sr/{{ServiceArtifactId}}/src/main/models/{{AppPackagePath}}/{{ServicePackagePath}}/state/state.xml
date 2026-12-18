@@ -21,6 +21,10 @@
             <field name="turns" type="Integer" id="4"/>
             <!-- True once a turn has completed, so the Agent SDK session exists and later turns resume it. -->
             <field name="established" type="Boolean" id="5"/>
+            <!-- The conversation's transcript (RUMI-558): the Agent SDK's session_store entries, in order, as
+                 parts no longer than one Rumi string. A new primary pushes it to its fresh agent process. -->
+            <field name="transcript" type="AgentTranscript" id="6"/>
+            <field name="transcriptParts" type="Long" id="7"/>
         </entity>
         <!-- One per peer agent, from its AgentBroadcast. -->
         <entity name="AgentPeer" id="3">
@@ -28,10 +32,21 @@
             <field name="purpose" type="String" id="2"/>
             <field name="lastSeenMillis" type="Long" id="3"/>
         </entity>
+        <!-- One piece of one transcript entry (a JSON line of the Agent SDK's transcript). An entry longer than
+             one Rumi string spans several parts: each but its last has more = true. -->
+        <entity name="TranscriptPart" id="6">
+            <!-- The SDK's subpath: empty for the main transcript, "subagents/agent-..." for a subagent's. -->
+            <field name="subpath" type="String" id="1"/>
+            <field name="data" type="String" id="2"/>
+            <field name="more" type="Boolean" id="3"/>
+        </entity>
     </entities>
 
     <collections>
         <collection name="AgentSessions" is="StringMap" contains="AgentSession" id="4"/>
         <collection name="AgentPeers" is="StringMap" contains="AgentPeer" id="5"/>
+        <!-- Keyed 0, 1, 2, ... in the order the parts were stored (ADML has no list). Entities and collections
+             share one id space. -->
+        <collection name="AgentTranscript" is="LongMap" contains="TranscriptPart" id="7"/>
     </collections>
 </model>
