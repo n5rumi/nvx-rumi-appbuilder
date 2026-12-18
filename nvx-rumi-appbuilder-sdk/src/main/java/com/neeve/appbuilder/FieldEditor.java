@@ -265,7 +265,9 @@ public final class FieldEditor {
     static Path resolveModelFile(Path appRoot, String serviceName, ModelScope scope) throws IOException {
         switch (scope) {
             case SERVICE_MESSAGES: return AppIntrospector.resolveMessagesXmlFile(appRoot, serviceName);
-            case SERVICE_STATE:    return AppIntrospector.resolveStateXmlFile(appRoot, serviceName);
+            case SERVICE_STATE:
+                AppIntrospector.refuseStateModelIfEventSourced(appRoot, serviceName);
+                return AppIntrospector.resolveStateXmlFile(appRoot, serviceName);
             case ROE_MESSAGES:     return AppIntrospector.resolveRoeMessagesXmlFile(appRoot);
             default: throw new IllegalArgumentException("unknown model scope: " + scope);
         }

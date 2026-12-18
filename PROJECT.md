@@ -112,6 +112,11 @@ and returns a structured change set.
 > **webservice** (stateful + clusterable with an embedded HTTP server that talks
 > to the engine via `injectRequestAndWaitForReply`, modelled on nvx-accounts).
 > The REST/MCP layers take the type as a parameter to a single add operation.
+>
+> A processor or webservice also takes an **HA model**: `STATE_REPLICATION` (state modelled in
+> `state.xml`, changes replicated by Rumi) or `EVENT_SOURCING` (state in plain Java fields,
+> rebuilt by replaying the replicated inbound messages; RUMI-597). See "The template that was
+> advertised for twenty months" below.
 
 ### Message handler operations *(new — not in CLI today)*
 
@@ -863,6 +868,34 @@ turns and tools are settings on the connector's descriptor, whose env key the ed
 descriptor itself rather than assuming it. Unit tests can only show the editor wrote a file. So the
 release gate configures its assistant through the editor, and a stub `whoami` turn reports what the
 agent process actually received.
+
+## The template that was advertised for twenty months (RUMI-597)
+
+In April 2025 the service builder gained an enum with two values, `STATE_REPLICATION("sr")` and
+`EVENT_SOURCING("es")`, in the same commit that added the first and only template, `processor/sr`.
+The short name is a folder name: ask for event sourcing and the builder goes looking for
+`templates/maven/service/processor/es`. Nobody ever created it. For twenty months every surface
+offered the choice (the SDK, the REST service, the Dev MCP's docstring, the CLI's help), and
+choosing it ended in an `InternalError` from inside the SDK, which REST returned as a 500. The
+CLI developer found it in December 2026 by simply trying it. Even the person who wrote the enum
+remembered an `es` template existing; what existed was its name.
+
+The lesson is the same one this repo keeps relearning in different costumes: **an option is a
+promise, and a promise nobody exercises is a rumour.** No test ever asked for `EVENT_SOURCING`,
+so nothing could notice that the promise was empty. The fix came in two halves, and the second
+matters more: the templates, and an app in the release gate that *runs* them.
+
+Building it surfaced the subtler bug. The builder recognised a processor by its `state.xml`, and
+an event-sourced processor has none, so the moment the template existed, the builder would have
+listed the new service as a **driver**. Identity-by-side-effect is fragile: the file was a
+property *most* processors happened to have, not the thing that makes a processor a processor.
+The class's `@AppHAPolicy` is that thing, so that is what is read now.
+
+And the proof had to be the model itself, not just "it boots". Event sourcing replicates the
+messages rather than the state, so the gate runs the ledger as a primary and a backup, sends it
+calls, and then reads the **backup's** own plain-Java counter. If it matches the primary's, the
+backup got there the only way it can: by processing the same messages in the same order. One
+assertion carries the whole idea.
 
 ## Two audiences, one template: the sample-free scaffold (RUMI-382)
 

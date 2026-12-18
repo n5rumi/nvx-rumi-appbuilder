@@ -153,6 +153,13 @@ commands first (`service-client add`, then `rest-endpoint add`). **Sample-rich o
 stripping the samples is most likely to break — that Jersey still stands up a resource whose
 only remaining method is the liveness probe.
 
+**EventSourcingTest** — the event-sourced HA model (RUMI-597). Needs its own app, which
+`Build.java` builds with the `event-sourcing` argument: a clustered event-sourced `ledger`
+processor and an event-sourced `gateway`, with a builder-added `lookupAccount` operation,
+handler and client. Boots the ledger as a primary and a backup, calls `GET /accounts/{id}`, and
+with `-Dexpect.samples=true` both sample echoes, then requires the BACKUP's own `_echoCount` to
+equal the primary's (it gets there only by processing the replicated messages). Both modes; own JVM.
+
 **SystemBootTest** — broad: boot all four service types + the snapped connector together and
 assert each engine started. Mode-agnostic; run it either way.
 

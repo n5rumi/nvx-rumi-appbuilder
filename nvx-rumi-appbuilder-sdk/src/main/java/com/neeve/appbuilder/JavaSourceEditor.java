@@ -455,10 +455,53 @@ public final class JavaSourceEditor {
 
     /** The {@code @AppHAPolicy} value, read as an expression, names {@code StateReplication}. */
     private static boolean isStateReplicated(ClassOrInterfaceDeclaration clazz) {
+        return "StateReplication".equals(haPolicyOf(clazz));
+    }
+
+    /**
+     * The policy a class's {@code @AppHAPolicy} names ({@code StateReplication}, {@code EventSourcing}), read as an
+     * expression, or null when the class carries no such annotation (a driver, a connector) or names no policy.
+     */
+    static String haPolicyOf(ClassOrInterfaceDeclaration clazz) {
         return clazz.getAnnotations().stream()
             .filter(a -> a.getNameAsString().endsWith("AppHAPolicy"))
             .map(JavaSourceEditor::annotationValue)
-            .anyMatch(v -> v != null && "StateReplication".equals(lastNameOf(v)));
+            .filter(v -> v != null)
+            .map(JavaSourceEditor::lastNameOf)
+            .filter(v -> v != null)
+            .findFirst()
+            .orElse(null);
+    }
+
+    /** The annotation text a file that does not parse is read with: {@code @AppHAPolicy(value = AepEngine.HAPolicy.X)}. */
+    private static final java.util.regex.Pattern HA_POLICY_TEXT = java.util.regex.Pattern.compile(
+        "@(?:[\\w.]+\\.)?AppHAPolicy\\s*\\(\\s*(?:value\\s*=\\s*)?(?:[\\w.]+\\.)?(\\w+)\\s*\\)");
+
+    /**
+     * The HA policy a service's {@code Main.java} declares (see {@link #haPolicyOf(ClassOrInterfaceDeclaration)}), or
+     * null when it declares none or the file does not exist. A file that does not parse (a developer mid-edit) is read
+     * as text instead, so a service with a syntax error is not taken for a different type of service.
+     */
+    static String haPolicyOf(Path mainJava) throws IOException {
+        String policy = null;
+        if (Files.exists(mainJava)) {
+            final String source = new String(Files.readAllBytes(mainJava), StandardCharsets.UTF_8);
+            ClassOrInterfaceDeclaration clazz = null;
+            boolean parsed = false;
+            try {
+                clazz = primaryClass(StaticJavaParser.parse(source));
+                parsed = true;
+            } catch (Exception unparseable) {
+                parsed = false;
+            }
+            if (parsed) {
+                policy = clazz == null ? null : haPolicyOf(clazz);
+            } else {
+                final java.util.regex.Matcher m = HA_POLICY_TEXT.matcher(source);
+                policy = m.find() ? m.group(1) : null;
+            }
+        }
+        return policy;
     }
 
     private static Expression annotationValue(AnnotationExpr a) {

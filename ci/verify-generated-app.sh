@@ -157,6 +157,7 @@ import com.neeve.appbuilder.FieldEditor;
 import com.neeve.appbuilder.JavaSourceEditor;
 import com.neeve.appbuilder.MessageEditor;
 import com.neeve.appbuilder.RestEndpointEditor;
+import com.neeve.appbuilder.ServiceBuilder.ServiceHAModel;
 import com.neeve.appbuilder.ServiceClientEditor;
 import com.neeve.appbuilder.model.FieldDef;
 import com.neeve.appbuilder.test.TestAppFactory;
@@ -171,7 +172,7 @@ import java.util.Map;
  * Scaffolds the system the release is verified against. Uses only builder
  * operations, so what runs is what a user would get.
  *
- * <p>args: <parentDir> <rumiVersion> <includeSamples> [webservice-only]. The services are added
+ * <p>args: <parentDir> <rumiVersion> <includeSamples> [webservice-only | event-sourcing]. The services are added
  * with no per-service sample setting on purpose: the mode is recorded in the
  * app's .rumi and inherited, and that inheritance is itself part of what this
  * gate proves.
@@ -194,6 +195,13 @@ public class Build {
         // services declared jackson-databind directly and Maven takes the nearest declaration.
         if (args.length > 3 && args[3].equals("webservice-only")) {
             TestAppFactory.addWebservice(app, "gateway");
+            System.out.println(app);
+            return;
+        }
+
+        // RUMI-597: an event-sourced app. EventSourcingTest runs the ledger as a primary and a backup.
+        if (args.length > 3 && args[3].equals("event-sourcing")) {
+            buildEventSourced(app, includeSamples);
             System.out.println(app);
             return;
         }
@@ -286,6 +294,55 @@ public class Build {
         addJsonProbe(app);
 
         System.out.println(app);
+    }
+
+    /**
+     * RUMI-597: a clustered event-sourced processor and an event-sourced webservice. In both modes the processor gets
+     * a request-reply operation and a handler added by the builder (which must take the message only), and the
+     * webservice calls it through its client. With samples, the webservice also exposes both sample echoes: its own,
+     * by injection, and the processor's, through the client; each counts in plain Java state.
+     */
+    static void buildEventSourced(Path app, boolean includeSamples) throws Exception {
+        TestAppFactory.addProcessor(app, "ledger", ServiceHAModel.EVENT_SOURCING, true, 1);
+        TestAppFactory.addWebservice(app, "gateway", ServiceHAModel.EVENT_SOURCING, false);
+        MessageEditor.addMessage(app, "ledger", FieldEditor.ModelScope.ROE_MESSAGES,
+            "LookupAccountRequest", List.of(new FieldDef("accountId", "String", Map.of())), false);
+        MessageEditor.addMessage(app, "ledger", FieldEditor.ModelScope.ROE_MESSAGES,
+            "LookupAccountReply", List.of(new FieldDef("accountId", "String", Map.of()),
+                                          new FieldDef("status", "String", Map.of())), false);
+        ApiOperationEditor.addOperation(app, "ledger", "lookupAccount", "LookupAccountRequest", "LookupAccountReply", false);
+        JavaSourceEditor.addHandler(app, "ledger", "onLookupAccountRequest", "LookupAccountRequest",
+            "final LookupAccountReply reply = LookupAccountReply.create();\n"
+          + "reply.setAccountId(message.getAccountId());\n"
+          + "reply.setStatus(\"OPEN\");\n"
+          + "_messageSender.sendReply(message, reply);", false);
+        ServiceClientEditor.addServiceClient(app, "gateway", "ledger", false);
+        RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/accounts/{accountId}",
+            "final com.example.demo.roe.LookupAccountRequest request = RestJson.read(uri, null, "
+          + "com.example.demo.roe.LookupAccountRequest.create());\n"
+          + "try {\n"
+          + "    return RestJson.reply(LedgerClient.get().lookupAccount(request));\n"
+          + "} catch (com.neeve.client.EClientException e) {\n"
+          + "    return RestJson.clientFailure(e);\n"
+          + "}", List.of(), false);
+        if (includeSamples) {
+            RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/gateway/echo",
+                "final com.example.demo.gateway.messages.EchoRequest request =\n"
+              + "    RestJson.read(uri, null, com.example.demo.gateway.messages.EchoRequest.create());\n"
+              + "final com.example.demo.gateway.messages.EchoResponse response =\n"
+              + "    _engineProvider.getEngine().injectRequestAndWaitForReply(request, 30000);\n"
+              + "return response != null ? RestJson.reply(response)\n"
+              + "                        : RestJson.error(Response.Status.GATEWAY_TIMEOUT, \"no reply in time\");",
+                List.of(), false);
+            RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/ledger/echo",
+                "final com.example.demo.roe.LedgerEchoRequest request =\n"
+              + "    RestJson.read(uri, null, com.example.demo.roe.LedgerEchoRequest.create());\n"
+              + "try {\n"
+              + "    return RestJson.reply(LedgerClient.get().echo(request));\n"
+              + "} catch (com.neeve.client.EClientException e) {\n"
+              + "    return RestJson.clientFailure(e);\n"
+              + "}", List.of(), false);
+        }
     }
 
     /**
@@ -810,6 +867,50 @@ web_only_app="$("${JAVA_HOME}/bin/java" -cp "${CP}:${WORK_DIR}" Build \
 (cd "${web_only_app}" && "${MVN}" package -DskipTests > "${WEB_ONLY_DIR}/package.log" 2>&1) \
     || fail "[webservice-only] The app failed to package; see ${WEB_ONLY_DIR}/package.log"
 check_jackson webservice-only "${web_only_app}" "${web_only_app}/test-demo-system/target/test-demo-system-1.0.0-SNAPSHOT.xar"
+
+# ---- RUMI-597: an event-sourced app, in both modes ----------------------------
+# Event sourcing is the quickstart's other HA model, and its templates are a
+# different tree (service/*/es, config/*/es): no state model, no state factory,
+# state in plain Java fields. Nothing above touches them. EventSourcingTest runs
+# the ledger as a primary and a backup and calls it through the webservice; with
+# samples it also proves the backup's own count matches the primary's, which
+# only replaying the replicated messages can produce. Its own JVM (RUMI-460).
+verify_event_sourcing() {
+    local label="event-sourcing-$1"
+    local include_samples="$2"
+    local out_dir="${WORK_DIR}/out-${label}"
+    info "[${label}] Scaffolding an event-sourced app"
+    mkdir -p "${out_dir}"
+    local app
+    app="$("${JAVA_HOME}/bin/java" -cp "${CP}:${WORK_DIR}" Build \
+        "${out_dir}" "${RUMI_VERSION}" "${include_samples}" event-sourcing | tail -1)"
+    [[ -d "${app}" ]] || fail "[${label}] Scaffolding did not produce an app at '${app}'"
+    local test_dir="${app}/test-demo-system/src/test/java/com/example/demo"
+    mkdir -p "${test_dir}"
+    cp "${EXAMPLES}/EventSourcingTest.java" "${test_dir}/" || fail "[${label}] Could not stage EventSourcingTest"
+    info "[${label}] Building and running the event-sourced services"
+    if ! (cd "${app}" && "${MVN}" test -Dtest=EventSourcingTest -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dexpect.samples="${include_samples}" 2>&1 | tee "${out_dir}/EventSourcingTest.log"); then
+        echo >&2
+        echo "!! [${label}] EventSourcingTest failed: see ${out_dir}/EventSourcingTest.log" >&2
+        echo "!! Inspect the app at: ${app}" >&2
+        exit 1
+    fi
+    # Required to have RUN and passed, as for the own-JVM tests above (RUMI-464: through strip_ansi).
+    grep -qE "Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0, .* in com\.example\.demo\.EventSourcingTest[[:space:]]*\$" \
+            <(strip_ansi "${out_dir}/EventSourcingTest.log") \
+        || fail "[${label}] EventSourcingTest did not run and pass; see ${out_dir}/EventSourcingTest.log"
+    (cd "${app}" && "${MVN}" package -DskipTests > "${out_dir}/package.log" 2>&1) \
+        || fail "[${label}] The event-sourced app failed to package; see ${out_dir}/package.log"
+    info "[${label}] Event-sourced processor and webservice built, ran and replicated"
+}
+
+for mode in ${MODES:-samples bare}; do
+    case "${mode}" in
+        samples) verify_event_sourcing samples true ;;
+        bare)    verify_event_sourcing bare    false ;;
+    esac
+done
 
 info "Generated apps built and ran cleanly against Rumi ${RUMI_VERSION} in every scaffold mode"
 

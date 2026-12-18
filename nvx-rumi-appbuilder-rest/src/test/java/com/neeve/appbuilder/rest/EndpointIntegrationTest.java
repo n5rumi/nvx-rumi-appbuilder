@@ -141,6 +141,28 @@ public class EndpointIntegrationTest {
     }
 
     @Test
+    public void anEventSourcedServiceIsAddedReportsItsModelAndRefusesStateEdits() throws Exception {
+        // RUMI-597: EVENT_SOURCING used to fail with a 500 (no template); now it scaffolds, and the service reports it.
+        HttpResponse<String> added = post("/v1/services?app_root=" + enc(appRoot),
+            "{\"name\":\"ledger\",\"type\":\"processor\",\"haModel\":\"EventSourcing\",\"clustered\":true}");
+        assertEquals("POST event-sourced processor: " + added.body(), 200, added.statusCode());
+        assertTrue(added.body(), added.body().contains("\"type\":\"PROCESSOR\"") && added.body().contains("\"haModel\":\"EVENT_SOURCING\""));
+        HttpResponse<String> orders = post("/v1/services?app_root=" + enc(appRoot), "{\"name\":\"orders\",\"type\":\"processor\"}");
+        assertTrue(orders.body(), orders.body().contains("\"haModel\":\"STATE_REPLICATION\""));
+        HttpResponse<String> feeder = post("/v1/services?app_root=" + enc(appRoot), "{\"name\":\"feeder\",\"type\":\"driver\"}");
+        assertFalse("a driver has no HA model: " + feeder.body(), feeder.body().contains("haModel"));
+
+        HttpResponse<String> read = get("/v1/services/ledger?app_root=" + enc(appRoot));
+        assertEquals(read.body(), 200, read.statusCode());
+        assertTrue(read.body(), read.body().contains("\"haModel\":\"EVENT_SOURCING\""));
+
+        HttpResponse<String> entity = post("/v1/services/ledger/state-entities?app_root=" + enc(appRoot),
+            "{\"name\":\"Account\",\"fields\":[{\"name\":\"id\",\"type\":\"String\"}]}");
+        assertEquals("a state entity on an event-sourced service is a client error: " + entity.body(), 400, entity.statusCode());
+        assertTrue(entity.body(), entity.body().contains("event-sourced"));
+    }
+
+    @Test
     public void agentService_addReadUpdate_andRefusals() throws Exception {
         // RUMI-561: an agent is added like any other service, and its configuration read and updated.
         HttpResponse<String> added = post("/v1/services?app_root=" + enc(appRoot),

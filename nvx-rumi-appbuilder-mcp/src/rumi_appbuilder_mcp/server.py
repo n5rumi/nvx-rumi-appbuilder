@@ -237,6 +237,15 @@ def build_server(base_url: str | None = None) -> FastMCP:
     ) -> dict[str, Any]:
         """Scaffold a new service. Type is processor|driver|connector|webservice|agent. ha_model is STATE_REPLICATION or EVENT_SOURCING. ha_model and clustered/partitions apply to the clusterable types (processor, webservice, agent).
 
+        The two HA models keep state differently. STATE_REPLICATION (the default): state is modelled in the
+        service's state.xml, Rumi replicates its changes, and each handler receives the state root as its second
+        parameter. EVENT_SOURCING (processor and webservice only): state is plain Java, the fields of the service's
+        Main.java, and Rumi replicates the inbound messages instead, so a backup and a restarted member rebuild the
+        state by processing them again. Such a service has no state model (the state-entity, state-field and
+        collection tools refuse it), its handlers take the message only, and they must be deterministic: no clock
+        (use the engine's getEngineTime()), no random numbers, no environment, files, databases or calls out; read
+        those outside the handler and put the value in the message. get_service reports each service's haModel.
+
         An agent is an AI agent (the Claude Agent SDK) driven by Rumi messages: other services and agents send
         it AgentRequest messages addressed by its name, and it answers with AgentNotification and AgentReply. It
         is state replication with one partition (clustered gives it a backup that takes over, conversations

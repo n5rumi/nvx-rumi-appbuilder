@@ -227,6 +227,10 @@ public final class AppIntrospector {
      *   <li>Else if a {@code connector} subpackage exists alongside the
      *       service's top-level {@code Main.java}, it's a
      *       {@link ServiceBuilder.ServiceType#CONNECTOR CONNECTOR}.
+     *   <li>Else if its {@code Main.java} carries an {@code @AppHAPolicy}, it's
+     *       a {@link ServiceBuilder.ServiceType#PROCESSOR PROCESSOR}: an
+     *       event-sourced one, which has no state model (RUMI-597). Drivers and
+     *       connectors carry no HA policy.
      *   <li>Otherwise it's a {@link ServiceBuilder.ServiceType#DRIVER DRIVER}.
      * </ul>
      *
@@ -247,21 +251,65 @@ public final class AppIntrospector {
             throw new IllegalArgumentException(
                 "service '" + serviceName + "' not found under " + appRoot + " (expected module dir: " + moduleDir + ")");
         }
+        final Path mainJava = resolveMainJavaFile(appRoot, serviceName);
+        final ServiceBuilder.ServiceType type;
         if (Files.exists(resolveHttpServerJavaFile(appRoot, serviceName))) {
-            return ServiceBuilder.ServiceType.WEBSERVICE;
+            type = ServiceBuilder.ServiceType.WEBSERVICE;
         }
         // Before the processor check: an agent service also has a state model.
-        if (Files.exists(moduleDir.resolve(AGENT_PROCESS_RESOURCE))) {
-            return ServiceBuilder.ServiceType.AGENT;
+        else if (Files.exists(moduleDir.resolve(AGENT_PROCESS_RESOURCE))) {
+            type = ServiceBuilder.ServiceType.AGENT;
         }
-        if (Files.exists(resolveStateXmlFile(appRoot, serviceName))) {
-            return ServiceBuilder.ServiceType.PROCESSOR;
+        else if (Files.exists(resolveStateXmlFile(appRoot, serviceName))) {
+            type = ServiceBuilder.ServiceType.PROCESSOR;
         }
-        Path mainJava = resolveMainJavaFile(appRoot, serviceName);
-        if (Files.isDirectory(mainJava.getParent().resolve("connector"))) {
-            return ServiceBuilder.ServiceType.CONNECTOR;
+        else if (Files.isDirectory(mainJava.getParent().resolve("connector"))) {
+            type = ServiceBuilder.ServiceType.CONNECTOR;
         }
-        return ServiceBuilder.ServiceType.DRIVER;
+        // RUMI-597: an event-sourced processor has no state model; its HA policy is what marks it.
+        else if (JavaSourceEditor.haPolicyOf(mainJava) != null) {
+            type = ServiceBuilder.ServiceType.PROCESSOR;
+        }
+        else {
+            type = ServiceBuilder.ServiceType.DRIVER;
+        }
+        return type;
+    }
+
+    /**
+     * The HA model of a clustered service type (processor, webservice, agent), read from the {@code @AppHAPolicy} on
+     * its {@code Main.java}: {@code EventSourcing} is {@link ServiceBuilder.ServiceHAModel#EVENT_SOURCING}, and anything
+     * else, an absent annotation included, is {@link ServiceBuilder.ServiceHAModel#STATE_REPLICATION}, Rumi's default.
+     * Null for a driver or a connector, which have none (RUMI-597).
+     */
+    public static ServiceBuilder.ServiceHAModel resolveServiceHAModel(Path appRoot, String serviceName) throws IOException {
+        ServiceBuilder.ServiceHAModel model = null;
+        if (resolveServiceType(appRoot, serviceName).isClusterable()) {
+            model = "EventSourcing".equals(JavaSourceEditor.haPolicyOf(resolveMainJavaFile(appRoot, serviceName)))
+                ? ServiceBuilder.ServiceHAModel.EVENT_SOURCING
+                : ServiceBuilder.ServiceHAModel.STATE_REPLICATION;
+        }
+        return model;
+    }
+
+    /**
+     * Refuse a state-model operation on an event-sourced service, which has no state model, with an error that says
+     * why and where its state lives instead. Without it the caller got "state.xml not found ... (is this a processor
+     * service?)" for a service that IS a processor (RUMI-597). Does nothing for any other service.
+     */
+    static void refuseStateModelIfEventSourced(Path appRoot, String serviceName) throws IOException {
+        // Only a service that exists: anything else keeps the error it had before (a missing state.xml).
+        if (Files.isDirectory(resolveServiceModuleDir(appRoot, serviceName))
+            && !Files.exists(resolveStateXmlFile(appRoot, serviceName)) && isEventSourced(appRoot, serviceName)) {
+            throw new IllegalArgumentException("service '" + serviceName + "' is event-sourced, so it has no state model: "
+                + "its state is plain Java, the fields of its Main.java, which its handlers change deterministically. "
+                + "State entities, state fields and collections belong to state-replicated services.");
+        }
+    }
+
+    /** True when the service is event-sourced: its state is plain Java in {@code Main.java}, with no state model. */
+    public static boolean isEventSourced(Path appRoot, String serviceName) throws IOException {
+        return resolveServiceHAModel(appRoot, serviceName) == ServiceBuilder.ServiceHAModel.EVENT_SOURCING;
     }
 
     // --- internal -----------------------------------------------------
