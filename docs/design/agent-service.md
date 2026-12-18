@@ -97,8 +97,13 @@ The shared messages, in the app's ROE model (`ServiceBuilder.SHARED_AGENT_MESSAG
 | `AgentBroadcast` | `senderName`, `purpose` (no target) | `agent-broadcast` |
 
 What a caller must handle:
-- **A long reply is split.** Its earlier pieces arrive as `AgentNotification`s of kind `part`, and `AgentReply.text`
-  holds only the last piece. Join the parts in `seq` order, then the reply's text, or a caller shows only the end.
+- **Long payloads are split, every kind of event, not only the reply.** The earlier pieces arrive as
+  `AgentNotification`s of kind `part`, then the event itself (a notification of its own kind, or the `AgentReply`)
+  with only the last piece. A run of `part`s belongs to the next non-`part` event: join that run in `seq` order,
+  then that event's payload or text. Joining every `part` of a turn glues tool output onto the answer.
+- **A request with no `requester` gets no reply** (its `invalid` reply is keyed by the empty requester).
+- **`AgentStop` acts only on the turn running now**; any other stop is ignored with no reply.
+- **`error` can also mean the agent process is down** and no turn started (the service's log says why).
 - **"Every turn ends with exactly one `AgentReply`" holds for a request an agent accepts.** A request to a name no
   agent holds, or one sent before the caller joined `<app>-agents`, reaches no agent and gets no reply. Always wait
   for the reply with a timeout.

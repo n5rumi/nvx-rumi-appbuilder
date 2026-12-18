@@ -59,7 +59,11 @@ async def test_the_guide_names_the_tools(mcp) -> None:
 async def test_every_message_the_guide_lists_has_the_sdks_fields(mcp) -> None:
     body = await _body(mcp)
     messages = _shared_agent_messages()
-    for name in ("AgentRequest", "AgentStop", "AgentNotification", "AgentReply"):
+    # Every caller-facing message the SDK defines; AgentBroadcast is agent-to-agent discovery only.
+    caller_facing = [name for name in messages if name != "AgentBroadcast"]
+    assert set(caller_facing) == {"AgentRequest", "AgentStop", "AgentNotification", "AgentReply"}, (
+        f"the SDK's shared agent messages changed ({caller_facing}): decide whether a caller needs the new one")
+    for name in caller_facing:
         row = next((line for line in body.splitlines() if line.startswith(f"| `{name}` |")), None)
         assert row is not None, f"the guide has no row for {name}"
         listed = [f.strip() for f in row.split("|")[2].split(",")]
@@ -69,6 +73,10 @@ async def test_every_message_the_guide_lists_has_the_sdks_fields(mcp) -> None:
 async def test_the_guide_states_what_every_caller_must_handle(mcp) -> None:
     body = await _body(mcp)
     assert "`part`" in body and "LAST piece" in body, "a caller that reads AgentReply.text alone shows only the end"
+    assert "belongs to the next event" in body, (
+        "every long event is split, not only the reply: joining all of a turn's parts glues tool output onto the answer")
+    assert "no `requester` gets no reply" in body, "an invalid reply keyed by an empty requester reaches no one"
+    assert "ignored with no reply" in body, "only a stop of the running turn is answered"
     assert "timeout" in body, "a request no agent receives gets no reply; a caller must time out"
     assert "UUID" in body
 

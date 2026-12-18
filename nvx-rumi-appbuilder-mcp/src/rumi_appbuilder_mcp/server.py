@@ -1010,15 +1010,20 @@ Requests and replies are messages in the app's shared ROE model, on the `<app>-a
 - `sessionId` must be a UUID: it IS the conversation. Reuse it to continue; a new one starts afresh.
 - `turnId` and `requester` are required. Replies are keyed by `requester`, so name yourself consistently.
 - One turn per session at a time; the agent also caps turns in flight (4 by default). Either way: `busy`.
-- `AgentReply.status`: `ok`, `error`, `stopped` (after an `AgentStop`), `busy`, `invalid` (bad sessionId,
-  missing turnId or requester).
+- `AgentReply.status`: `ok`; `error` (the turn failed, or the agent process is down and no turn started: see
+  the service's log, retrying will not help); `stopped`; `busy`; `invalid` (sessionId not a UUID, or no
+  turnId). A request with no `requester` gets no reply at all: there is no one to key it to.
+- `AgentStop` acts only on the turn running now (same sessionId and turnId) and is answered by that turn's
+  `stopped` reply. Any other stop, for a finished turn or a stale turnId, is ignored with no reply.
 - Notification kinds: `text`, `thinking`, `tool_use`, `tool_result`, `resumed` (the agent restarted mid-turn
   and is continuing), `mirror_error` (part of the conversation could not be saved), `part`.
 
 ## Two things every caller must handle
 
-1. **A long reply is split.** Earlier pieces arrive as notifications of kind `part`; `AgentReply.text` holds
-   only the LAST piece. Join the parts in `seq` order, then the reply's text.
+1. **Long payloads are split.** Any long notification, and the reply, arrives as notifications of kind `part`
+   followed by the event itself, which holds only the LAST piece. A run of `part`s belongs to the next event that
+   is not a `part` (a notification, or the `AgentReply`): join that run in `seq` order, then that event's
+   payload (or the reply's text). Never join every `part` of the turn.
 2. **No agent, no reply.** A request to a name no agent holds, or sent before the caller joined the bus, gets
    nothing back. Always wait for the reply with a timeout.
 
