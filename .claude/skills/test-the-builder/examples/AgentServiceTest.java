@@ -113,6 +113,25 @@ public class AgentServiceTest extends AbstractTest {
         waitFor("the 40 KB turn ended", () -> session(ab, big) != null && session(ab, big).getEstablished(), 20_000);
         assertEquals(0, state(ab).getActiveTurns());
 
+        // RUMI-559: the agent process dies mid-turn. The connector replaces it, and the service re-drives the turn on the
+        // new process, which continues it: the turn ends normally, its prompt recorded once.
+        final long[] before = agentProcesses();
+        final String dies = UUID.randomUUID().toString();
+        a.injectMessage(request("assistant", dies, "d1", "die-once: mid-turn"));
+        waitFor("the turn whose process died ended", () -> session(ab, dies) != null && session(ab, dies).getTurns() == 1
+                                                         && session(ab, dies).getActiveTurnId() == null, 20_000);
+        assertTrue("it was continued by the new process, not failed: " + tail(transcript(ab, dies)),
+                   transcript(ab, dies).contains("(turn 1 of this session, continued)"));
+        assertTrue("so it established the session", session(ab, dies).getEstablished());
+        assertEquals("the prompt is in the transcript once", 1, count(transcript(ab, dies), "\"prompt\":\"die-once: mid-turn\""));
+        assertEquals(0, state(ab).getActiveTurns());
+        assertEquals("the dead process was replaced, not added to", before.length, agentProcesses().length);
+        // The new process was given the transcripts: an earlier session resumes on it, counted from its transcript.
+        a.injectMessage(request("assistant", session, "t2b", "on the new process"));
+        waitFor("a turn on the replacement process ended", () -> session(ab, session).getTurns() == 3
+                                                               && session(ab, session).getActiveTurnId() == null, 20_000);
+        assertTrue(tail(transcript(ab, session)), transcript(ab, session).contains("stub reply to 'on the new process' (turn 3 of this session)"));
+
         final long[] pids = agentProcesses();
         assertEquals("one agent process per agent service: only the PRIMARIES opened their connector", 2, pids.length);
 
@@ -124,7 +143,7 @@ public class AgentServiceTest extends AbstractTest {
 
         // A turn in flight when the assistant's primary goes away.
         final String inflight = UUID.randomUUID().toString();
-        a.injectMessage(request("assistant", inflight, "f1", "slow: in flight at the failover"));
+        a.injectMessage(request("assistant", inflight, "f1", "pause: in flight at the failover"));
         waitFor("the in-flight turn started", () -> session(ab, inflight) != null && "f1".equals(session(ab, inflight).getActiveTurnId()), 10_000);
         final EmbeddedXVM primary = xvmOf(assistant, "demo-assistant-1");
         primary.shutdown();
@@ -135,17 +154,19 @@ public class AgentServiceTest extends AbstractTest {
         Thread.sleep(3_000);
         assertFalse("the old primary rejoined as the backup", a2.isPrimary());
 
-        // Startup turn recovery: the new primary ended the turn the old agent process was running.
-        waitFor("the in-flight turn was ended on the new primary",
-                () -> session(a2, inflight) != null && session(a2, inflight).getActiveTurnId() == null, 20_000);
+        // Startup turn recovery (RUMI-559): the new primary re-drove the turn the old agent process was running, and
+        // its new process continued it to the end.
+        waitFor("the in-flight turn was continued and ended on the new primary",
+                () -> session(a2, inflight) != null && session(a2, inflight).getTurns() == 1 && session(a2, inflight).getActiveTurnId() == null, 30_000);
+        assertTrue("continued, not failed: " + tail(transcript(a2, inflight)), transcript(a2, inflight).contains("continued)"));
         assertEquals("no turn left active after the failover", 0, state(a2).getActiveTurns());
 
-        // The conversation continues where it left off: turn 3, counted from the transcript the new primary pushed.
+        // The conversation continues where it left off: turn 4, counted from the transcript the new primary pushed.
         ab.injectMessage(request("assistant", session, "t3", "after the failover"));
         waitFor("turn t3 ended on the new primary",
-                () -> session(a2, session) != null && session(a2, session).getTurns() == 3 && session(a2, session).getActiveTurnId() == null, 20_000);
+                () -> session(a2, session) != null && session(a2, session).getTurns() == 4 && session(a2, session).getActiveTurnId() == null, 20_000);
         assertTrue("the new primary's agent continued the conversation from its transcript: " + tail(transcript(a2, session)),
-                   transcript(a2, session).contains("stub reply to 'after the failover' (turn 3 of this session)"));
+                   transcript(a2, session).contains("stub reply to 'after the failover' (turn 4 of this session)"));
         assertTrue("and the 40 KB entry came through the failover whole", transcript(a2, big).contains("x".repeat(40000)));
 
         final long[] after = agentProcesses();
@@ -248,6 +269,16 @@ public class AgentServiceTest extends AbstractTest {
             }
         }
         return text.toString();
+    }
+
+    private static int count(final String text, final String part) {
+        int count = 0;
+        int at = text.indexOf(part);
+        while (at >= 0) {
+            count++;
+            at = text.indexOf(part, at + part.length());
+        }
+        return count;
     }
 
     private static String tail(final String text) {

@@ -12,7 +12,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -28,6 +30,8 @@ import com.neeve.sma.spi.connector.Connector;
 import com.neeve.trace.Tracer;
 
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessEvent;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessReady;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessRestarted;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentStored;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptAppend;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptSeed;
@@ -45,10 +49,19 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
  * <li><b>Transcripts</b> (RUMI-558): the process's session store writes {@code {"op": "append"}} lines, which become
  *     {@code AgentTranscriptAppend} parts; the service's {@code AgentStored} goes back as {@code {"op": "stored"}}, and
  *     the FirstMessage's {@code AgentTranscriptSeed} parts as {@code {"op": "seed"}}.</li>
- * <li>{@code close()} closes the process's stdin (it exits), and kills it after a grace period.</li>
- * </ul>
- * If the process dies mid-turn, or the reader fails, each active turn gets an {@code error} event, so every turn
- * still ends with a reply. A payload longer than {@link #MAX_PAYLOAD_CHARS} is split HERE, before it is put in a
+ * <li><b>The acknowledgement chain</b> (RUMI-559): the acknowledgement of the transaction that sent an {@code AgentTurn}
+ *     is HELD until the next {@code AgentStored} arrives (one store commit), then released, then that storage
+ *     transaction's own. The process writes nothing more until it is told {@code stored}, so every event is in
+ *     replicated state before the agent goes on. A re-sent {@code AgentTurn} (possible duplicate, after a failover) is
+ *     dropped: the new primary re-drives every turn in flight from its state.</li>
+ * <li><b>A process that dies</b> is replaced in place: held acknowledgements are released (what they held is
+ *     replicated), and {@code AgentProcessRestarted} tells the service, which pushes the transcripts and re-drives the
+ *     turns in flight. If it dies {@link #MAX_RESTARTS} times within {@link #RESTART_WINDOW_MILLIS}, each turn in flight
+ *     ends with an {@code error} event and the binding is failed. A write to a dead process is dropped, never thrown:
+ *     the restart re-drives from state.</li>
+ * <li>{@code close()} releases every held acknowledgement, closes the process's stdin (it exits), and kills it after a
+ *     grace period.</li>
+ * </ul> A payload longer than {@link #MAX_PAYLOAD_CHARS} is split HERE, before it is put in a
  * Rumi message: the earlier pieces as kind {@code part}, the last with its own kind (a transcript entry likewise, as
  * parts with {@code more} set on all but the last). A Rumi string field holds at
  * most 32767 bytes, and a character takes up to 3 in UTF-8. Settings ride this bus's {@code connector://} descriptor ({@code agent_*} parameters, filled from
@@ -63,12 +76,22 @@ public class AgentConnector implements Connector {
     /** Longest payload put in one message, in characters (8000 x 3 bytes fits a Rumi string). */
     static final int MAX_PAYLOAD_CHARS = 8_000;
 
+    /** How many times a process that dies is replaced within {@link #RESTART_WINDOW_MILLIS} before the binding fails. */
+    static final int MAX_RESTARTS = 3;
+    static final long RESTART_WINDOW_MILLIS = 60_000;
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Tracer TRACER = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}.connector");
 
+    private ProcessBuilder _builder;
+    private boolean _stub;
     private Process _process;
     private BufferedWriter _stdin;
     private volatile boolean _closing;
+    /** Acknowledgements of transactions that sent an AgentTurn, held until the next AgentStored (RUMI-559). */
+    private final Deque<OutboundAcknowledger> _held = new ArrayDeque<OutboundAcknowledger>();
+    /** When the process was last replaced, most recent last, for the crash-loop limit. */
+    private final Deque<Long> _restarts = new ArrayDeque<Long>();
     /**
      * Turns sent to the process and not yet ended, keyed by sessionId + turnId (a turn id is unique only within its
      * session), so a dying process ends each of them.
@@ -80,8 +103,10 @@ public class AgentConnector implements Connector {
         // The engine may reopen this same instance: start clean, or a later process death would go unreported.
         _closing = false;
         _activeTurns.clear();
+        _restarts.clear();
         final String python = resolvePython(setting(config, "agent_python"));
         final boolean stub = Boolean.parseBoolean(config.getProperty("agent_stub", "false"));
+        _stub = stub;
         if (!stub) {
             checkAgentSdk(python);
         }
@@ -108,33 +133,97 @@ public class AgentConnector implements Connector {
         put(env, "RUMI_AGENT_ALLOWED_TOOLS", setting(config, "agent_allowed_tools"));
         put(env, "ANTHROPIC_BASE_URL", setting(config, "agent_base_url"));
         // The API key is never configuration: it comes only from this process's environment (inherited).
-        _process = builder.start();
+        _builder = builder;
+        startProcess();
+    }
+
+    private synchronized void startProcess() throws IOException {
+        _process = _builder.start();
         _stdin = new BufferedWriter(new OutputStreamWriter(_process.getOutputStream(), StandardCharsets.UTF_8));
-        TRACER.log("agent process started (pid " + _process.pid() + ")" + (stub ? " in stub mode" : ""), Tracer.Level.INFO);
+        TRACER.log("agent process started (pid " + _process.pid() + ")" + (_stub ? " in stub mode" : ""), Tracer.Level.INFO);
+    }
+
+    private synchronized Process process() {
+        return _process;
     }
 
     @Override
     final public void run(final BindingCallback callback) throws Exception {
-        final BufferedReader stdout = new BufferedReader(new InputStreamReader(_process.getInputStream(), StandardCharsets.UTF_8));
+        boolean running = true;
+        while (running) {
+            final Process process = process();
+            readUntilExit(callback, process);
+            if (_closing) {
+                running = false;
+            }
+            else if (!mayRestart()) {
+                // It keeps dying: every turn still in flight ends with an error reply rather than silence, and the
+                // binding is failed so the engine knows.
+                for (String[] turn : _activeTurns.values()) {
+                    callback.processInbound(event(turn[0], turn[1], 0, "error", "the agent process exited during this turn", 0L),
+                                            0L, 0L, 0L, null);
+                }
+                _activeTurns.clear();
+                releaseHeld();
+                callback.fail(new IllegalStateException("the agent process exited " + (MAX_RESTARTS + 1) + " times within "
+                                                        + RESTART_WINDOW_MILLIS / 1000 + " s"));
+                running = false;
+            }
+            else {
+                // Everything a held acknowledgement covered is in replicated state, and the service re-drives the turns
+                // in flight once it hears of the restart, so nothing is waiting on the dead process any more.
+                TRACER.log("the agent process exited unexpectedly (exit " + exitValue(process) + "); starting a new one", Tracer.Level.WARNING);
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+                releaseHeld();
+                _activeTurns.clear();
+                startProcess();
+                final AgentProcessRestarted restarted = AgentProcessRestarted.create();
+                restarted.setRestarts(_restarts.size());
+                callback.processInbound(restarted, 0L, 0L, 0L, null);
+            }
+        }
+    }
+
+    /** Delivers what the process writes until its stdout ends, which is how a process that exits shows up here. */
+    private void readUntilExit(final BindingCallback callback, final Process process) {
         try {
+            final BufferedReader stdout = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
             String line = stdout.readLine();
             while (line != null) {
                 deliver(callback, line);
                 line = stdout.readLine();
             }
         }
-        finally {
+        catch (IOException failed) {
             if (!_closing) {
-                // The process exited, or reading it failed: every turn still in flight ends with an error reply
-                // rather than silence, and the binding is failed so the engine knows.
-                for (String[] turn : _activeTurns.values()) {
-                    callback.processInbound(event(turn[0], turn[1], 0, "error", "the agent process exited during this turn"),
-                                            0L, 0L, 0L, null);
-                }
-                _activeTurns.clear();
-                callback.fail(new IllegalStateException("the agent process exited unexpectedly"));
+                TRACER.log("reading the agent process failed: " + failed, Tracer.Level.WARNING);
             }
         }
+    }
+
+    /** True while the process has been replaced fewer than {@link #MAX_RESTARTS} times within the window; records this one. */
+    private boolean mayRestart() {
+        final long now = System.currentTimeMillis();
+        while (!_restarts.isEmpty() && now - _restarts.peekFirst() > RESTART_WINDOW_MILLIS) {
+            _restarts.pollFirst();
+        }
+        final boolean may = _restarts.size() < MAX_RESTARTS;
+        if (may) {
+            _restarts.addLast(now);
+        }
+        return may;
+    }
+
+    private static String exitValue(final Process process) {
+        String exit = "unknown";
+        try {
+            exit = process.waitFor(5, TimeUnit.SECONDS) ? String.valueOf(process.exitValue()) : "still running";
+        }
+        catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return exit;
     }
 
     /**
@@ -162,13 +251,15 @@ public class AgentConnector implements Connector {
             final String kind = event.path("kind").asText();
             final int seq = event.path("seq").asInt();
             final String payload = event.path("payload").asText("");
+            final long ackId = event.path("ackId").asLong(0L);
             if ("result".equals(kind) || "error".equals(kind) || "stopped".equals(kind)) {
                 _activeTurns.remove(key(sessionId, turnId));
             }
             final List<String> pieces = pieces(payload);
             for (int i = 0; i < pieces.size(); i++) {
                 final boolean lastPiece = i == pieces.size() - 1;
-                callback.processInbound(event(sessionId, turnId, seq, lastPiece ? kind : "part", pieces.get(i)), 0L, 0L, 0L, null);
+                callback.processInbound(event(sessionId, turnId, seq, lastPiece ? kind : "part", pieces.get(i), lastPiece ? ackId : 0L),
+                                        0L, 0L, 0L, null);
             }
         }
     }
@@ -181,10 +272,10 @@ public class AgentConnector implements Connector {
     private void deliverAppend(final BindingCallback callback, final JsonNode append) throws IOException {
         final String sessionId = append.path("sessionId").asText();
         final String subpath = append.path("subpath").asText("");
-        final long appendId = append.path("appendId").asLong();
+        final long ackId = append.path("ackId").asLong();
         final JsonNode entries = append.path("entries");
         if (entries.size() == 0) {
-            write(stored(sessionId, appendId));
+            write(stored(sessionId, ackId));
         }
         for (int e = 0; e < entries.size(); e++) {
             final List<String> pieces = pieces(JSON.writeValueAsString(entries.get(e)));
@@ -193,7 +284,7 @@ public class AgentConnector implements Connector {
                 final AgentTranscriptAppend part = AgentTranscriptAppend.create();
                 part.setSessionId(sessionId);
                 part.setSubpath(subpath);
-                part.setAppendId(appendId);
+                part.setAckId(ackId);
                 part.setData(pieces.get(i));
                 part.setMore(more);
                 part.setLast(!more && e == entries.size() - 1);
@@ -214,11 +305,11 @@ public class AgentConnector implements Connector {
         return pieces;
     }
 
-    private static ObjectNode stored(final String sessionId, final long appendId) {
+    private static ObjectNode stored(final String sessionId, final long ackId) {
         final ObjectNode stored = JSON.createObjectNode();
         stored.put("op", "stored");
         stored.put("sessionId", sessionId);
-        stored.put("appendId", appendId);
+        stored.put("ackId", ackId);
         return stored;
     }
 
@@ -228,8 +319,15 @@ public class AgentConnector implements Connector {
 
     @Override
     final public void processOutbound(final MessageView view, final OutboundAcknowledger acknowledger, final int flags) throws Exception {
+        boolean hold = false;
+        boolean release = false;
         try {
-            if (view instanceof AgentTurn) {
+            if (view instanceof AgentTurn && view.isPossibleDuplicate()) {
+                // Re-sent by a new primary for a transaction left in doubt: it re-drives every turn in flight from its
+                // own state, so running this one too would run the turn twice.
+                TRACER.log("dropped a re-sent turn; the service re-drives turns in flight itself", Tracer.Level.INFO);
+            }
+            else if (view instanceof AgentTurn) {
                 final AgentTurn turn = (AgentTurn)view;
                 final ObjectNode request = JSON.createObjectNode();
                 request.put("op", "turn");
@@ -237,8 +335,10 @@ public class AgentConnector implements Connector {
                 request.put("turnId", turn.getTurnId());
                 request.put("prompt", turn.getPrompt());
                 request.put("resume", turn.getResume());
+                request.put("redrive", turn.getRedrive());
                 _activeTurns.put(key(turn.getSessionId(), turn.getTurnId()), new String[] { turn.getSessionId(), turn.getTurnId() });
                 write(request);
+                hold = true;
             }
             else if (view instanceof AgentTurnStop) {
                 final AgentTurnStop stop = (AgentTurnStop)view;
@@ -250,7 +350,8 @@ public class AgentConnector implements Connector {
             }
             else if (view instanceof AgentStored) {
                 final AgentStored stored = (AgentStored)view;
-                write(stored(stored.getSessionId(), stored.getAppendId()));
+                write(stored(stored.getSessionId(), stored.getAckId()));
+                release = true;
             }
             else if (view instanceof AgentTranscriptSeed) {
                 final AgentTranscriptSeed seed = (AgentTranscriptSeed)view;
@@ -262,24 +363,60 @@ public class AgentConnector implements Connector {
                 request.put("more", seed.getMore());
                 write(request);
             }
+            else if (view instanceof AgentProcessReady) {
+                final ObjectNode request = JSON.createObjectNode();
+                request.put("op", "ready");
+                write(request);
+            }
         }
         finally {
-            acknowledger.acknowledge();
+            if (hold) {
+                synchronized (_held) {
+                    _held.addLast(acknowledger);
+                }
+            }
+            else {
+                if (release) {
+                    // The earlier transactions first, then this storage transaction: completion is in order.
+                    releaseHeld();
+                }
+                acknowledger.acknowledge();
+            }
+        }
+    }
+
+    /** Acknowledges every held transaction, oldest first. */
+    private void releaseHeld() {
+        synchronized (_held) {
+            while (!_held.isEmpty()) {
+                _held.pollFirst().acknowledge();
+            }
         }
     }
 
     @Override
     final public void close() throws Exception {
         _closing = true;
-        if (_process != null) {
-            _stdin.close(); // the process exits when its stdin closes
-            if (!_process.waitFor(10, TimeUnit.SECONDS)) {
+        releaseHeld();
+        final Process process = process();
+        if (process != null) {
+            closeStdin(); // the process exits when its stdin closes
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
                 TRACER.log("agent process did not exit within 10 s of stdin closing; killing it", Tracer.Level.WARNING);
-                _process.descendants().forEach(ProcessHandle::destroyForcibly);
-                _process.destroyForcibly();
-                _process.waitFor(5, TimeUnit.SECONDS);
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
             }
             TRACER.log("agent process stopped", Tracer.Level.INFO);
+        }
+    }
+
+    private synchronized void closeStdin() {
+        try {
+            _stdin.close();
+        }
+        catch (IOException alreadyGone) {
+            TRACER.log("the agent process's stdin was already closed: " + alreadyGone, Tracer.Level.INFO);
         }
     }
 
@@ -346,19 +483,27 @@ public class AgentConnector implements Connector {
     }
 
     /** Synchronized: the reader thread answers an empty append while the engine writes outbound messages. */
-    private synchronized void write(final ObjectNode line) throws IOException {
-        _stdin.write(JSON.writeValueAsString(line));
-        _stdin.newLine();
-        _stdin.flush();
+    private synchronized void write(final ObjectNode line) {
+        try {
+            _stdin.write(JSON.writeValueAsString(line));
+            _stdin.newLine();
+            _stdin.flush();
+        }
+        catch (IOException deadProcess) {
+            // The process is gone; the reader thread is replacing it, and the service re-drives from state.
+            TRACER.log("dropped a write to the agent process, which has exited: " + deadProcess, Tracer.Level.WARNING);
+        }
     }
 
-    private static AgentProcessEvent event(final String sessionId, final String turnId, final int seq, final String kind, final String payload) {
+    private static AgentProcessEvent event(final String sessionId, final String turnId, final int seq, final String kind, final String payload,
+                                           final long ackId) {
         final AgentProcessEvent message = AgentProcessEvent.create();
         message.setSessionId(sessionId);
         message.setTurnId(turnId);
         message.setSeq(seq);
         message.setKind(kind);
         message.setPayload(payload);
+        message.setAckId(ackId);
         return message;
     }
 

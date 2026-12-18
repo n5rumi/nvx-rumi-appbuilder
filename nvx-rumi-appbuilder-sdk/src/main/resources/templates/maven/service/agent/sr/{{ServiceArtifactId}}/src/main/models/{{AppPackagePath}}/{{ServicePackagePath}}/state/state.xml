@@ -25,6 +25,10 @@
                  parts no longer than one Rumi string. A new primary pushes it to its fresh agent process. -->
             <field name="transcript" type="AgentTranscript" id="6"/>
             <field name="transcriptParts" type="Long" id="7"/>
+            <!-- RUMI-559: the turn in flight, kept so a new agent process can continue it, and how many notifications
+                 it has published, so their seq keeps rising across a failover. -->
+            <field name="activePrompt" type="String" id="8"/>
+            <field name="activeSeq" type="Integer" id="9"/>
         </entity>
         <!-- One per peer agent, from its AgentBroadcast. -->
         <entity name="AgentPeer" id="3">
