@@ -225,8 +225,8 @@ ends, or a new process takes over, its open asks are stopped.
 max turns, allowed tools, purpose and system prompt. Model, turns and tools are settings on the connector's
 descriptor; the editor reads each one's env key from the descriptor and writes the global env entry. Invalid
 values are refused, and everything that can fail is read, before anything is written. Removing the agent
-removes those env entries too, so a later agent of the same name starts from its template's defaults. The Dev MCP tools come after failover is tested on the Rumi
-release that fixes RUMI-584.
+removes those env entries too, so a later agent of the same name starts from its template's defaults. The Dev MCP serves both as `get_agent_config` and
+`update_agent_config`, and `add_service` takes `type: agent`.
 
 ## The agent's environment
 

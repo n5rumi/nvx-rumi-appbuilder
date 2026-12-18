@@ -22,7 +22,7 @@ path into Rumi application scaffolding and modification:
 All three ship today. The SDK was `nvx-rumi-appbuilder` before the rename and
 restructure; the REST service and the MCP wrapper were the RUMI-282 downstream
 track and are now what Sutra and the Rumi Support Agent build through. The MCP
-surface is **59 tools, 1 resource and no prompts** — see "The Dev MCP surface"
+surface is **62 tools, 1 resource and no prompts** — see "The Dev MCP surface"
 in CLAUDE.md for the breakdown.
 
 ## Why Three Modules?

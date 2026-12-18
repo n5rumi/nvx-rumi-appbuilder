@@ -480,3 +480,22 @@ async def test_list_service_clients_routes_by_webservice_by_service_or_both(mcp)
     # with neither, the REST service is the one that refuses it
     await _call(mcp, "list_service_clients", app_root="/ws/t")
     assert "service=" not in _query(callers.calls.last.request)
+
+
+@respx.mock
+async def test_agent_config_tools_route_to_the_services_agent_resource(mcp) -> None:
+    get = respx.get(f"{BASE}/v1/services/assistant/agent").mock(
+        return_value=httpx.Response(200, json={"model": "claude-opus-5-5"})
+    )
+    put = respx.put(f"{BASE}/v1/services/assistant/agent").mock(
+        return_value=httpx.Response(200, json={"applied": True})
+    )
+    await _call(mcp, "get_agent_config", app_root="/ws/t", name="assistant")
+    await _call(mcp, "update_agent_config", app_root="/ws/t", name="assistant",
+                model="claude-haiku-5-5", max_turns=3, allowed_tools=["Read"], dry_run=True)
+    assert "app_root=/ws/t" in _query(get.calls.last.request)
+    assert "dry_run=true" in _query(put.calls.last.request)
+    assert json.loads(put.calls.last.request.content) == {
+        "model": "claude-haiku-5-5", "maxTurns": 3, "allowedTools": ["Read"],
+        "purpose": None, "systemPrompt": None,
+    }

@@ -23,6 +23,8 @@ EXPECTED_TOOLS: set[str] = {
     "get_service",
     "add_service",
     "remove_service",
+    "get_agent_config",
+    "update_agent_config",
     # Handlers
     "list_handlers",
     "get_handler",

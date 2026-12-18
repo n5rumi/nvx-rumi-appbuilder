@@ -188,6 +188,25 @@ async def main():
         callers = await call(mcp, "list_service_clients", app_root=root, service="proc")
         check("remove_rest_endpoint + remove_service_client leave no callers", callers == [], str(callers)[:200])
 
+        # RUMI-561: an agent service, configured through the MCP tools and read back through REST.
+        await call(mcp, "add_service", app_root=root, name="helper", type="agent", clustered=True)
+        cfg = await call(mcp, "get_agent_config", app_root=root, name="helper")
+        check("add_service type=agent scaffolds an agent", cfg.get("model") == "claude-opus-5-5", str(cfg)[:200])
+        res = await call(mcp, "update_agent_config", app_root=root, name="helper", model="claude-haiku-5-5",
+                         max_turns=4, allowed_tools=["Read", "Bash(git status:*)"], purpose="Helps the e2e app.",
+                         system_prompt="You help.\n")
+        check("update_agent_config applied", res.get("applied") is True, json.dumps(res)[:200])
+        cfg = await call(mcp, "get_agent_config", app_root=root, name="helper")
+        check("and every setting reads back",
+              (cfg.get("model"), cfg.get("maxTurns"), cfg.get("allowedTools"), cfg.get("purpose"), cfg.get("systemPrompt"))
+              == ("claude-haiku-5-5", 4, ["Read", "Bash(git status:*)"], "Helps the e2e app.", "You help.\n"), str(cfg)[:300])
+        try:
+            await call(mcp, "update_agent_config", app_root=root, name="proc", model="claude-haiku-5-5")
+            refused = False
+        except Exception:
+            refused = True
+        check("update_agent_config on a processor is refused", refused)
+
         print(f"\n{ok} passed, {fail} failed")
         return 1 if fail else 0
     finally:

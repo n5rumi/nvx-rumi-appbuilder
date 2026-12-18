@@ -511,9 +511,9 @@ Verified over the wire, not read off the source:
 
 | Primitive | Count | Notes |
 |---|---|---|
-| Tools | **60** | all 60 annotated |
-| — read-only | 27 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
-| — write, idempotent | 20 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_` |
+| Tools | **62** | all 62 annotated |
+| — read-only | 28 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
+| — write, idempotent | 21 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_` |
 | — destructive | 12 | `remove_`/`delete_` |
 | — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
 | Resources | **1** | `rumi-dev://guide/web-tier` |
@@ -682,7 +682,8 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   cancellation: on stdin EOF the process fails every pending wait AND refuses new sends, or it never exits.
 - **Configuration (RUMI-561):** `AgentEditor` (REST `GET/PUT /v1/services/{name}/agent`) edits model,
   maxTurns, allowedTools (global env entries whose keys it reads from the connector descriptor), purpose
-  (`AGENT_PURPOSE`) and the system prompt, refusing bad values before writing, and reading everything that can
+  (`AGENT_PURPOSE`) and the system prompt (Dev MCP `get_agent_config` / `update_agent_config`, and
+  `add_service type=agent`), refusing bad values before writing, and reading everything that can
   fail before writing any file. `ServiceRemover` removes those env entries with the agent. The gate configures its assistant
   through it and a stub `whoami:` turn proves the process received the settings. Stub prompts the gate uses:
   `slow:` `pause:` `big:` `noise:` `die-once:` `die-always:` `peers:` `ask:<peer>:<q>` `whoami:`.

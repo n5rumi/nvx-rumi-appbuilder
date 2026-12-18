@@ -217,7 +217,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
 
     @tool()
     def list_services(app_root: str) -> list[dict[str, Any]]:
-        """List every service (processor, driver, connector, webservice) in an app."""
+        """List every service (processor, driver, connector, webservice, agent) in an app."""
         return rest.get("/v1/services", {"app_root": app_root})
 
     @tool()
@@ -235,7 +235,13 @@ def build_server(base_url: str | None = None) -> FastMCP:
         partitions: int = 1,
         include_samples: bool = False,
     ) -> dict[str, Any]:
-        """Scaffold a new service. Type is processor|driver|connector|webservice. ha_model is STATE_REPLICATION or EVENT_SOURCING. ha_model and clustered/partitions apply to the clusterable types (processor, webservice).
+        """Scaffold a new service. Type is processor|driver|connector|webservice|agent. ha_model is STATE_REPLICATION or EVENT_SOURCING. ha_model and clustered/partitions apply to the clusterable types (processor, webservice, agent).
+
+        An agent is an AI agent (the Claude Agent SDK) driven by Rumi messages: other services and agents send
+        it AgentRequest messages addressed by its name, and it answers with AgentNotification and AgentReply. It
+        is state replication with one partition (clustered gives it a backup that takes over, conversations
+        included). Its agents can list and ask each other for help. Set its model, turns, tools, purpose and
+        system prompt with update_agent_config.
 
         As with create_app, the scaffold carries no worked example code by
         default -- just the wiring (injection points, state factory, HTTP server
@@ -257,6 +263,35 @@ def build_server(base_url: str | None = None) -> FastMCP:
                 "clustered": clustered,
                 "partitions": partitions,
                 "includeSamples": include_samples,
+            },
+        )
+
+    @tool()
+    def get_agent_config(app_root: str, name: str) -> dict[str, Any]:
+        """Return an agent service's configuration: model, maxTurns, allowedTools, purpose (what it tells the other agents it is for) and systemPrompt. Refused for a service that is not an agent."""
+        return rest.get(f"/v1/services/{name}/agent", {"app_root": app_root})
+
+    @tool()
+    def update_agent_config(
+        app_root: str,
+        name: str,
+        model: str | None = None,
+        max_turns: int | None = None,
+        allowed_tools: list[str] | None = None,
+        purpose: str | None = None,
+        system_prompt: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Change an agent service's configuration; give only what changes. model is a Claude model id (e.g. claude-opus-5-5). max_turns caps the model's turns per request (1-1000). allowed_tools are the Claude Code tools it may use without asking (e.g. Read, WebFetch, "Bash(git status:*)"); an empty list allows none, and its peer tools are always allowed. purpose is one line, at most 500 characters, that other agents see when they list their peers. system_prompt replaces the whole system prompt. An invalid value is refused before anything is written."""
+        return rest.put(
+            f"/v1/services/{name}/agent",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+            json={
+                "model": model,
+                "maxTurns": max_turns,
+                "allowedTools": allowed_tools,
+                "purpose": purpose,
+                "systemPrompt": system_prompt,
             },
         )
 
