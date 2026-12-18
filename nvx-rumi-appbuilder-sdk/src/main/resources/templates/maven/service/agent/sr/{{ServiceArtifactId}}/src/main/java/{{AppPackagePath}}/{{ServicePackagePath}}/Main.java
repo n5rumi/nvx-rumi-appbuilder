@@ -1,6 +1,13 @@
 package {{AppPackageName}}.{{ServicePackageName}};
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import com.neeve.aep.AepEngine;
 import com.neeve.aep.AepMessageSender;
@@ -13,7 +20,11 @@ import com.neeve.server.app.annotations.AppStateFactoryAccessor;
 import com.neeve.sma.MessageView;
 import com.neeve.trace.Tracer;
 
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentAskPeer;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentAskTimeout;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentBroadcastTick;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentListPeers;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentPeerAnswer;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessEvent;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessReady;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessRestarted;
@@ -22,6 +33,7 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptAppend;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTranscriptSeed;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurn;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
+import {{AppPackageName}}.{{ServicePackageName}}.state.AgentAsk;
 import {{AppPackageName}}.{{ServicePackageName}}.state.AgentPeer;
 import {{AppPackageName}}.{{ServicePackageName}}.state.AgentSession;
 import {{AppPackageName}}.{{ServicePackageName}}.state.AgentTranscript;
@@ -57,6 +69,12 @@ import {{AppPackageName}}.roe.AgentStop;
  *     started a turn until the next store commit. A turn in flight is kept in state, prompt included, so when a new agent
  *     process starts (a failover, or the connector restarting one that died) the turn is re-driven rather than lost, and
  *     its notifications' {@code seq} keeps rising.</li>
+ * <li><b>Peers help each other</b> (RUMI-560). The agent's {@code list_peers} tool reads {@code peers}, which holds
+ *     only the agents heard from within {@link #PEER_SILENT_MILLIS}; its {@code ask_peer} tool sends the peer an
+ *     ordinary {@code AgentRequest} on the turn's behalf (this agent as requester), and the peer's notifications and
+ *     reply come back to the tool call. Each conversation talks to a peer in one peer session, so the peer keeps the
+ *     context of earlier asks. An unknown or silent peer is refused at once; a peer that has not replied within
+ *     {@link #ASK_TIMEOUT_MILLIS} is stopped and the ask fails.</li>
  * <li><b>Discovery.</b> Every {@link #BROADCAST_INTERVAL_MILLIS} the agent announces its name and
  *     {@link #AGENT_PURPOSE} on {@code agent-broadcast}, armed from the FirstMessage so a new primary
  *     re-arms it after a failover, and records the peers it hears from in {@code peers}.</li>
@@ -73,6 +91,11 @@ public class Main {
     static final String AGENT_PROCESS_BUS = "{{AppTokenName}}-{{ServiceTokenName}}-agent";
     static final int MAX_ACTIVE_TURNS = Integer.getInteger("{{AppTokenName}}.{{ServicePackageName}}.agent.maxActiveTurns", 4);
     static final int BROADCAST_INTERVAL_MILLIS = Integer.getInteger("{{AppTokenName}}.{{ServicePackageName}}.agent.broadcastMillis", 30_000);
+    /** How long a peer may take to reply to an ask before the ask fails and the peer is stopped (RUMI-560). */
+    static final long ASK_TIMEOUT_MILLIS = Long.getLong("{{AppTokenName}}.{{ServicePackageName}}.agent.askTimeoutMillis", 600_000L);
+    /** A peer not heard from for this long (three missed broadcasts) is treated as gone. */
+    static final long PEER_SILENT_MILLIS = 3L * BROADCAST_INTERVAL_MILLIS;
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final Tracer TRACER = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}");
 
     private AepEngine _engine;
@@ -132,6 +155,10 @@ public class Main {
      */
     private void recoverOnNewProcess(final Repository repository) {
         pushTranscripts(repository);
+        // The old process's tool calls are gone with it, so their asks have no one to answer: stop them.
+        for (String askId : new ArrayList<String>(repository.getAsks().keySet())) {
+            endAsk(repository, repository.getAsks().get(askId));
+        }
         int active = 0;
         for (AgentSession session : repository.getSessions().values()) {
             if (session.getActiveTurnId() != null && session.getActivePrompt() != null) {
@@ -317,6 +344,7 @@ public class Main {
             }
             else if (last) {
                 reply(event.getSessionId(), event.getTurnId(), requester, "result".equals(kind) ? "ok" : kind, payload);
+                endAsksOf(repository, event.getSessionId(), event.getTurnId());
                 endTurn(session);
                 session.setTurns(session.getTurns() + 1);
                 if ("result".equals(kind)) {
@@ -333,12 +361,142 @@ public class Main {
         acknowledge(event.getSessionId(), event.getAckId());
     }
 
+    /** The agent's list_peers tool: the peers heard from recently, as JSON, in the acknowledgement. */
+    @EventHandler
+    public void onAgentListPeers(final AgentListPeers list, final Repository repository) {
+        final long now = System.currentTimeMillis();
+        final ArrayNode peers = JSON.createArrayNode();
+        for (AgentPeer peer : repository.getPeers().values()) {
+            if (now - peer.getLastSeenMillis() <= PEER_SILENT_MILLIS) {
+                final ObjectNode entry = peers.addObject();
+                entry.put("name", peer.getName());
+                entry.put("purpose", peer.getPurpose());
+            }
+        }
+        acknowledge(list.getSessionId(), list.getAckId(), peers.toString());
+    }
+
+    /**
+     * The agent's ask_peer tool: send the peer an AgentRequest on this turn's behalf, or refuse at once when the peer is
+     * unknown or silent, so the tool call never waits on an agent that is not there.
+     */
+    @EventHandler
+    public void onAgentAskPeer(final AgentAskPeer ask, final Repository repository) {
+        final AgentPeer peer = isEmpty(ask.getPeer()) ? null : repository.getPeers().get(ask.getPeer());
+        final long silentFor = peer == null ? 0L : System.currentTimeMillis() - peer.getLastSeenMillis();
+        if (peer == null) {
+            answer(ask.getAskId(), "reply", "error", "unknown peer '" + ask.getPeer() + "'; the peers are: " + peerNames(repository));
+        }
+        else if (silentFor > PEER_SILENT_MILLIS) {
+            answer(ask.getAskId(), "reply", "error", "peer '" + ask.getPeer() + "' has not been heard from for " + silentFor / 1000 + " s");
+        }
+        else {
+            final AgentAsk record = AgentAsk.create();
+            record.setAskId(ask.getAskId());
+            record.setSessionId(ask.getSessionId());
+            record.setTurnId(ask.getTurnId());
+            record.setPeer(ask.getPeer());
+            // One peer session per conversation and peer, so the peer remembers what it was asked before.
+            record.setPeerSessionId(UUID.nameUUIDFromBytes((AGENT_NAME + "/" + ask.getSessionId() + "/" + ask.getPeer())
+                                                           .getBytes(StandardCharsets.UTF_8)).toString());
+            repository.getAsks().put(ask.getAskId(), record);
+            final AgentRequest request = AgentRequest.create();
+            request.setAgentName(ask.getPeer());
+            request.setRequester(AGENT_NAME);
+            request.setSessionId(record.getPeerSessionId());
+            request.setTurnId(ask.getAskId());
+            request.setPrompt(ask.getPrompt());
+            _messageSender.sendMessage(AGENTS_BUS, "agents", request);
+            final AgentAskTimeout timeout = AgentAskTimeout.create();
+            timeout.setAskId(ask.getAskId());
+            _engine.scheduleMessage(timeout, (int)Math.min(Integer.MAX_VALUE, ASK_TIMEOUT_MILLIS));
+        }
+        acknowledge(ask.getSessionId(), ask.getAckId());
+    }
+
+    /** A notification from a peer this agent asked: passed to the tool call that asked. */
+    @EventHandler
+    public void onAgentNotification(final AgentNotification notification, final Repository repository) {
+        final AgentAsk ask = askFor(repository, notification.getRequester(), notification.getSessionId(), notification.getTurnId());
+        if (ask != null) {
+            answer(ask.getAskId(), "notification", notification.getKind(), notification.getPayload());
+        }
+    }
+
+    /** A peer's reply to this agent's ask: it ends the tool call that asked. */
+    @EventHandler
+    public void onAgentReply(final AgentReply reply, final Repository repository) {
+        final AgentAsk ask = askFor(repository, reply.getRequester(), reply.getSessionId(), reply.getTurnId());
+        if (ask != null) {
+            answer(ask.getAskId(), "reply", reply.getStatus(), reply.getText());
+            repository.getAsks().remove(ask.getAskId());
+        }
+    }
+
+    @EventHandler
+    public void onAgentAskTimeout(final AgentAskTimeout timeout, final Repository repository) {
+        final AgentAsk ask = repository.getAsks().get(timeout.getAskId());
+        if (ask != null) {
+            answer(ask.getAskId(), "reply", "timeout", "peer '" + ask.getPeer() + "' did not reply within " + ASK_TIMEOUT_MILLIS / 1000 + " s; it was stopped");
+            endAsk(repository, ask);
+        }
+    }
+
+    /** The ask a peer's notification or reply answers, or null: it must be addressed to this agent and still open. */
+    private static AgentAsk askFor(final Repository repository, final String requester, final String peerSessionId, final String askId) {
+        final AgentAsk ask = AGENT_NAME.equals(requester) && askId != null ? repository.getAsks().get(askId) : null;
+        return ask != null && ask.getPeerSessionId().equals(peerSessionId) ? ask : null;
+    }
+
+    /** A turn ended: any ask it still has open is stopped, since no tool call is waiting for it any more. */
+    private void endAsksOf(final Repository repository, final String sessionId, final String turnId) {
+        final List<AgentAsk> open = new ArrayList<AgentAsk>();
+        for (AgentAsk ask : repository.getAsks().values()) {
+            if (ask.getSessionId().equals(sessionId) && ask.getTurnId().equals(turnId)) {
+                open.add(ask);
+            }
+        }
+        for (AgentAsk ask : open) {
+            endAsk(repository, ask);
+        }
+    }
+
+    /** Ends an ask no one will wait for any more: the peer is told to stop the turn, and the ask is forgotten. */
+    private void endAsk(final Repository repository, final AgentAsk ask) {
+        final AgentStop stop = AgentStop.create();
+        stop.setAgentName(ask.getPeer());
+        stop.setRequester(AGENT_NAME);
+        stop.setSessionId(ask.getPeerSessionId());
+        stop.setTurnId(ask.getAskId());
+        _messageSender.sendMessage(AGENTS_BUS, "agents", stop);
+        repository.getAsks().remove(ask.getAskId());
+    }
+
+    private void answer(final String askId, final String kind, final String status, final String payload) {
+        final AgentPeerAnswer answer = AgentPeerAnswer.create();
+        answer.setAskId(askId);
+        answer.setKind(kind);
+        answer.setStatus(status);
+        answer.setPayload(payload);
+        _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, answer);
+    }
+
+    private static String peerNames(final Repository repository) {
+        final List<String> names = new ArrayList<String>(repository.getPeers().keySet());
+        return names.isEmpty() ? "(none yet)" : String.join(", ", names);
+    }
+
     /** Tells the agent process that what it sent with this id is stored (a piece without an id waits for its last). */
     private void acknowledge(final String sessionId, final long ackId) {
+        acknowledge(sessionId, ackId, null);
+    }
+
+    private void acknowledge(final String sessionId, final long ackId, final String data) {
         if (ackId > 0) {
             final AgentStored stored = AgentStored.create();
             stored.setSessionId(sessionId);
             stored.setAckId(ackId);
+            stored.setData(data);
             _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, stored);
         }
     }

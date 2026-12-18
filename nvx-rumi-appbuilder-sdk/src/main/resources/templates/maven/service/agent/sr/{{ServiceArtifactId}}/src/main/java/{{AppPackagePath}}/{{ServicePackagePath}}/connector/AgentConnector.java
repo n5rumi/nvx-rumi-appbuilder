@@ -29,6 +29,9 @@ import com.neeve.sma.SmaPermanentException;
 import com.neeve.sma.spi.connector.Connector;
 import com.neeve.trace.Tracer;
 
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentAskPeer;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentListPeers;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentPeerAnswer;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessEvent;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessReady;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessRestarted;
@@ -59,6 +62,9 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
  *     turns in flight. If it dies {@link #MAX_RESTARTS} times within {@link #RESTART_WINDOW_MILLIS}, each turn in flight
  *     ends with an {@code error} event and the binding is failed. A write to a dead process is dropped, never thrown:
  *     the restart re-drives from state.</li>
+ * <li><b>Peers</b> (RUMI-560): the process's {@code list_peers} and {@code ask_peer} tools write {@code {"op": "peers"}}
+ *     and {@code {"op": "ask"}}, which become {@code AgentListPeers} and {@code AgentAskPeer}; the peer table comes
+ *     back as {@code stored}'s {@code data}, and the peer's notifications and reply as {@code {"op": "peer"}}.</li>
  * <li>{@code close()} releases every held acknowledgement, closes the process's stdin (it exits), and kills it after a
  *     grace period.</li>
  * </ul> A payload longer than {@link #MAX_PAYLOAD_CHARS} is split HERE, before it is put in a
@@ -245,6 +251,22 @@ public class AgentConnector implements Connector {
         else if ("append".equals(event.path("op").asText())) {
             deliverAppend(callback, event);
         }
+        else if ("peers".equals(event.path("op").asText())) {
+            final AgentListPeers list = AgentListPeers.create();
+            list.setSessionId(event.path("sessionId").asText());
+            list.setAckId(event.path("ackId").asLong());
+            callback.processInbound(list, 0L, 0L, 0L, null);
+        }
+        else if ("ask".equals(event.path("op").asText())) {
+            final AgentAskPeer ask = AgentAskPeer.create();
+            ask.setSessionId(event.path("sessionId").asText());
+            ask.setTurnId(event.path("turnId").asText());
+            ask.setAskId(event.path("askId").asText());
+            ask.setPeer(event.path("peer").asText());
+            ask.setPrompt(event.path("prompt").asText(""));
+            ask.setAckId(event.path("ackId").asLong());
+            callback.processInbound(ask, 0L, 0L, 0L, null);
+        }
         else {
             final String sessionId = event.path("sessionId").asText();
             final String turnId = event.path("turnId").asText();
@@ -350,7 +372,11 @@ public class AgentConnector implements Connector {
             }
             else if (view instanceof AgentStored) {
                 final AgentStored stored = (AgentStored)view;
-                write(stored(stored.getSessionId(), stored.getAckId()));
+                final ObjectNode answer = stored(stored.getSessionId(), stored.getAckId());
+                if (stored.getData() != null) {
+                    answer.put("data", stored.getData());
+                }
+                write(answer);
                 release = true;
             }
             else if (view instanceof AgentTranscriptSeed) {
@@ -361,6 +387,16 @@ public class AgentConnector implements Connector {
                 request.put("subpath", seed.getSubpath() == null ? "" : seed.getSubpath());
                 request.put("data", seed.getData() == null ? "" : seed.getData());
                 request.put("more", seed.getMore());
+                write(request);
+            }
+            else if (view instanceof AgentPeerAnswer) {
+                final AgentPeerAnswer answer = (AgentPeerAnswer)view;
+                final ObjectNode request = JSON.createObjectNode();
+                request.put("op", "peer");
+                request.put("askId", answer.getAskId());
+                request.put("kind", answer.getKind());
+                request.put("status", answer.getStatus());
+                request.put("payload", answer.getPayload() == null ? "" : answer.getPayload());
                 write(request);
             }
             else if (view instanceof AgentProcessReady) {

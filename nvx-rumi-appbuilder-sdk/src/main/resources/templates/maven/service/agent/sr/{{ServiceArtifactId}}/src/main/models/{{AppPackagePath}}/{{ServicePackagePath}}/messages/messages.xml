@@ -55,6 +55,8 @@
         <message name="AgentStored" id="6">
             <field name="sessionId" type="String" id="1"/>
             <field name="ackId" type="Long" id="2"/>
+            <!-- An answer, when what was sent asked for one (RUMI-560: the peer table, as JSON). -->
+            <field name="data" type="String" id="3"/>
         </message>
         <!-- To a new agent process, from the FirstMessage: one stored transcript part, pushed back in order. -->
         <message name="AgentTranscriptSeed" id="7">
@@ -71,6 +73,32 @@
         <!-- From the connector: the agent process died and a new one was started in its place (RUMI-559). -->
         <message name="AgentProcessRestarted" id="9">
             <field name="restarts" type="Integer" id="1"/>
+        </message>
+        <!-- RUMI-560, from the agent process's list_peers tool: answered with the peer table in AgentStored.data. -->
+        <message name="AgentListPeers" id="10">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="ackId" type="Long" id="2"/>
+        </message>
+        <!-- RUMI-560, from the agent process's ask_peer tool: send the peer an AgentRequest on this turn's behalf. -->
+        <message name="AgentAskPeer" id="11">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="turnId" type="String" id="2"/>
+            <field name="askId" type="String" id="3"/>
+            <field name="peer" type="String" id="4"/>
+            <field name="prompt" type="String" id="5"/>
+            <field name="ackId" type="Long" id="6"/>
+        </message>
+        <!-- To the agent process: one of the peer's notifications (kind notification), or the end of the ask (kind
+             reply: the peer's reply, or an error or timeout decided here). -->
+        <message name="AgentPeerAnswer" id="12">
+            <field name="askId" type="String" id="1"/>
+            <field name="kind" type="String" id="2"/>
+            <field name="status" type="String" id="3"/>
+            <field name="payload" type="String" id="4"/>
+        </message>
+        <!-- Scheduled when an ask is sent: if the peer has not replied by then, the ask fails. -->
+        <message name="AgentAskTimeout" id="13">
+            <field name="askId" type="String" id="1"/>
         </message>
     </messages>
 

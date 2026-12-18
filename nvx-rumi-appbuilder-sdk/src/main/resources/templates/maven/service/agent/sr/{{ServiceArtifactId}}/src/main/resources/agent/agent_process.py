@@ -9,9 +9,13 @@ to stdout. Anything for humans goes to stderr, never stdout.
        {"op": "seed", "sessionId", "subpath", "data", "more": bool}
                                                        a stored transcript, pushed to a fresh process
        {"op": "ready"}                                 every transcript is here: turns may start
+       {"op": "peer", "askId", "kind", "status", "payload"}
+                                                       a peer's notification (kind notification) or the end of an ask
   out: {"sessionId", "turnId", "seq", "kind", "payload", "ackId"}
        kind: started, text, thinking, tool_use, tool_result, mirror_error, and last: result, error, stopped
        {"op": "append", "sessionId", "subpath", "ackId", "entries": [...]}
+       {"op": "peers", "sessionId", "ackId"}           the peer table comes back as "stored"'s data
+       {"op": "ask", "sessionId", "turnId", "askId", "peer", "prompt", "ackId"}
 
 Nothing is lost (RUMI-559): every line written to stdout carries an ackId, and nothing more is written until the
 service answers "stored" for it, so each event and transcript entry is in replicated state before the agent goes on.
@@ -22,6 +26,10 @@ the service, which stores them, and returns once "stored" comes back. A fresh pr
 the connector replaced one that died) is pushed every stored transcript ("seed"), then "ready"; turns sent before
 "ready" wait for it, so a resumed session is never loaded before its transcript is here. A turn the old process was
 running arrives again with redrive set, and is continued rather than started afresh.
+
+Peers (RUMI-560): a turn has two tools, list_peers and ask_peer. ask_peer sends the peer an ordinary request on
+the turn's behalf; the peer's notifications and its reply come back to the tool call. The service refuses an unknown or
+silent peer at once, and fails an ask the peer has not replied to in time.
 
 Modes:
   --stub  canned events, no model, no network, no API key (tests and the release gate)
@@ -52,8 +60,12 @@ class Acks:
     def __init__(self):
         self._next = 0
         self._waiting = {}  # ackId -> Future
+        self._closed = False
 
     async def send(self, line):
+        """Writes the line and returns once it is stored, with the answer's data when it carries one."""
+        if self._closed:
+            raise ConnectionError("the service closed this agent process")
         self._next += 1
         ack_id = self._next
         stored = asyncio.get_running_loop().create_future()
@@ -61,12 +73,21 @@ class Acks:
         line["ackId"] = ack_id
         sys.stdout.write(json.dumps(line) + "\n")
         sys.stdout.flush()
-        await stored
+        return await stored
 
     def stored(self, req):
         stored = self._waiting.pop(req.get("ackId"), None)
         if stored is not None and not stored.done():
-            stored.set_result(None)
+            stored.set_result(req.get("data"))
+
+    def fail_all(self):
+        """The service has gone: nothing waiting will ever be answered, so stop waiting (the SDK's last transcript flush
+        on shutdown waits here, shielded from cancellation)."""
+        for waiting in self._waiting.values():
+            if not waiting.done():
+                waiting.set_exception(ConnectionError("the service closed this agent process"))
+        self._waiting.clear()
+        self._closed = True
 
 
 ACKS = Acks()
@@ -122,6 +143,70 @@ class RumiSessionStore:
 
 STORE = RumiSessionStore()
 
+# Longest prompt sent to a peer: it travels as one Rumi string.
+MAX_ASK_CHARS = 8000
+
+
+class Peers:
+    """The turn's view of the other agents: list them, and ask one for help."""
+
+    def __init__(self):
+        self._asks = {}  # askId -> {"notes": [...], "parts": [...], "done": Future}
+
+    async def list(self, session_id):
+        return json.loads(await ACKS.send({"op": "peers", "sessionId": session_id}) or "[]")
+
+    async def ask(self, session_id, turn_id, peer, prompt):
+        """The peer's reply as (ok, text): its notifications first, then what it replied, or why the ask failed."""
+        if len(prompt) > MAX_ASK_CHARS:
+            raise ValueError("a request to a peer can be at most %d characters; this one is %d" % (MAX_ASK_CHARS, len(prompt)))
+        ask_id = str(uuid.uuid4())
+        state = {"notes": [], "parts": [], "done": asyncio.get_running_loop().create_future()}
+        self._asks[ask_id] = state
+        try:
+            await ACKS.send({"op": "ask", "sessionId": session_id, "turnId": turn_id, "askId": ask_id, "peer": peer, "prompt": prompt})
+            status, text = await state["done"]
+        finally:
+            self._asks.pop(ask_id, None)
+        notes = "".join("[%s] %s\n" % (kind, payload[:500]) for kind, payload in state["notes"][-20:])
+        heading = "%s replied" % peer if status == "ok" else "the request to %s failed (%s)" % (peer, status)
+        return status == "ok", ("%s's progress:\n%s\n" % (peer, notes) if notes else "") + "%s:\n%s" % (heading, text)
+
+    def answer(self, req):
+        state = self._asks.get(req.get("askId"))
+        if state is not None:
+            payload = req.get("payload") or ""
+            if req.get("kind") == "notification" and req.get("status") == "part":
+                state["parts"].append(payload)  # a long payload's earlier pieces; its own kind comes with the last
+            elif req.get("kind") == "notification":
+                state["notes"].append((req.get("status"), "".join(state["parts"]) + payload))
+                state["parts"] = []
+            elif not state["done"].done():
+                state["done"].set_result((req.get("status"), "".join(state["parts"]) + payload))
+
+
+PEERS = Peers()
+
+
+def peer_tools(session_id, turn_id):
+    """The turn's peer tools, as an in-process MCP server for the Agent SDK."""
+    from claude_agent_sdk import create_sdk_mcp_server, tool
+
+    @tool("list_peers", "List the other agents in this app that you can ask for help, with what each is for.", {})
+    async def list_peers(args):
+        return {"content": [{"type": "text", "text": json.dumps(await PEERS.list(session_id))}]}
+
+    @tool("ask_peer", "Ask another agent in this app (by its name from list_peers) to do something for you, and wait "
+                      "for its reply.", {"peer": str, "request": str})
+    async def ask_peer(args):
+        try:
+            ok, text = await PEERS.ask(session_id, turn_id, args["peer"], args["request"])
+        except ValueError as refused:
+            ok, text = False, str(refused)
+        return {"content": [{"type": "text", "text": text}], "is_error": not ok}
+
+    return create_sdk_mcp_server("peers", tools=[list_peers, ask_peer])
+
 
 async def stub_turn(req):
     """Canned events, through the same session store and acknowledgements as a real turn, so tests prove their path."""
@@ -139,6 +224,22 @@ async def stub_turn(req):
     count = len(users) if continuing else len(users) + 1
     if not continuing:
         await STORE.append(key, [{"type": "user", "uuid": str(uuid.uuid4()), "prompt": prompt}])
+    if prompt.startswith("peers:"):
+        reply = "peers: " + json.dumps(await PEERS.list(sid))
+    elif prompt.startswith("ask:"):
+        # ask:<peer>:<request> - the stub's stand-in for the model calling ask_peer.
+        _, peer, request = prompt.split(":", 2)
+        await emit(sid, tid, 1, "tool_use", json.dumps({"name": "ask_peer", "input": {"peer": peer, "request": request}}))
+        ok, text = await PEERS.ask(sid, tid, peer, request)
+        reply = "asked %s (%s): %s" % (peer, "ok" if ok else "failed", text)
+    else:
+        reply = await stub_work(sid, tid, prompt, count, continuing)
+    await STORE.append(key, [{"type": "assistant", "uuid": str(uuid.uuid4()), "text": reply}])
+    await emit(sid, tid, 2, "result", reply)
+
+
+async def stub_work(sid, tid, prompt, count, continuing):
+    """What the stub does for an ordinary prompt; its prefix picks a behaviour a test needs."""
     if prompt.startswith("noise:"):
         print("not an event: a library writing to stdout", flush=True)  # the connector must skip this line
     await emit(sid, tid, 1, "text", "Thinking about: " + prompt)
@@ -157,8 +258,7 @@ async def stub_turn(req):
         reply = "x" * 40000  # larger than one Rumi string: the connector must split it, reply and transcript entry
     else:
         reply = "stub reply to '%s' (turn %d of this session%s)" % (prompt, count, ", continued" if continuing else "")
-    await STORE.append(key, [{"type": "assistant", "uuid": str(uuid.uuid4()), "text": reply}])
-    await emit(sid, tid, 2, "result", reply)
+    return reply
 
 
 def _system_prompt():
@@ -172,6 +272,7 @@ async def real_turn(req):
                                   TextBlock, ThinkingBlock, ToolResultBlock, ToolUseBlock, UserMessage, query)
     sid, tid = req["sessionId"], req["turnId"]
     tools = [t.strip() for t in os.environ.get("RUMI_AGENT_ALLOWED_TOOLS", "").split(",") if t.strip()]
+    tools += ["mcp__peers__list_peers", "mcp__peers__ask_peer"]  # every agent may ask its peers (RUMI-560)
     options = dict(
         model=os.environ.get("RUMI_AGENT_MODEL") or None,
         max_turns=int(os.environ.get("RUMI_AGENT_MAX_TURNS", "10")),
@@ -183,6 +284,7 @@ async def real_turn(req):
         # before it yields the turn's result, so a turn's reply never goes out ahead of its transcript.
         session_store=STORE,
         session_store_flush="eager",
+        mcp_servers={"peers": peer_tools(sid, tid)},
     )
     prompt = req["prompt"]
     if req.get("resume"):
@@ -250,6 +352,8 @@ async def main():
         key = (req.get("sessionId"), req.get("turnId"))
         if op == "stored":
             ACKS.stored(req)
+        elif op == "peer":
+            PEERS.answer(req)
         elif op == "seed":
             STORE.seed(req)
         elif op == "ready":
@@ -263,6 +367,7 @@ async def main():
             waiting.append(req)
         elif op == "stop" and key in running:
             running[key].cancel()
+    ACKS.fail_all()
     for task in list(running.values()):
         task.cancel()
     print("agent process: stdin closed, exiting", file=sys.stderr)

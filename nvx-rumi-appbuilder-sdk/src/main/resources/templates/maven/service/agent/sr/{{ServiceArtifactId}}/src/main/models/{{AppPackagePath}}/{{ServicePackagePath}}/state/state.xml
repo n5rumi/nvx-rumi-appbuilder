@@ -12,6 +12,8 @@
             <!-- A collection is a TYPE; the state root holds it through a field of that type. -->
             <field name="sessions" type="AgentSessions" id="2"/>
             <field name="peers" type="AgentPeers" id="3"/>
+            <!-- RUMI-560: requests this agent's turns have sent to peers, awaiting their reply, keyed by askId. -->
+            <field name="asks" type="AgentAsks" id="4"/>
         </entity>
         <!-- One per conversation. The session id IS the Agent SDK's session id. -->
         <entity name="AgentSession" id="2">
@@ -38,6 +40,15 @@
         </entity>
         <!-- One piece of one transcript entry (a JSON line of the Agent SDK's transcript). An entry longer than
              one Rumi string spans several parts: each but its last has more = true. -->
+        <!-- RUMI-560: one request to a peer, made by a turn's ask_peer tool. The peer runs it as turn askId of
+             session peerSessionId, so its notifications and reply come back keyed by that. -->
+        <entity name="AgentAsk" id="8">
+            <field name="askId" type="String" id="1"/>
+            <field name="sessionId" type="String" id="2"/>
+            <field name="turnId" type="String" id="3"/>
+            <field name="peer" type="String" id="4"/>
+            <field name="peerSessionId" type="String" id="5"/>
+        </entity>
         <entity name="TranscriptPart" id="6">
             <!-- The SDK's subpath: empty for the main transcript, "subagents/agent-..." for a subagent's. -->
             <field name="subpath" type="String" id="1"/>
@@ -52,5 +63,6 @@
         <!-- Keyed 0, 1, 2, ... in the order the parts were stored (ADML has no list). Entities and collections
              share one id space. -->
         <collection name="AgentTranscript" is="LongMap" contains="TranscriptPart" id="7"/>
+        <collection name="AgentAsks" is="StringMap" contains="AgentAsk" id="9"/>
     </collections>
 </model>
