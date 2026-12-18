@@ -124,6 +124,9 @@ Each caller gets a generated `<service>.agents.AgentCalls` and handlers in its `
   after a failover the event reports `isComplete() == false` rather than pretending to be whole.
 - A timeout is a scheduled `AgentCallTimeout` (a shared ROE message) to the service itself; a reply after it is
   dropped.
+- **The joins are reported (RUMI-594).** Adding the app's first agent edits services the caller did not name, so
+  `add_service`'s result carries `otherServicesChanged` (SDK `ServiceBuilder.getOtherServicesChanged()`): each other
+  service's `Main.java`, its new `agents/AgentCalls.java`, and `config.xml`. Absent when nothing else changed.
 
 `AgentTurn`, `AgentProcessEvent` and `AgentStored` are **internal** to one service and travel only on
 its private connector bus.

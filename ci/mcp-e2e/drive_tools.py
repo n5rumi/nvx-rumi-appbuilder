@@ -189,7 +189,12 @@ async def main():
         check("remove_rest_endpoint + remove_service_client leave no callers", callers == [], str(callers)[:200])
 
         # RUMI-561: an agent service, configured through the MCP tools and read back through REST.
-        await call(mcp, "add_service", app_root=root, name="helper", type="agent", clustered=True)
+        added = await call(mcp, "add_service", app_root=root, name="helper", type="agent", clustered=True)
+        others = added.get("otherServicesChanged") or {}
+        changed = " ".join(others.get("filesCreated", []) + others.get("filesModified", []))
+        check("RUMI-594: adding the first agent reports the other services it joined",
+              "proc/agents/AgentCalls.java" in changed and "web/agents/AgentCalls.java" in changed
+              and "config.xml" in changed, json.dumps(added)[:400])
         cfg = await call(mcp, "get_agent_config", app_root=root, name="helper")
         check("add_service type=agent scaffolds an agent", cfg.get("model") == "claude-opus-5-5", str(cfg)[:200])
         res = await call(mcp, "update_agent_config", app_root=root, name="helper", model="claude-haiku-5-5",

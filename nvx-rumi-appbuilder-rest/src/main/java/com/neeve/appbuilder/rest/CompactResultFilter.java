@@ -24,6 +24,7 @@ package com.neeve.appbuilder.rest;
 import com.neeve.appbuilder.model.BatchResult;
 import com.neeve.appbuilder.model.ChangeSet;
 import com.neeve.appbuilder.model.ServiceInfo;
+import com.neeve.appbuilder.rest.dto.AddServiceResult;
 import com.neeve.appbuilder.rest.dto.CompactReceipt;
 import com.neeve.appbuilder.rest.dto.ServiceInfoView;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -77,7 +78,7 @@ public class CompactResultFilter implements ContainerResponseFilter {
         Object entity = response.getEntity();
         if (entity == null) return;
         boolean isReceipt = entity instanceof ChangeSet || entity instanceof BatchResult;
-        if (!isReceipt && !(entity instanceof ServiceInfo)) return;
+        if (!isReceipt && !(entity instanceof ServiceInfo) && !(entity instanceof AddServiceResult)) return;
 
         if (Boolean.parseBoolean(request.getUriInfo().getQueryParameters().getFirst(DETAIL_PARAM))) {
             return;   // the untouched SDK object: every key, absolute paths
@@ -97,6 +98,14 @@ public class CompactResultFilter implements ContainerResponseFilter {
             response.setEntity(CompactReceipt.of((ChangeSet) entity, shorten));
         } else if (entity instanceof BatchResult) {
             response.setEntity(CompactReceipt.of((BatchResult) entity, shorten));
+        } else if (entity instanceof AddServiceResult) {
+            // RUMI-594: the new service and the other services' receipt, each shortened as on its own
+            AddServiceResult added = (AddServiceResult) entity;
+            Object service = added.getService() instanceof ServiceInfo
+                ? ServiceInfoView.of((ServiceInfo) added.getService(), shorten) : added.getService();
+            Object others = added.getOtherServicesChanged() instanceof ChangeSet
+                ? CompactReceipt.of((ChangeSet) added.getOtherServicesChanged(), shorten) : added.getOtherServicesChanged();
+            response.setEntity(new AddServiceResult(service, others));
         } else {
             // ServiceInfo.moduleDir is the app root again, on the endpoint that
             // starts every build. "Every write" was not true without this.

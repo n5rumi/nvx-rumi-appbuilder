@@ -531,6 +531,19 @@ public class ServiceBuilder {
         }
     }
 
+    /** Each file once (every handler re-records its Main.java, every join config.xml); a noop when there are none. */
+    static ChangeSet otherServicesChangedFrom(ChangeSet joined, String reason) {
+        final java.util.LinkedHashSet<Path> created = new java.util.LinkedHashSet<Path>(joined.getFilesCreated());
+        final java.util.LinkedHashSet<Path> modified = new java.util.LinkedHashSet<Path>();
+        for (Path p : joined.getFilesModified()) {
+            if (!created.contains(p)) modified.add(p);
+        }
+        return created.isEmpty() && modified.isEmpty()
+            ? ChangeSet.noop("no other service was changed")
+            : ChangeSet.builder().filesCreated(new ArrayList<Path>(created)).filesModified(new ArrayList<Path>(modified))
+                .reason(reason).applied(true).build();
+    }
+
     static void addSharedAgentMessages(Path appRoot, String serviceName) throws IOException {
         final Map<String, String> none = java.util.Collections.emptyMap();
         for (String[] message : SHARED_AGENT_MESSAGES) {
@@ -554,7 +567,21 @@ public class ServiceBuilder {
         ApiOperationEditor.addOperation(appRoot, serviceName, "echo", request, response, false);
     }
 
+    /** What the most recent {@link #createService} call changed beyond the new service itself (RUMI-594). */
+    private ChangeSet otherServicesChanged = ChangeSet.noop("no service has been created yet");
+
+    /**
+     * The edits the MOST RECENT {@link #createService} call made to services other than the one it created: in an app
+     * that has an agent, every service joins the agents' bus (RUMI-591), so adding the app's first agent changes every
+     * other service's {@code Main.java}, adds its {@code agents/AgentCalls.java}, and edits {@code config.xml}. Paths
+     * are absolute. {@link ChangeSet#noop} when nothing else changed. Read it after each call when calls are chained.
+     */
+    public ChangeSet getOtherServicesChanged() {
+        return otherServicesChanged;
+    }
+
     public ServiceBuilder createService(ServiceParams params) throws Exception {
+        otherServicesChanged = ChangeSet.noop("no other service was changed");
         // validate
         if (params == null) {
             throw new IllegalArgumentException("params cannot be null");
@@ -631,14 +658,18 @@ public class ServiceBuilder {
 
         // every service in an app that has an agent can call it (RUMI-591): an agent joins every other service,
         // and a service added to an app that has one joins on creation
+        final ChangeSet.Builder joins = ChangeSet.builder();
         if (params.getServiceType() == ServiceType.AGENT) {
-            AgentCallers.joinAll(appRoot, false, ChangeSet.builder());
+            AgentCallers.joinAll(appRoot, false, joins);
+            otherServicesChanged = otherServicesChangedFrom(joins.build(), "every service in the app joined the agents' bus so it can call "
+                + params.getServiceName() + ": handlers added to each Main.java, an agents/AgentCalls.java for each, config.xml");
         }
         else if (AgentCallers.appHasAgent(appRoot, null)) {
             // the shared messages first: an app whose agent predates AgentCallTimeout lacks it, and the generated
             // AgentCalls uses it (review of #52); adding them is a no-op for those already there
             addSharedAgentMessages(appRoot, params.getServiceName());
-            AgentCallers.join(appRoot, params.getServiceName(), false, ChangeSet.builder());
+            // only the new service's own files and its own template in config.xml: nothing of another service changes
+            AgentCallers.join(appRoot, params.getServiceName(), false, joins);
         }
 
         // done

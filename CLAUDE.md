@@ -692,13 +692,19 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
 - **Every service is an agent caller (RUMI-591), with NO operation** (Girish, 2026-12-18): `AgentCallers` runs
   inside `add_service`/`remove_service`. The first agent joins every other service to `<app>-agents`
   (`agent-replies`, filter `requester=<service>`); a service added later joins on creation; the last agent's removal
-  takes the joins out (`isCallerJoin`: exactly one channel, so an agent's own join is never touched) and leaves the
+  takes the joins out (`isCallerJoin`: exactly `agents` unjoined plus `agent-replies`, so an agent's own join, which also has `agent-broadcast`, is never touched) and leaves the
   code. Generated per caller: `<service>.agents.AgentCalls` (marker `// @agent-calls`, never overwritten) and
   handlers in `Main`. ⚠️ **Rumi rule (Girish): a service SENDS only on channels listed under that bus in its app
   config's `<messaging>`, and RECEIVES only on channels it also JOINS.** The caller's join therefore lists `agents`
   with `join="false"` (send only; joining would deliver every agent's requests to it) and `agent-replies` joined
   with its `requester=` filter. Listing only `agent-replies` failed at send time with "outbound channel cannot be
-  null" (the gate caught it). ⚠️ A webservice sends THROUGH THE ENGINE (`ask` injects; `onAgentRequest` forwards) never from
+  null" (the gate caught it). **What the joins change is REPORTED (RUMI-594):**
+  `ServiceBuilder.getOtherServicesChanged()` (the most recent `createService` call; absolute paths; a noop when nothing
+  else changed), REST `add_service`'s `otherServicesChanged` (the service's fields stay at the top level through
+  `@JsonUnwrapped`; absent when null; a service that cannot be read back is an error, never `{}`), passed through by the
+  Dev MCP. ⚠️ The CLI does NOT print it yet: `rumi dev service add` discards the builder; n5-rumi-cli-developer
+  adds it at the 1.0.33 pin. Only adding an agent
+  changes OTHER services; a service added later changes only itself. ⚠️ A webservice sends THROUGH THE ENGINE (`ask` injects; `onAgentRequest` forwards) never from
   the REST thread. Gate: `AgentCallerTest` (a 40000-char answer whole, a call to no agent times out).
 - **Configuration (RUMI-561):** `AgentEditor` (REST `GET/PUT /v1/services/{name}/agent`) edits model,
   maxTurns, allowedTools (global env entries whose keys it reads from the connector descriptor), purpose
