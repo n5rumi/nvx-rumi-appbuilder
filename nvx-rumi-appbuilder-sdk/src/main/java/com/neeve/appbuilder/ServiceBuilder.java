@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.neeve.appbuilder.model.ChangeSet;
 import com.neeve.appbuilder.model.FieldDef;
 
 public class ServiceBuilder {
@@ -500,6 +501,8 @@ public class ServiceBuilder {
         { "AgentReply", "agentName", "requester", "sessionId", "turnId", "status", "text" },
         { "AgentStop", "agentName", "requester", "sessionId", "turnId" },
         { "AgentBroadcast", "senderName", "purpose" },
+        // RUMI-591: a calling service schedules this to itself, to time out a call no agent answers
+        { "AgentCallTimeout", "agentName", "sessionId", "turnId", "timeoutMillis:Long" },
     };
 
     /**
@@ -566,7 +569,10 @@ public class ServiceBuilder {
         // checked before anything is written
         boolean sampleEcho = params.getServiceType() == ServiceType.PROCESSOR && params.isIncludeSamples();
         if (sampleEcho) requireSampleEchoNamesFree(appRoot, params.getServiceName());
-        if (params.getServiceType() == ServiceType.AGENT) requireSharedAgentMessagesCompatible(appRoot);
+        if (params.getServiceType() == ServiceType.AGENT) {
+            requireSharedAgentMessagesCompatible(appRoot);
+            AgentCallers.requireJoinable(appRoot, params.getServiceName());
+        }
 
         // extract template to a temp directory
         Path templateDir;
@@ -621,6 +627,18 @@ public class ServiceBuilder {
         // an agent service talks through the shared agent messages (RUMI-556/557)
         if (params.getServiceType() == ServiceType.AGENT) {
             addSharedAgentMessages(appRoot, params.getServiceName());
+        }
+
+        // every service in an app that has an agent can call it (RUMI-591): an agent joins every other service,
+        // and a service added to an app that has one joins on creation
+        if (params.getServiceType() == ServiceType.AGENT) {
+            AgentCallers.joinAll(appRoot, false, ChangeSet.builder());
+        }
+        else if (AgentCallers.appHasAgent(appRoot, null)) {
+            // the shared messages first: an app whose agent predates AgentCallTimeout lacks it, and the generated
+            // AgentCalls uses it (review of #52); adding them is a no-op for those already there
+            addSharedAgentMessages(appRoot, params.getServiceName());
+            AgentCallers.join(appRoot, params.getServiceName(), false, ChangeSet.builder());
         }
 
         // done

@@ -246,6 +246,21 @@ public class Build {
         RestEndpointEditor.addEndpoint(app, "gateway", "POST", "/orders/lookup",
             String.format(call, "body"), List.of(), false);
 
+        // RUMI-591: the agents joined every service, so the gateway's REST code can call one through its engine.
+        // AgentCallerTest calls this over HTTP: a long answer arrives whole, and a call to no agent times out.
+        RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/agent-calls",
+            "final AgentCalls calls = AgentCalls.of(_engineProvider.getEngine());\n"
+          + "try {\n"
+          + "    final AgentCalls.Event big = calls.ask(\"assistant\", java.util.UUID.randomUUID().toString(), \"big: the whole of it\", 30000);\n"
+          + "    final AgentCalls.Event none = calls.ask(\"nobody\", java.util.UUID.randomUUID().toString(), \"hello\", 2000);\n"
+          + "    return Response.ok(big.getKind() + \" \" + big.getText().length() + \" \" + big.isComplete()\n"
+          + "                       + \" | \" + none.getKind()).build();\n"
+          + "} catch (InterruptedException interrupted) {\n"
+          + "    Thread.currentThread().interrupt();\n"
+          + "    return Response.serverError().build();\n"
+          + "}",
+            List.of("com.example.demo.gateway.agents.AgentCalls"), false);
+
         // RUMI-459: with samples, the two request-reply kinds the README shows,
         // added exactly as it says: the gateway's own echo by injection, and the
         // processor's echo operation through its client.
@@ -486,7 +501,7 @@ verify_mode() {
     # With samples, SampleEchoTest also calls the processor's sample echo
     # through its client (RUMI-459); it needs a JVM of its own for the same reason.
     # AgentServiceTest (RUMI-557) too: it runs two clustered agents and sets system properties.
-    local own_jvm=(RestEndpointTest AgentServiceTest)
+    local own_jvm=(RestEndpointTest AgentServiceTest AgentCallerTest)
     [[ "${include_samples}" == "true" ]] && own_jvm+=(SampleEchoTest)
     local t2
     for t2 in "${own_jvm[@]}"; do

@@ -139,6 +139,9 @@ public final class JavaSourceEditor {
         if (fqn != null) {
             cu.addImport(fqn);
         }
+        // The annotation the method is written with. A bare driver or connector Main has no handler, so nothing
+        // imported it and the first handler added there did not compile (found by RUMI-591's gate).
+        cu.addImport("com.neeve.aep.annotations.EventHandler");
 
         // The body's own types. Model types are resolved from the models, so a
         // name is imported only when it genuinely exists there -- never guessed.

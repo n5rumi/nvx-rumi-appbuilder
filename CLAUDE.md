@@ -680,6 +680,17 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   ask from a turn that has ended is refused, the peer table is capped to fit one Rumi string, and
   `askTimeoutMillis` stops a peer that never answers. ⚠️ The SDK's final transcript flush is shielded from
   cancellation: on stdin EOF the process fails every pending wait AND refuses new sends, or it never exits.
+- **Every service is an agent caller (RUMI-591), with NO operation** (Girish, 2026-12-18): `AgentCallers` runs
+  inside `add_service`/`remove_service`. The first agent joins every other service to `<app>-agents`
+  (`agent-replies`, filter `requester=<service>`); a service added later joins on creation; the last agent's removal
+  takes the joins out (`isCallerJoin`: exactly one channel, so an agent's own join is never touched) and leaves the
+  code. Generated per caller: `<service>.agents.AgentCalls` (marker `// @agent-calls`, never overwritten) and
+  handlers in `Main`. ⚠️ **Rumi rule (Girish): a service SENDS only on channels listed under that bus in its app
+  config's `<messaging>`, and RECEIVES only on channels it also JOINS.** The caller's join therefore lists `agents`
+  with `join="false"` (send only; joining would deliver every agent's requests to it) and `agent-replies` joined
+  with its `requester=` filter. Listing only `agent-replies` failed at send time with "outbound channel cannot be
+  null" (the gate caught it). ⚠️ A webservice sends THROUGH THE ENGINE (`ask` injects; `onAgentRequest` forwards) never from
+  the REST thread. Gate: `AgentCallerTest` (a 40000-char answer whole, a call to no agent times out).
 - **Configuration (RUMI-561):** `AgentEditor` (REST `GET/PUT /v1/services/{name}/agent`) edits model,
   maxTurns, allowedTools (global env entries whose keys it reads from the connector descriptor), purpose
   (`AGENT_PURPOSE`) and the system prompt (Dev MCP `get_agent_config` / `update_agent_config`, and

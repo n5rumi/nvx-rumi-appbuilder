@@ -108,8 +108,22 @@ What a caller must handle:
   agent holds, or one sent before the caller joined `<app>-agents`, reaches no agent and gets no reply. Always wait
   for the reply with a timeout.
 
-All travel on the app's `<app>-agents` bus. ⚠️ Only agent services join it: a processor or webservice that calls an
-agent must add the bus to its own configuration by hand, as App Builder has no operation for that yet.
+All travel on the app's `<app>-agents` bus.
+
+**Every service calls agents with no wiring of its own (RUMI-591, Girish 2026-12-18).** There is no operation for it.
+In an app that has an agent, every service joins the bus with `agent-replies` filtered `requester=<its name>`, and
+sends on `agents` without joining it. It joins as a side effect of `add_service`: adding the first agent joins the
+services already there, and a service added later joins when it is created. Removing the last agent takes the joins
+out of the configuration; the calling code stays (the shared `Agent*` messages are never removed, so it compiles).
+Each caller gets a generated `<service>.agents.AgentCalls` and handlers in its `Main`
+(`onAgentNotification`, `onAgentReply`, `onAgentCallTimeout`, and for a webservice `onAgentRequest`):
+- `send(...)` from a handler, on the engine thread, so the request goes out with the transaction.
+- `ask(...)` from a webservice's REST thread: it injects the request into the engine (the `onAgentRequest`
+  handler sends it) and waits on an in-memory waiter that `onAgentReply` completes. Never send from the REST thread.
+- Each run of `part`s is joined into the event that follows. A partial answer is kept in memory on the primary:
+  after a failover the event reports `isComplete() == false` rather than pretending to be whole.
+- A timeout is a scheduled `AgentCallTimeout` (a shared ROE message) to the service itself; a reply after it is
+  dropped.
 
 `AgentTurn`, `AgentProcessEvent` and `AgentStored` are **internal** to one service and travel only on
 its private connector bus.
