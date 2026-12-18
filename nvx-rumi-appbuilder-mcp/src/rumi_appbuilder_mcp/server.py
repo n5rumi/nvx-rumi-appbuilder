@@ -970,4 +970,81 @@ The generated app's own `README.md` carries the full table and worked examples
 for each request-reply kind. It ships in every scaffold, in both sample modes.
 """
 
+    # RUMI-593: the same idea for agent services. A coding agent can scaffold and configure an agent with tools,
+    # but how to CALL one, and the rules of a conversation, live only in the generated Main.java and the design
+    # doc, and the Rumi docs reach a box only after a release. A summary with pointers again; a test keeps its
+    # message fields in step with ServiceBuilder.SHARED_AGENT_MESSAGES.
+    @mcp.resource(
+        "rumi-dev://guide/agents",
+        name="agent-services",
+        title="Agent services: calling an agent, and how a conversation works",
+        mime_type="text/markdown",
+        description=(
+            "Read before adding or calling an agent service. The messages a caller sends and gets back, the "
+            "conversation rules, two things every caller must handle, and what is not covered yet."
+        ),
+    )
+    def guide_agents() -> str:
+        return """# Agent services
+
+An agent service is a Rumi service with a Claude model inside (the Claude Agent SDK). Other services and agents
+give it work with messages, and get its progress and answer back as messages.
+
+## Add and configure one with tools
+
+- `add_service` with `type="agent"`; `clustered=True` gives it a backup that holds its conversations.
+- `get_agent_config` / `update_agent_config`: model, max turns, allowed tools, purpose (the one line other agents
+  see) and system prompt (`src/main/resources/agent/system_prompt.md` in its module). Rebuild to take effect.
+
+## Calling an agent
+
+Requests and replies are messages in the app's shared ROE model, on the `<app>-agents` bus:
+
+| Message | Fields | Channel, keyed by |
+|---|---|---|
+| `AgentRequest` | agentName, sessionId, turnId, requester, prompt | `agents`, agentName |
+| `AgentStop` | agentName, requester, sessionId, turnId | `agents`, agentName |
+| `AgentNotification` | agentName, requester, sessionId, turnId, seq, kind, payload | `agent-replies`, requester |
+| `AgentReply` | agentName, requester, sessionId, turnId, status, text | `agent-replies`, requester |
+
+- `sessionId` must be a UUID: it IS the conversation. Reuse it to continue; a new one starts afresh.
+- `turnId` and `requester` are required. Replies are keyed by `requester`, so name yourself consistently.
+- One turn per session at a time; the agent also caps turns in flight (4 by default). Either way: `busy`.
+- `AgentReply.status`: `ok`; `error` (the turn failed, or the agent process is down and no turn started: see
+  the service's log, retrying will not help); `stopped`; `busy`; `invalid` (sessionId not a UUID, or no
+  turnId). A request with no `requester` gets no reply at all: there is no one to key it to.
+- `AgentStop` acts only on the turn running now (same sessionId and turnId) and is answered by that turn's
+  `stopped` reply. Any other stop, for a finished turn or a stale turnId, is ignored with no reply.
+- Notification kinds: `text`, `thinking`, `tool_use`, `tool_result`, `resumed` (the agent restarted mid-turn
+  and is continuing), `mirror_error` (part of the conversation could not be saved), `part`.
+
+## Two things every caller must handle
+
+1. **Long payloads are split.** Any long notification, and the reply, arrives as notifications of kind `part`
+   followed by the event itself, which holds only the LAST piece. A run of `part`s belongs to the next event that
+   is not a `part` (a notification, or the `AgentReply`): join that run in `seq` order, then that event's
+   payload (or the reply's text). Never join every `part` of the turn.
+2. **No agent, no reply.** A request to a name no agent holds, or sent before the caller joined the bus, gets
+   nothing back. Always wait for the reply with a timeout.
+
+## Agents calling agents
+
+Needs no code: every agent's turn has `list_peers` and `ask_peer` tools, and asks go through the same messages.
+
+## What it does not cover
+
+- **A processor or webservice calling an agent has no tool yet.** Only agent services join `<app>-agents`; a
+  caller must add that bus to its own configuration by hand (the `agents` channel to send on, `agent-replies`
+  joined and keyed by its requester name), then send and handle the messages above. Do not go looking for a
+  tool for it.
+- **Failover of an agent service is not verified** until a Rumi fix ships (RUMI-584). Restart of a crashed
+  agent process is.
+- **Transcripts are kept and never trimmed** (RUMI-585).
+
+## Where the detail is
+
+The agent's generated `Main.java`: its class javadoc and handlers are the contract, and its
+`AgentConnector` and `agent_process.py` show what reaches the model.
+"""
+
     return mcp

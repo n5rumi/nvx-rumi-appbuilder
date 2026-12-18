@@ -516,7 +516,7 @@ Verified over the wire, not read off the source:
 | — write, idempotent | 21 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_` |
 | — destructive | 12 | `remove_`/`delete_` |
 | — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
-| Resources | **1** | `rumi-dev://guide/web-tier` |
+| Resources | **2** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593) |
 | Prompts | **0** | RUMI-524 |
 
 - **Annotations are derived from the tool NAME**, in `_annotations_for`, not
