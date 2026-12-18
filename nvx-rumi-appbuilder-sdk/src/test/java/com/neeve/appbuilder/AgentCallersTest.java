@@ -1,0 +1,153 @@
+/**
+ * Copyright 2022 N5 Technologies, Inc
+ *
+ * This product includes software developed at N5 Technologies, Inc
+ * (http://www.n5corp.com/) as well as software licenced to N5 Technologies,
+ * Inc under one or more contributor license agreements. See the NOTICE
+ * file distributed with this work for additional information regarding
+ * copyright ownership.
+ *
+ * N5 Technologies licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at:
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.neeve.appbuilder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import com.neeve.appbuilder.test.TestAppFactory;
+
+/**
+ * RUMI-591: every service in an app that has an agent joins the agents' bus, with no operation of its own (Girish,
+ * 2026-12-18). Adding the first agent joins the services already there; a service added later joins when created;
+ * removing the last agent takes the joins out, leaving the calling code.
+ */
+public class AgentCallersTest {
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    private Path app;
+    private Path config;
+
+    @Before
+    public void scaffold() throws Exception {
+        app = TestAppFactory.newApp("demo").packageName("com.example.demo").includeSamples(false).scaffoldAt(tmp.getRoot().toPath());
+        config = app.resolve("test-demo-system/conf/config.xml");
+    }
+
+    @Test
+    public void anAppWithoutAnAgentJoinsNothing() throws Exception {
+        TestAppFactory.addProcessor(app, "orders");
+        assertFalse(read(config).contains("demo-agents"));
+        assertFalse(Files.exists(helper("orders")));
+    }
+
+    @Test
+    public void theFirstAgentJoinsEveryServiceAlreadyThere() throws Exception {
+        TestAppFactory.addProcessor(app, "orders");
+        TestAppFactory.addWebservice(app, "gateway");
+        TestAppFactory.addDriver(app, "feeder");
+        TestAppFactory.addConnector(app, "sink");
+        TestAppFactory.addAgent(app, "assistant");
+        for (String service : new String[] { "orders", "gateway", "feeder", "sink" }) {
+            assertJoined(service);
+        }
+        // The webservice's REST code calls through the engine: it also forwards what AgentCalls.ask injects.
+        assertTrue(read(main("gateway")).contains("public void onAgentRequest("));
+        assertFalse(read(main("orders")).contains("public void onAgentRequest("));
+        // The agent keeps its own join (requests addressed to it, and broadcasts), not a caller's.
+        assertEquals(1, count(read(config), "<filter>agentName=assistant</filter>"));
+        assertFalse(Files.exists(helper("assistant")));
+    }
+
+    @Test
+    public void aServiceAddedLaterJoinsAndASecondAgentChangesNothing() throws Exception {
+        TestAppFactory.addAgent(app, "assistant");
+        TestAppFactory.addProcessor(app, "orders");
+        assertJoined("orders");
+        final String configBefore = read(config);
+        final String mainBefore = read(main("orders"));
+        TestAppFactory.addAgent(app, "researcher");
+        assertEquals("one join per service, whatever the number of agents", 1,
+                     count(read(config), "<filter>requester=orders</filter>"));
+        assertEquals(mainBefore, read(main("orders")));
+        assertTrue(read(config).length() > configBefore.length());
+    }
+
+    @Test
+    public void removingTheLastAgentTakesTheJoinsOutAndLeavesTheCode() throws Exception {
+        TestAppFactory.addProcessor(app, "orders");
+        TestAppFactory.addAgent(app, "assistant");
+        TestAppFactory.addAgent(app, "researcher");
+        ServiceRemover.removeService(app, "assistant", false);
+        assertJoined("orders");
+        ServiceRemover.removeService(app, "researcher", false);
+        assertFalse("no agent left, so no join", read(config).contains("<filter>requester=orders</filter>"));
+        assertTrue("the calling code is the developer's now, and still compiles", Files.exists(helper("orders")));
+        // An agent added again rejoins, without writing a second set of handlers.
+        TestAppFactory.addAgent(app, "assistant");
+        assertJoined("orders");
+    }
+
+    private void assertJoined(String service) throws Exception {
+        final String xml = read(config);
+        assertEquals(service + " joins agent-replies addressed to it, once", 1, count(xml, "<filter>requester=" + service + "</filter>"));
+        // It must LIST the agents channel to send on it (an app may use only the channels it lists), unjoined.
+        assertTrue(service + " lists the agents channel unjoined",
+                   Pattern.compile("<channel join=\"false\" name=\"agents\"/>\\s*<channel join=\"true\" name=\"agent-replies\">\\s*<filter>requester="
+                                   + Pattern.quote(service) + "</filter>").matcher(xml).find());
+        final String helper = read(helper(service));
+        assertTrue(helper.contains(AgentCallers.MARKER));
+        assertTrue(helper.contains("public static final String REQUESTER = \"" + service + "\";"));
+        assertFalse("no token left unrendered", helper.contains("{{"));
+        final String main = read(main(service));
+        for (String handler : new String[] { "onAgentNotification(", "onAgentReply(", "onAgentCallTimeout(" }) {
+            assertEquals(service + " has one " + handler, 1, count(main, "public void " + handler));
+        }
+        assertTrue(main.contains("import com.example.demo." + TokenUtils.toPackagePath(service) + ".agents.AgentCalls;"));
+        // A bare driver or connector Main had no handler, so nothing imported the annotation the handlers use.
+        assertTrue(service + " imports EventHandler", main.contains("import com.neeve.aep.annotations.EventHandler;"));
+    }
+
+    private Path main(String service) throws Exception {
+        return AppIntrospector.resolveMainJavaFile(app, service);
+    }
+
+    private Path helper(String service) throws Exception {
+        return main(service).getParent().resolve("agents").resolve("AgentCalls.java");
+    }
+
+    private static String read(Path file) throws Exception {
+        return Files.readString(file, StandardCharsets.UTF_8);
+    }
+
+    private static int count(String text, String what) {
+        final Matcher m = Pattern.compile(Pattern.quote(what)).matcher(text);
+        int n = 0;
+        while (m.find()) {
+            n++;
+        }
+        return n;
+    }
+}

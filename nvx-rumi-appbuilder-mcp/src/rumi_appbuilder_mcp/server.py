@@ -1027,16 +1027,27 @@ Requests and replies are messages in the app's shared ROE model, on the `<app>-a
 2. **No agent, no reply.** A request to a name no agent holds, or sent before the caller joined the bus, gets
    nothing back. Always wait for the reply with a timeout.
 
+## Calling an agent from a processor, webservice, driver or connector
+
+Nothing to wire: in an app that has an agent, every service joins the agents' bus automatically (adding the first
+agent joins the services already there; a service added later joins when it is created). Each gets a generated
+`<service>.agents.AgentCalls` helper and `onAgentNotification` / `onAgentReply` / `onAgentCallTimeout` handlers in its
+`Main` that pass the messages to it:
+
+- From a handler: `AgentCalls.of(_engine, _messageSender).send(agent, sessionId, turnId, prompt, timeoutMillis)`;
+  act on the completed reply in the generated `onAgentReply` (and a timeout in `onAgentCallTimeout`).
+- From a webservice's REST code: `AgentCalls.of(_engineProvider.getEngine()).ask(agent, sessionId, prompt,
+  timeoutMillis)` returns the whole answer, or status `timeout`. It goes through the engine (never send from the
+  REST thread); the generated `onAgentRequest` handler sends it.
+- The helper joins each run of `part`s for you, and reports a reply whose start a failover lost as
+  `isComplete() == false`.
+
 ## Agents calling agents
 
 Needs no code: every agent's turn has `list_peers` and `ask_peer` tools, and asks go through the same messages.
 
 ## What it does not cover
 
-- **A processor or webservice calling an agent has no tool yet.** Only agent services join `<app>-agents`; a
-  caller must add that bus to its own configuration by hand (the `agents` channel to send on, `agent-replies`
-  joined and keyed by its requester name), then send and handle the messages above. Do not go looking for a
-  tool for it.
 - **Failover of an agent service is not verified** until a Rumi fix ships (RUMI-584). Restart of a crashed
   agent process is.
 - **Transcripts are kept and never trimmed** (RUMI-585).

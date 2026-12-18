@@ -117,6 +117,10 @@ public final class ServiceRemover {
                 + " still hold a client for it (remove it with remove_service_client first; CLI: rumi dev service-client remove)");
         }
         boolean clientConfigTouched = false;
+        // RUMI-591: once the app's last agent goes, no service has an agent to call
+        final boolean lastAgent = moduleDirExists
+            && AppIntrospector.resolveServiceType(appRoot, serviceName) == ServiceBuilder.ServiceType.AGENT
+            && !AgentCallers.appHasAgent(appRoot, kebab);
         if (moduleDirExists && AppIntrospector.resolveServiceType(appRoot, serviceName) == ServiceBuilder.ServiceType.WEBSERVICE) {
             for (ServiceClientDef c : ServiceClientIntrospector.listClients(appRoot, serviceName)) {
                 ChangeSet removed = ServiceClientEditor.removeServiceClient(appRoot, serviceName, c.getService(), true, dryRun);
@@ -209,6 +213,11 @@ public final class ServiceRemover {
             List<Path> scriptsTouched = removeScriptSnippetsForService(
                 appRoot, moduleDir, scriptsDir, tokens, serviceName, kebab, dryRun);
             scriptsTouched.forEach(cs::addModified);
+        }
+
+        // (6) The app's last agent: every other service leaves the agents bus (its calling code stays, RUMI-591).
+        if (lastAgent) {
+            AgentCallers.leaveAll(appRoot, dryRun, cs);
         }
 
         if (!dryRun) cs.applied(true);
