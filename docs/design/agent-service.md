@@ -86,15 +86,18 @@ resume from the SDK's own session file: one file, both prompts, under the Rumi s
 Rumi's message base class, and App Builder's validator refuses it. The agent messages use
 **`turnId`**.
 
-The working field set (RUMI-556 finalises it):
+The shared messages, in the app's ROE model (`ServiceBuilder.SHARED_AGENT_MESSAGES` is the source of truth):
 
-| Message | Fields |
-|---|---|
-| `AgentRequest` | `agentName`, `sessionId`, `turnId`, `requester`, `prompt` |
-| `AgentNotification` | `agentName`, `sessionId`, `turnId`, `seq`, `kind`, `payload` |
-| `AgentReply` | `agentName`, `sessionId`, `turnId`, `status`, `text` |
-| `AgentStop` | `agentName`, `sessionId`, `turnId` |
-| `AgentBroadcast` | `agentName`, `purpose` (no target) |
+| Message | Fields | Bus channel, key |
+|---|---|---|
+| `AgentRequest` | `agentName`, `sessionId`, `turnId`, `requester`, `prompt` | `agents`, keyed by `agentName` |
+| `AgentNotification` | `agentName`, `requester`, `sessionId`, `turnId`, `seq` (Integer), `kind`, `payload` | `agent-replies`, keyed by `requester` |
+| `AgentReply` | `agentName`, `requester`, `sessionId`, `turnId`, `status`, `text` | `agent-replies`, keyed by `requester` |
+| `AgentStop` | `agentName`, `requester`, `sessionId`, `turnId` | `agents`, keyed by `agentName` |
+| `AgentBroadcast` | `senderName`, `purpose` (no target) | `agent-broadcast` |
+
+All travel on the app's `<app>-agents` bus. ⚠️ Only agent services join it: a processor or webservice that calls an
+agent must add the bus to its own configuration by hand, as App Builder has no operation for that yet.
 
 `AgentTurn`, `AgentProcessEvent` and `AgentStored` are **internal** to one service and travel only on
 its private connector bus.
