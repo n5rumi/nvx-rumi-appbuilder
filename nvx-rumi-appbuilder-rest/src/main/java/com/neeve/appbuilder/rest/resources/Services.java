@@ -103,7 +103,13 @@ public class Services extends AbstractResource {
         ServiceBuilder builder = new ServiceBuilder().createService(params);
         ChangeSet others = builder.getOtherServicesChanged();
         // RUMI-594: in an app with an agent, adding the first agent changes every other service: say so.
-        return new AddServiceResult(ServiceIntrospector.getService(root, req.getName()), others.isNoop() ? null : others);
+        ServiceInfo service = ServiceIntrospector.getService(root, req.getName());
+        if (service == null) {
+            // A write reading back its own result must treat "not found" as a bug (RUMI-520). Wrapped, a null service
+            // would serialise as {} with a 200, and the caller would take the failure for success (review of #53).
+            throw new IllegalStateException("service '" + req.getName() + "' was created but cannot be read back from " + root);
+        }
+        return new AddServiceResult(service, others.isNoop() ? null : others);
     }
 
     @GET
