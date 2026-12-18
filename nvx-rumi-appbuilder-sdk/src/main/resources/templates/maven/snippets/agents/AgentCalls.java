@@ -4,6 +4,7 @@ package {{ServicePackage}}.agents;
 // never regenerated once it exists.
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
@@ -51,6 +52,17 @@ public final class AgentCalls {
     private volatile AepMessageSender _sender;
     /** Calls in flight, and turns heard from, keyed by sessionId + turnId. */
     private final Map<String, Turn> _turns = new HashMap<String, Turn>();
+    /**
+     * Calls already answered or timed out, the most recent {@link #FINISHED_KEPT}: whatever still arrives for one is
+     * dropped, and nothing about them is held for longer (a call no agent answers must not be kept for ever).
+     */
+    private final Map<String, Boolean> _finished = new LinkedHashMap<String, Boolean>() {
+        @Override
+        protected boolean removeEldestEntry(final Map.Entry<String, Boolean> eldest) {
+            return size() > FINISHED_KEPT;
+        }
+    };
+    private static final int FINISHED_KEPT = 10_000;
     /** {@link #ask} callers waiting on the answer, keyed like {@link #_turns}. */
     private final Map<String, CompletableFuture<Event>> _waiting = new ConcurrentHashMap<String, CompletableFuture<Event>>();
     /** The timeout each {@link #ask} gave, for {@link #forward} to schedule, keyed like {@link #_turns}. */
@@ -142,7 +154,9 @@ public final class AgentCalls {
      * engine thread. A request this service did not inject (it never joins the agents' own channel) is ignored.
      */
     public void forward(final AgentRequest injected) {
-        if (REQUESTER.equals(injected.getRequester())) {
+        // Sent only while its caller still waits: one that has given up (the engine was slow to get here) is dropped,
+        // so the agent does no work nobody will read.
+        if (REQUESTER.equals(injected.getRequester()) && _waiting.containsKey(key(injected.getSessionId(), injected.getTurnId()))) {
             final AgentRequest request = AgentRequest.create();
             request.setAgentName(injected.getAgentName());
             request.setSessionId(injected.getSessionId());
@@ -160,18 +174,19 @@ public final class AgentCalls {
      */
     public Event onNotification(final AgentNotification notification) {
         Event event = null;
+        final String key = key(notification.getSessionId(), notification.getTurnId());
         synchronized (_turns) {
-            final Turn turn = turn(notification.getSessionId(), notification.getTurnId());
-            turn.take(notification.getSeq());
-            if (turn.over) {
-                event = null; // the call already timed out and was reported
-            }
-            else if ("part".equals(notification.getKind())) {
-                turn.parts.append(text(notification.getPayload()));
-            }
-            else {
-                event = new Event(notification.getKind(), notification.getAgentName(), notification.getSessionId(),
-                                  notification.getTurnId(), notification.getSeq(), turn.joined(notification.getPayload()), turn.endRun());
+            // Nothing is kept for a call already answered or reported as timed out.
+            if (!_finished.containsKey(key)) {
+                final Turn turn = turn(notification.getSessionId(), notification.getTurnId());
+                turn.take(notification.getSeq());
+                if ("part".equals(notification.getKind())) {
+                    turn.parts.append(text(notification.getPayload()));
+                }
+                else {
+                    event = new Event(notification.getKind(), notification.getAgentName(), notification.getSessionId(),
+                                      notification.getTurnId(), notification.getSeq(), turn.joined(notification.getPayload()), turn.endRun());
+                }
             }
         }
         return event;
@@ -183,7 +198,8 @@ public final class AgentCalls {
         final String key = key(reply.getSessionId(), reply.getTurnId());
         synchronized (_turns) {
             final Turn turn = _turns.remove(key);
-            if (turn == null || !turn.over) { // a reply to a call already reported as timed out is dropped
+            if (!_finished.containsKey(key)) { // a reply to a call already reported as timed out is dropped
+                _finished.put(key, Boolean.TRUE);
                 final Turn heard = turn != null ? turn : new Turn(false);
                 event = new Event(reply.getStatus(), reply.getAgentName(), reply.getSessionId(), reply.getTurnId(), 0,
                                   heard.joined(reply.getText()), heard.endRun());
@@ -198,9 +214,11 @@ public final class AgentCalls {
         Event event = null;
         final String key = key(timeout.getSessionId(), timeout.getTurnId());
         synchronized (_turns) {
-            final Turn turn = _turns.get(key);
-            if (turn != null && !turn.over) {
-                turn.over = true; // kept, so a late notification or reply is recognised and dropped
+            _turns.remove(key);
+            // Reported even for a call this process never sent: after a failover the new primary has no record of
+            // the old primary's calls, but its scheduled timeout still means no reply came.
+            if (!_finished.containsKey(key)) {
+                _finished.put(key, Boolean.TRUE);
                 event = new Event("timeout", timeout.getAgentName(), timeout.getSessionId(), timeout.getTurnId(), 0,
                                   timeoutText(timeout.getAgentName(), timeout.getTimeoutMillis()), true);
             }
@@ -267,8 +285,6 @@ public final class AgentCalls {
         int lastSeq;
         boolean runWhole = true;
         boolean runStarted;
-        /** The call was reported as timed out: anything still arriving for it is dropped. */
-        boolean over;
 
         Turn(final boolean sentHere) {
             lastSeq = sentHere ? 0 : -1;

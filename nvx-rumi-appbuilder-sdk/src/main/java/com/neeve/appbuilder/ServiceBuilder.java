@@ -569,7 +569,10 @@ public class ServiceBuilder {
         // checked before anything is written
         boolean sampleEcho = params.getServiceType() == ServiceType.PROCESSOR && params.isIncludeSamples();
         if (sampleEcho) requireSampleEchoNamesFree(appRoot, params.getServiceName());
-        if (params.getServiceType() == ServiceType.AGENT) requireSharedAgentMessagesCompatible(appRoot);
+        if (params.getServiceType() == ServiceType.AGENT) {
+            requireSharedAgentMessagesCompatible(appRoot);
+            AgentCallers.requireJoinable(appRoot, params.getServiceName());
+        }
 
         // extract template to a temp directory
         Path templateDir;
@@ -632,6 +635,9 @@ public class ServiceBuilder {
             AgentCallers.joinAll(appRoot, false, ChangeSet.builder());
         }
         else if (AgentCallers.appHasAgent(appRoot, null)) {
+            // the shared messages first: an app whose agent predates AgentCallTimeout lacks it, and the generated
+            // AgentCalls uses it (review of #52); adding them is a no-op for those already there
+            addSharedAgentMessages(appRoot, params.getServiceName());
             AgentCallers.join(appRoot, params.getServiceName(), false, ChangeSet.builder());
         }
 

@@ -35,6 +35,7 @@ import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 import com.neeve.appbuilder.model.ChangeSet;
+import com.neeve.appbuilder.model.HandlerDef;
 
 /**
  * Every service in an app that has an agent can call the agents (RUMI-591). There is no operation for it: it is a
@@ -67,6 +68,25 @@ final class AgentCallers {
             found |= !service.equals(except) && isAgent(appRoot, service);
         }
         return found;
+    }
+
+    /**
+     * Refuses, before anything is written, when a service cannot be joined: its Main must parse, or adding the agent
+     * would stop halfway, with the agent scaffolded and only some services joined (review of #52).
+     */
+    static void requireJoinable(Path appRoot, String except) throws IOException {
+        for (String service : ServiceIntrospector.listServiceNames(appRoot)) {
+            if (!service.equals(except) && !isAgent(appRoot, service)) {
+                try {
+                    HandlerIntrospector.listHandlers(appRoot, service);
+                }
+                catch (RuntimeException | IOException unreadable) {
+                    throw new IllegalStateException("cannot add an agent: every service in the app joins the agents' bus, and "
+                                                    + "service '" + service + "' has a Main.java App Builder cannot read ("
+                                                    + unreadable.getMessage() + "); fix it first");
+                }
+            }
+        }
     }
 
     /** Joins every service in the app that is not an agent and has not joined yet. */
@@ -108,27 +128,34 @@ final class AgentCallers {
             }
         }
 
+        final List<String> handled = new ArrayList<String>();
+        for (HandlerDef handler : HandlerIntrospector.listHandlers(appRoot, service)) {
+            final String type = handler.getMessageType();
+            if (type != null) {
+                handled.add(type.substring(type.lastIndexOf('.') + 1));
+            }
+        }
         final List<String> imports = List.of(servicePackage + ".agents.AgentCalls");
         final String calls = "AgentCalls.of(_engine, _messageSender)";
-        addHandler(appRoot, service, "onAgentNotification", "AgentNotification",
+        addHandler(appRoot, service, handled, "onAgentNotification", "AgentNotification",
                    "final AgentCalls.Event event = " + calls + ".onNotification(message);\n"
                    + "if (event != null) {\n"
                    + "    // Progress from an agent this service called, with a long payload joined: event.getKind(),\n"
                    + "    // event.getText(), event.getSessionId(), event.getTurnId().\n"
                    + "}", imports, dryRun, changes);
-        addHandler(appRoot, service, "onAgentReply", "AgentReply",
+        addHandler(appRoot, service, handled, "onAgentReply", "AgentReply",
                    "final AgentCalls.Event reply = " + calls + ".onReply(message);\n"
                    + "if (reply != null) {\n"
                    + "    // The answer to a call this service made: reply.getKind() is the status (ok, error, stopped, busy,\n"
                    + "    // invalid), reply.getText() the whole text, reply.isComplete() false if a failover lost its start.\n"
                    + "}", imports, dryRun, changes);
-        addHandler(appRoot, service, "onAgentCallTimeout", "AgentCallTimeout",
+        addHandler(appRoot, service, handled, "onAgentCallTimeout", "AgentCallTimeout",
                    "final AgentCalls.Event timedOut = " + calls + ".onTimeout(message);\n"
                    + "if (timedOut != null) {\n"
                    + "    // No reply in time: the agent may not exist, or this service was not yet on its bus.\n"
                    + "}", imports, dryRun, changes);
         if (AppIntrospector.resolveServiceType(appRoot, service) == ServiceBuilder.ServiceType.WEBSERVICE) {
-            addHandler(appRoot, service, "onAgentRequest", "AgentRequest",
+            addHandler(appRoot, service, handled, "onAgentRequest", "AgentRequest",
                        "// A call from this webservice's REST code (AgentCalls.ask), sent on from the engine thread.\n"
                        + calls + ".forward(message);", imports, dryRun, changes);
         }
@@ -165,7 +192,11 @@ final class AgentCallers {
         boolean changed = false;
         for (Element app : elements(config, "app")) {
             final Element messaging = template.equals(app.getAttribute("name")) ? child(app, "messaging", null) : null;
-            if (messaging != null && child(messaging, "bus", agentsBus(tokens)) == null) {
+            final Element existing = messaging == null ? null : child(messaging, "bus", agentsBus(tokens));
+            if (existing != null) {
+                changed |= ensureSendChannel(config, existing);
+            }
+            else if (messaging != null) {
                 final String ns = messaging.getNamespaceURI();
                 final Element bus = config.createElementNS(ns, "bus");
                 bus.setAttribute("name", agentsBus(tokens));
@@ -191,6 +222,24 @@ final class AgentCallers {
         return changed;
     }
 
+    /** A join written by hand may not list the agents channel, and could not send: list it, unjoined. */
+    private static boolean ensureSendChannel(Document config, Element bus) {
+        Element channels = child(bus, "channels", null);
+        boolean changed = false;
+        if (channels == null) {
+            channels = config.createElementNS(bus.getNamespaceURI(), "channels");
+            bus.appendChild(channels);
+        }
+        if (child(channels, "channel", "agents") == null) {
+            final Element requests = config.createElementNS(bus.getNamespaceURI(), "channel");
+            requests.setAttribute("name", "agents");
+            requests.setAttribute("join", "false");
+            channels.insertBefore(requests, channels.getFirstChild());
+            changed = true;
+        }
+        return changed;
+    }
+
     /**
      * A join this class wrote: the agents bus with exactly {@code agents} (not joined) and {@code agent-replies}. An
      * agent's own join also has {@code agent-broadcast} and joins {@code agents}, so it is never taken for one.
@@ -203,8 +252,11 @@ final class AgentCallers {
             && "agent-replies".equals(list.get(1).getAttribute("name"));
     }
 
-    private static void addHandler(Path appRoot, String service, String method, String message, String body,
+    private static void addHandler(Path appRoot, String service, List<String> handled, String method, String message, String body,
                                    List<String> imports, boolean dryRun, ChangeSet.Builder changes) throws IOException {
+        if (handled.contains(message)) {
+            return; // a handler for this message is already there, under some name: never a second one
+        }
         final ChangeSet added = JavaSourceEditor.addHandler(appRoot, service, method, message, body, imports, dryRun);
         for (Path file : added.getFilesModified()) {
             changes.addModified(file);

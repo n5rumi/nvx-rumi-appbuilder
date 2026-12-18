@@ -110,6 +110,54 @@ public class AgentCallersTest {
         assertJoined("orders");
     }
 
+    @Test
+    public void anAgentIsRefusedBeforeAnythingIsWrittenWhenAServiceCannotBeJoined() throws Exception {
+        TestAppFactory.addProcessor(app, "orders");
+        Files.writeString(main("orders"), read(main("orders")) + "\n this is not java {", StandardCharsets.UTF_8);
+        try {
+            TestAppFactory.addAgent(app, "assistant");
+            org.junit.Assert.fail("expected the agent to be refused");
+        }
+        catch (IllegalStateException refused) {
+            assertTrue(refused.getMessage(), refused.getMessage().contains("'orders'"));
+        }
+        assertFalse("nothing scaffolded", Files.exists(app.resolve("test-demo-assistant")));
+        assertFalse(read(config).contains("demo-agents"));
+    }
+
+    @Test
+    public void aHandWrittenJoinAndHandlerAreKeptAndCompleted() throws Exception {
+        TestAppFactory.addAgent(app, "assistant");
+        TestAppFactory.addProcessor(app, "orders");
+        // As someone wiring it by hand might have: a reply handler under another name, and a join that only receives.
+        ServiceRemover.removeService(app, "assistant", false);
+        Files.writeString(main("orders"), read(main("orders")).replace("public void onAgentReply(", "public void handleReply("),
+                          StandardCharsets.UTF_8);
+        Files.writeString(config, read(config).replace("<channel join=\"true\" name=\"agent-replies\">",
+                          "<channel name=\"agent-replies\" join=\"true\">"), StandardCharsets.UTF_8);
+        final String handWritten = "<bus name=\"demo-agents\"><channels><channel join=\"true\" name=\"agent-replies\">"
+                                   + "<filter>requester=orders</filter></channel></channels></bus>";
+        Files.writeString(config, read(config).replace("<bus name=\"demo-orders\"/>", "<bus name=\"demo-orders\"/>" + handWritten),
+                          StandardCharsets.UTF_8);
+        TestAppFactory.addAgent(app, "assistant");
+        final String main = read(main("orders"));
+        assertTrue(main.contains("public void handleReply("));
+        assertFalse("no second handler for AgentReply", main.contains("public void onAgentReply("));
+        assertEquals("the hand-written join is kept, not duplicated", 1, count(read(config), "<filter>requester=orders</filter>"));
+        assertTrue("and can now send", read(config).contains("<channel join=\"false\" name=\"agents\"/>"));
+    }
+
+    @Test
+    public void aServiceAddedToAnAppWhoseAgentPredatesTheTimeoutMessageStillCompiles() throws Exception {
+        TestAppFactory.addAgent(app, "assistant");
+        final Path roe = AppIntrospector.resolveRoeMessagesXmlFile(app);
+        final String withoutTimeout = read(roe).replaceAll("(?s)\\s*<message id=\"\\d+\" name=\"AgentCallTimeout\">.*?</message>", "");
+        assertFalse(withoutTimeout.contains("AgentCallTimeout"));
+        Files.writeString(roe, withoutTimeout, StandardCharsets.UTF_8);
+        TestAppFactory.addProcessor(app, "orders");
+        assertTrue("the generated AgentCalls uses it, so it is added back", read(roe).contains("\"AgentCallTimeout\""));
+    }
+
     private void assertJoined(String service) throws Exception {
         final String xml = read(config);
         assertEquals(service + " joins agent-replies addressed to it, once", 1, count(xml, "<filter>requester=" + service + "</filter>"));
