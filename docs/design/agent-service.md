@@ -96,6 +96,13 @@ The shared messages, in the app's ROE model (`ServiceBuilder.SHARED_AGENT_MESSAG
 | `AgentStop` | `agentName`, `requester`, `sessionId`, `turnId` | `agents`, keyed by `agentName` |
 | `AgentBroadcast` | `senderName`, `purpose` (no target) | `agent-broadcast` |
 
+What a caller must handle:
+- **A long reply is split.** Its earlier pieces arrive as `AgentNotification`s of kind `part`, and `AgentReply.text`
+  holds only the last piece. Join the parts in `seq` order, then the reply's text, or a caller shows only the end.
+- **"Every turn ends with exactly one `AgentReply`" holds for a request an agent accepts.** A request to a name no
+  agent holds, or one sent before the caller joined `<app>-agents`, reaches no agent and gets no reply. Always wait
+  for the reply with a timeout.
+
 All travel on the app's `<app>-agents` bus. ⚠️ Only agent services join it: a processor or webservice that calls an
 agent must add the bus to its own configuration by hand, as App Builder has no operation for that yet.
 
