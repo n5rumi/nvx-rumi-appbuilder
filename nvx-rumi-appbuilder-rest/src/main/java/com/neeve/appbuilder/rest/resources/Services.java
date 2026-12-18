@@ -44,6 +44,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 
 import com.neeve.appbuilder.AgentEditor;
+import com.neeve.appbuilder.rest.dto.AddServiceResult;
 import com.neeve.appbuilder.rest.dto.UpdateAgentConfigRequest;
 import jakarta.ws.rs.PUT;
 
@@ -88,8 +89,8 @@ public class Services extends AbstractResource {
                description = "Return the full result: every key present and paths absolute. "
                            + "By default paths are relative to the app_root you supplied and "
                            + "empty collections are omitted (RUMI-414).")
-    public ServiceInfo add(@QueryParam("app_root") String appRoot,
-                           AddServiceRequest req) throws Exception {
+    public AddServiceResult add(@QueryParam("app_root") String appRoot,
+                                AddServiceRequest req) throws Exception {
         java.nio.file.Path root = requireAbsoluteAppRoot(appRoot);
         if (req == null) throw new IllegalArgumentException("request body is required");
         if (req.getName() == null || req.getName().isBlank()) {
@@ -99,8 +100,10 @@ public class Services extends AbstractResource {
             throw new IllegalArgumentException("service type is required (processor|driver|connector|webservice|agent)");
         }
         ServiceBuilder.ServiceParams params = req.toSdk(root.toString());
-        new ServiceBuilder().createService(params);
-        return ServiceIntrospector.getService(root, req.getName());
+        ServiceBuilder builder = new ServiceBuilder().createService(params);
+        ChangeSet others = builder.getOtherServicesChanged();
+        // RUMI-594: in an app with an agent, adding the first agent changes every other service: say so.
+        return new AddServiceResult(ServiceIntrospector.getService(root, req.getName()), others.isNoop() ? null : others);
     }
 
     @GET

@@ -243,6 +243,11 @@ def build_server(base_url: str | None = None) -> FastMCP:
         included). Its agents can list and ask each other for help. Set its model, turns, tools, purpose and
         system prompt with update_agent_config.
 
+        In an app that has an agent, every service can call agents: adding the app's first agent joins every
+        other service to the agents' bus and gives each generated calling code (see the rumi-dev://guide/agents
+        resource). The result's otherServicesChanged lists those edits to other services, and is absent when
+        none were made.
+
         As with create_app, the scaffold carries no worked example code by
         default -- just the wiring (injection points, state factory, HTTP server
         lifecycle) and the javadoc explaining each contract. Pass

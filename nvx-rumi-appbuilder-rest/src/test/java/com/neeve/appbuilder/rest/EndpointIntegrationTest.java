@@ -116,6 +116,31 @@ public class EndpointIntegrationTest {
     }
 
     @Test
+    public void addingTheFirstAgentReportsTheOtherServicesItChanged() throws Exception {
+        // RUMI-594: a processor added first has nothing else to report; the agent added after joins it to the agents'
+        // bus, and the add's response says which of the processor's files that changed.
+        HttpResponse<String> proc = post("/v1/services?app_root=" + enc(appRoot), "{\"name\":\"orders\",\"type\":\"processor\"}");
+        assertEquals(proc.body(), 200, proc.statusCode());
+        assertFalse("nothing else changed, so no receipt: " + proc.body(), proc.body().contains("otherServicesChanged"));
+        assertTrue("the service's own fields stay at the top level: " + proc.body(), proc.body().contains("\"name\":\"orders\""));
+
+        HttpResponse<String> agent = post("/v1/services?app_root=" + enc(appRoot), "{\"name\":\"assistant\",\"type\":\"agent\"}");
+        assertEquals(agent.body(), 200, agent.statusCode());
+        String body = agent.body();
+        assertTrue(body, body.contains("\"name\":\"assistant\"") && body.contains("\"type\":\"AGENT\""));
+        assertTrue(body, body.contains("\"otherServicesChanged\""));
+        assertTrue("the processor's new AgentCalls, relative to app_root: " + body,
+                   body.matches("(?s).*\"filesCreated\":\\[[^\\]]*test-\\w+-orders/src/main/java/[^\"]*/orders/agents/AgentCalls\\.java\".*"));
+        assertTrue("its Main.java and config.xml: " + body,
+                   body.matches("(?s).*\"filesModified\":\\[[^\\]]*orders/Main\\.java[^\\]]*\\].*") && body.contains("conf/config.xml"));
+        assertFalse("paths are relative by default: " + body, body.contains(appRoot.toString() + "/"));
+
+        HttpResponse<String> detailed = post("/v1/services?detail=true&app_root=" + enc(appRoot), "{\"name\":\"researcher\",\"type\":\"agent\"}");
+        assertEquals(detailed.body(), 200, detailed.statusCode());
+        assertFalse("a second agent changes no other service: " + detailed.body(), detailed.body().contains("otherServicesChanged"));
+    }
+
+    @Test
     public void agentService_addReadUpdate_andRefusals() throws Exception {
         // RUMI-561: an agent is added like any other service, and its configuration read and updated.
         HttpResponse<String> added = post("/v1/services?app_root=" + enc(appRoot),

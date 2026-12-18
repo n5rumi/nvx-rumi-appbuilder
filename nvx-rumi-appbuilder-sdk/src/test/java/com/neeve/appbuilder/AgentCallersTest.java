@@ -158,6 +158,38 @@ public class AgentCallersTest {
         assertTrue("the generated AgentCalls uses it, so it is added back", read(roe).contains("\"AgentCallTimeout\""));
     }
 
+    @Test
+    public void addingAServiceReportsWhatItChangedInTheOthers() throws Exception {
+        // RUMI-594: the joins edit services the caller did not name; the add says which files.
+        final ServiceBuilder first = new ServiceBuilder().createService(params("orders", ServiceBuilder.ServiceType.PROCESSOR));
+        assertTrue("nothing else to change in an app without an agent", first.getOtherServicesChanged().isNoop());
+        TestAppFactory.addWebservice(app, "gateway");
+
+        final ServiceBuilder agent = new ServiceBuilder().createService(params("assistant", ServiceBuilder.ServiceType.AGENT));
+        final com.neeve.appbuilder.model.ChangeSet others = agent.getOtherServicesChanged();
+        assertFalse(others.isNoop());
+        assertTrue(others.getReason(), others.getReason().contains("assistant"));
+        for (String service : new String[] { "orders", "gateway" }) {
+            assertTrue(service + "'s AgentCalls is reported created: " + others.getFilesCreated(), others.getFilesCreated().contains(helper(service)));
+            assertTrue(service + "'s Main.java is reported modified: " + others.getFilesModified(), others.getFilesModified().contains(main(service)));
+        }
+        assertTrue(others.getFilesModified().contains(config));
+        assertEquals("each file once", new java.util.HashSet<Path>(others.getFilesModified()).size(), others.getFilesModified().size());
+        for (Path p : others.getFilesCreated()) {
+            assertTrue("absolute, printable as-is: " + p, p.isAbsolute());
+        }
+        assertFalse("the agent's own files are not the others'", others.getFilesModified().stream().anyMatch(p -> p.toString().contains("assistant")));
+
+        // A service added after the agent changes only itself; a second agent changes no one.
+        assertTrue(new ServiceBuilder().createService(params("feeder", ServiceBuilder.ServiceType.DRIVER)).getOtherServicesChanged().isNoop());
+        assertTrue(new ServiceBuilder().createService(params("researcher", ServiceBuilder.ServiceType.AGENT)).getOtherServicesChanged().isNoop());
+    }
+
+    private ServiceBuilder.ServiceParams params(String name, ServiceBuilder.ServiceType type) throws Exception {
+        return new ServiceBuilder.ServiceParams(app.toString(), name, type,
+            type == ServiceBuilder.ServiceType.DRIVER ? null : ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 1);
+    }
+
     private void assertJoined(String service) throws Exception {
         final String xml = read(config);
         assertEquals(service + " joins agent-replies addressed to it, once", 1, count(xml, "<filter>requester=" + service + "</filter>"));
