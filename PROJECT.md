@@ -829,6 +829,14 @@ replication stream, so its metadata is read-only. The send then stamps a timesta
 stamp is refused, and the new primary stops itself. It was never an agent bug: any clustered
 state-replication service can hit it. The core developer confirmed it from the code and filed
 RUMI-584. Girish is folding it into an emergency Rumi patch.
+Code review of the four PRs found the edges of the recovery design. They were all about the *old*
+process leaking into the new one: an acknowledgement meant for a dead process matching a live one's
+(ack ids now start at a random point per process), the dead process's Claude CLI child left running and
+working beside its replacement (children are now tracked while the parent is alive), and a stop lost with
+the process so the turn was re-driven anyway (the stop is now recorded in state). And when the connector
+gives up on a process for good, it tells the service first, so every turn in flight gets an error reply
+instead of silence.
+
 The lesson is in how it showed up: a test that "passes" once proves very little. Repeat it, and read the
 log of the run that failed rather than retrying.
 
@@ -841,6 +849,9 @@ loud: an unknown or silent peer is refused at once, and a peer that never answer
 ask times out, so a tool call never hangs.
 
 A real model found the tools on its own (through tool search) and used them correctly first time.
+Review then found the quieter failures. A model that asks one peer twice at once would get `busy` back,
+because both asks land in the same peer session, so asks to one peer now queue. Agents that broadcast at
+different intervals judged each other dead, so each peer's silence is now measured against its own rhythm.
 Running it also caught a shutdown hang. The SDK's last transcript flush is shielded from cancellation, so
 it waited for ever for a `stored` from a service that had gone. On end of input the process now fails
 every pending wait and refuses new ones.

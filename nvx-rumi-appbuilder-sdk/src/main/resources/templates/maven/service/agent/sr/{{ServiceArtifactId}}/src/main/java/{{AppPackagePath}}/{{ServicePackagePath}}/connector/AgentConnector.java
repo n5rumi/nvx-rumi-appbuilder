@@ -18,6 +18,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -59,9 +60,13 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
  *     dropped: the new primary re-drives every turn in flight from its state.</li>
  * <li><b>A process that dies</b> is replaced in place: held acknowledgements are released (what they held is
  *     replicated), and {@code AgentProcessRestarted} tells the service, which pushes the transcripts and re-drives the
- *     turns in flight. If it dies {@link #MAX_RESTARTS} times within {@link #RESTART_WINDOW_MILLIS}, each turn in flight
- *     ends with an {@code error} event and the binding is failed. A write to a dead process is dropped, never thrown:
- *     the restart re-drives from state.</li>
+ *     turns in flight. The process's own children are killed with it: they are tracked while it runs, because once it
+ *     has exited they are no longer its descendants. If it dies more than {@link #MAX_RESTARTS} times within
+ *     {@link #RESTART_WINDOW_MILLIS}, cannot be started again, or reading it fails unexpectedly, the connector gives up:
+ *     {@code AgentProcessRestarted} with {@code failed} set tells the service, which ends every turn in flight with an
+ *     error and refuses requests, and the binding is failed. A write to a dead process is dropped, never thrown:
+ *     the restart re-drives from state. A re-sent {@code AgentStored} is dropped too: it answered a process that
+ *     has gone.</li>
  * <li><b>Peers</b> (RUMI-560): the process's {@code list_peers} and {@code ask_peer} tools write {@code {"op": "peers"}}
  *     and {@code {"op": "ask"}}, which become {@code AgentListPeers} and {@code AgentAskPeer}; the peer table comes
  *     back as {@code stored}'s {@code data}, and the peer's notifications and reply as {@code {"op": "peer"}}.</li>
@@ -98,17 +103,19 @@ public class AgentConnector implements Connector {
     private final Deque<OutboundAcknowledger> _held = new ArrayDeque<OutboundAcknowledger>();
     /** When the process was last replaced, most recent last, for the crash-loop limit. */
     private final Deque<Long> _restarts = new ArrayDeque<Long>();
-    /**
-     * Turns sent to the process and not yet ended, keyed by sessionId + turnId (a turn id is unique only within its
-     * session), so a dying process ends each of them.
-     */
-    private final Map<String, String[]> _activeTurns = new ConcurrentHashMap<String, String[]>();
+    /** The running process's children (the Claude CLI), collected while it runs, so they die with it. */
+    private final Set<ProcessHandle> _family = ConcurrentHashMap.newKeySet();
+    /** When {@link #_family} was last refreshed. */
+    private long _familySeenMillis;
+    /** The connector gave up on the agent process; nothing more is written to it. */
+    private volatile boolean _failed;
 
     @Override
     final public void open(final Properties config) throws Exception, SmaPermanentException {
         // The engine may reopen this same instance: start clean, or a later process death would go unreported.
         _closing = false;
-        _activeTurns.clear();
+        _failed = false;
+        _family.clear();
         _restarts.clear();
         final String python = resolvePython(setting(config, "agent_python"));
         final boolean stub = Boolean.parseBoolean(config.getProperty("agent_stub", "false"));
@@ -156,47 +163,81 @@ public class AgentConnector implements Connector {
     @Override
     final public void run(final BindingCallback callback) throws Exception {
         boolean running = true;
-        while (running) {
-            final Process process = process();
-            readUntilExit(callback, process);
-            if (_closing) {
-                running = false;
-            }
-            else if (!mayRestart()) {
-                // It keeps dying: every turn still in flight ends with an error reply rather than silence, and the
-                // binding is failed so the engine knows.
-                for (String[] turn : _activeTurns.values()) {
-                    callback.processInbound(event(turn[0], turn[1], 0, "error", "the agent process exited during this turn", 0L),
-                                            0L, 0L, 0L, null);
+        Exception failure = null;
+        try {
+            while (running) {
+                final Process process = process();
+                readUntilExit(callback, process);
+                if (_closing) {
+                    running = false;
                 }
-                _activeTurns.clear();
-                releaseHeld();
-                callback.fail(new IllegalStateException("the agent process exited " + (MAX_RESTARTS + 1) + " times within "
-                                                        + RESTART_WINDOW_MILLIS / 1000 + " s"));
-                running = false;
+                else if (!mayRestart()) {
+                    failure = new IllegalStateException("the agent process exited " + (MAX_RESTARTS + 1) + " times within "
+                                                        + RESTART_WINDOW_MILLIS / 1000 + " s");
+                    running = false;
+                }
+                else {
+                    // Everything a held acknowledgement covered is in replicated state, and the service re-drives the turns
+                    // in flight once it hears of the restart, so nothing is waiting on the dead process any more.
+                    TRACER.log("the agent process exited unexpectedly (exit " + exitValue(process) + "); starting a new one", Tracer.Level.WARNING);
+                    killFamily(process);
+                    releaseHeld();
+                    startProcess();
+                    final AgentProcessRestarted restarted = AgentProcessRestarted.create();
+                    restarted.setRestarts(_restarts.size());
+                    restarted.setFailed(false);
+                    callback.processInbound(restarted, 0L, 0L, 0L, null);
+                }
             }
-            else {
-                // Everything a held acknowledgement covered is in replicated state, and the service re-drives the turns
-                // in flight once it hears of the restart, so nothing is waiting on the dead process any more.
-                TRACER.log("the agent process exited unexpectedly (exit " + exitValue(process) + "); starting a new one", Tracer.Level.WARNING);
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
-                releaseHeld();
-                _activeTurns.clear();
-                startProcess();
-                final AgentProcessRestarted restarted = AgentProcessRestarted.create();
-                restarted.setRestarts(_restarts.size());
-                callback.processInbound(restarted, 0L, 0L, 0L, null);
-            }
+        }
+        catch (Exception unexpected) {
+            // A process that cannot be started again, or a message that cannot be delivered: never end silently.
+            failure = unexpected;
+        }
+        if (failure != null && !_closing) {
+            giveUp(callback, failure);
         }
     }
 
+    /**
+     * The process cannot be kept running: the service is told (it ends every turn in flight with an error and refuses
+     * requests until a new agent process starts), and the binding is failed so the engine knows.
+     */
+    private void giveUp(final BindingCallback callback, final Exception cause) {
+        TRACER.log("giving up on the agent process: " + cause, Tracer.Level.SEVERE);
+        _failed = true;
+        final Process process = process();
+        if (process != null) {
+            killFamily(process);
+        }
+        releaseHeld();
+        try {
+            final AgentProcessRestarted failed = AgentProcessRestarted.create();
+            failed.setRestarts(_restarts.size());
+            failed.setFailed(true);
+            callback.processInbound(failed, 0L, 0L, 0L, null);
+        }
+        catch (Exception undeliverable) {
+            TRACER.log("could not tell the service the agent process failed: " + undeliverable, Tracer.Level.SEVERE);
+        }
+        callback.fail(cause);
+    }
+
+    /** Kills the process and every child it was seen with, alive or already orphaned. */
+    private void killFamily(final Process process) {
+        process.descendants().forEach(_family::add);
+        _family.forEach(ProcessHandle::destroyForcibly);
+        _family.clear();
+        process.destroyForcibly();
+    }
+
     /** Delivers what the process writes until its stdout ends, which is how a process that exits shows up here. */
-    private void readUntilExit(final BindingCallback callback, final Process process) {
+    private void readUntilExit(final BindingCallback callback, final Process process) throws Exception {
         try {
             final BufferedReader stdout = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
             String line = stdout.readLine();
             while (line != null) {
+                noteFamily(process);
                 deliver(callback, line);
                 line = stdout.readLine();
             }
@@ -205,6 +246,15 @@ public class AgentConnector implements Connector {
             if (!_closing) {
                 TRACER.log("reading the agent process failed: " + failed, Tracer.Level.WARNING);
             }
+        }
+    }
+
+    /** Records the process's children, at most once a second, while it is alive and they are still its descendants. */
+    private void noteFamily(final Process process) {
+        final long now = System.currentTimeMillis();
+        if (now - _familySeenMillis >= 1_000) {
+            _familySeenMillis = now;
+            process.descendants().forEach(_family::add);
         }
     }
 
@@ -274,9 +324,6 @@ public class AgentConnector implements Connector {
             final int seq = event.path("seq").asInt();
             final String payload = event.path("payload").asText("");
             final long ackId = event.path("ackId").asLong(0L);
-            if ("result".equals(kind) || "error".equals(kind) || "stopped".equals(kind)) {
-                _activeTurns.remove(key(sessionId, turnId));
-            }
             final List<String> pieces = pieces(payload);
             for (int i = 0; i < pieces.size(); i++) {
                 final boolean lastPiece = i == pieces.size() - 1;
@@ -315,13 +362,20 @@ public class AgentConnector implements Connector {
         }
     }
 
-    /** Text cut into pieces of at most {@link #MAX_PAYLOAD_CHARS}, so each fits a Rumi string. Never empty. */
+    /**
+     * Text cut into pieces of at most {@link #MAX_PAYLOAD_CHARS}, so each fits a Rumi string. Never empty. A cut never
+     * falls inside a surrogate pair (an emoji, say): each half alone is not a character, and would not survive UTF-8.
+     */
     static List<String> pieces(final String text) {
         final List<String> pieces = new ArrayList<String>();
         int start = 0;
         while (text.length() - start > MAX_PAYLOAD_CHARS) {
-            pieces.add(text.substring(start, start + MAX_PAYLOAD_CHARS));
-            start += MAX_PAYLOAD_CHARS;
+            int end = start + MAX_PAYLOAD_CHARS;
+            if (Character.isHighSurrogate(text.charAt(end - 1))) {
+                end--;
+            }
+            pieces.add(text.substring(start, end));
+            start = end;
         }
         pieces.add(text.substring(start));
         return pieces;
@@ -335,16 +389,16 @@ public class AgentConnector implements Connector {
         return stored;
     }
 
-    private static String key(final String sessionId, final String turnId) {
-        return sessionId + "\0" + turnId;
-    }
-
     @Override
     final public void processOutbound(final MessageView view, final OutboundAcknowledger acknowledger, final int flags) throws Exception {
         boolean hold = false;
         boolean release = false;
         try {
-            if (view instanceof AgentTurn && view.isPossibleDuplicate()) {
+            if (_failed) {
+                // The service has been told the process failed, and refuses requests until a new one starts.
+                TRACER.log("dropped " + view.getClass().getSimpleName() + ": the agent process has failed", Tracer.Level.WARNING);
+            }
+            else if (view instanceof AgentTurn && view.isPossibleDuplicate()) {
                 // Re-sent by a new primary for a transaction left in doubt: it re-drives every turn in flight from its
                 // own state, so running this one too would run the turn twice.
                 TRACER.log("dropped a re-sent turn; the service re-drives turns in flight itself", Tracer.Level.INFO);
@@ -358,7 +412,6 @@ public class AgentConnector implements Connector {
                 request.put("prompt", turn.getPrompt());
                 request.put("resume", turn.getResume());
                 request.put("redrive", turn.getRedrive());
-                _activeTurns.put(key(turn.getSessionId(), turn.getTurnId()), new String[] { turn.getSessionId(), turn.getTurnId() });
                 write(request);
                 hold = true;
             }
@@ -369,6 +422,10 @@ public class AgentConnector implements Connector {
                 request.put("sessionId", stop.getSessionId());
                 request.put("turnId", stop.getTurnId());
                 write(request);
+            }
+            else if (view instanceof AgentStored && view.isPossibleDuplicate()) {
+                // Re-sent by a new primary: it answered the old primary's process, which has gone with it.
+                TRACER.log("dropped a re-sent acknowledgement meant for a previous agent process", Tracer.Level.INFO);
             }
             else if (view instanceof AgentStored) {
                 final AgentStored stored = (AgentStored)view;
@@ -439,8 +496,7 @@ public class AgentConnector implements Connector {
             closeStdin(); // the process exits when its stdin closes
             if (!process.waitFor(10, TimeUnit.SECONDS)) {
                 TRACER.log("agent process did not exit within 10 s of stdin closing; killing it", Tracer.Level.WARNING);
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
+                killFamily(process);
                 process.waitFor(5, TimeUnit.SECONDS);
             }
             TRACER.log("agent process stopped", Tracer.Level.INFO);

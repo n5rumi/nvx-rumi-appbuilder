@@ -153,6 +153,15 @@ transaction: every stored transcript, every turn left in flight (re-driven from 
 state), then `ready`. The process starts no turn before `ready`. A re-sent `AgentTurn` (possible
 duplicate) is dropped, because the re-drive comes from state.
 
+Nothing meant for an old process reaches a new one. Ack ids start at a random point in each process, and a
+re-sent `AgentStored` is dropped. The connector tracks the process's children while it runs, so a dead
+process's Claude CLI is killed with it rather than left working beside the replacement. A stop is recorded in
+state, so a turn stopped just as its process died ends as stopped instead of being re-driven. A wait for
+`stored` times out after 120 s and ends the turn with an error. When the connector gives up on the process
+(more than 3 deaths in 60 s, a process that cannot be started, a read that throws), it first sends
+`AgentProcessRestarted` with `failed`: the service ends every turn in flight with an error reply and refuses
+requests until a new agent process starts, then the binding fails.
+
 ⚠️ **The forced-failover proof waits for RUMI-584.** A new primary that re-sends an in-doubt outbound
 message stops itself (the retained copy's metadata is read-only). It is a Rumi platform defect, fixed in a
 Rumi patch; until then the gate's failover test passes only when nothing is in doubt at takeover. The
@@ -202,8 +211,11 @@ These are requirements for the template (RUMI-557) and RUMI-559, each with a tes
 
 Each turn has two in-process SDK tools, `list_peers` and `ask_peer`. An ask is an ordinary `AgentRequest`
 with this agent as requester, run by the peer in one peer session per conversation and peer, so the peer
-keeps its context across asks. The peer's notifications and reply come back to the tool call. An unknown or
-silent peer (not heard from in three broadcast intervals) is refused at once; a peer that has not replied
+keeps its context across asks. The peer's notifications and reply come back to the tool call. Asks to one peer from one
+conversation run one at a time, since its peer session takes one turn at a time. An unknown or silent peer
+(not heard from in three of its own broadcast intervals, which each agent sets for itself) is refused at once,
+and so is an ask from a turn that has already ended. The peer table sent to `list_peers` is capped to fit one
+Rumi string; a peer that has not replied
 within `askTimeoutMillis` (default 10 minutes) is sent `AgentStop` and the ask fails. When the asking turn
 ends, or a new process takes over, its open asks are stopped.
 
@@ -212,7 +224,8 @@ ends, or a new process takes over, its open asks are stopped.
 `AgentEditor` in the SDK, and `GET/PUT /v1/services/{name}/agent` in REST, read and update an agent's model,
 max turns, allowed tools, purpose and system prompt. Model, turns and tools are settings on the connector's
 descriptor; the editor reads each one's env key from the descriptor and writes the global env entry. Invalid
-values are refused before anything is written. The Dev MCP tools come after failover is tested on the Rumi
+values are refused, and everything that can fail is read, before anything is written. Removing the agent
+removes those env entries too, so a later agent of the same name starts from its template's defaults. The Dev MCP tools come after failover is tested on the Rumi
 release that fixes RUMI-584.
 
 ## The agent's environment

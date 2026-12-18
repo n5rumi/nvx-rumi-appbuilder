@@ -54,11 +54,18 @@ CONTINUE = ("[The service running you restarted or failed over while you were wo
             "without repeating work already done, and finish the request.]\n\n")
 
 
+# How long a line may wait for the service's "stored". Far longer than a store commit takes; reaching it means the
+# answer was lost, and the turn ends with an error rather than holding its session for ever.
+ACK_TIMEOUT_SECONDS = 120
+
+
 class Acks:
     """Every line this process writes waits for the service's "stored" before the caller goes on."""
 
     def __init__(self):
-        self._next = 0
+        # Ids start at a random point, so a "stored" meant for a process that died never matches a line of this one.
+        # Below 2**53, so they survive any JSON reader as exact integers.
+        self._next = int.from_bytes(os.urandom(4), "big") << 20
         self._waiting = {}  # ackId -> Future
         self._closed = False
 
@@ -71,9 +78,13 @@ class Acks:
         stored = asyncio.get_running_loop().create_future()
         self._waiting[ack_id] = stored
         line["ackId"] = ack_id
-        sys.stdout.write(json.dumps(line) + "\n")
-        sys.stdout.flush()
-        return await stored
+        try:
+            sys.stdout.write(json.dumps(line) + "\n")
+            sys.stdout.flush()
+            data = await asyncio.wait_for(stored, ACK_TIMEOUT_SECONDS)
+        finally:
+            self._waiting.pop(ack_id, None)
+        return data
 
     def stored(self, req):
         stored = self._waiting.pop(req.get("ackId"), None)
@@ -123,10 +134,11 @@ class RumiSessionStore:
         seen = self._uuids.get(k, set())
         fresh = [e for e in entries if not e.get("uuid") or e["uuid"] not in seen]
         if fresh:
+            # Returns only once the entries are in the service's replicated state. They are remembered only then, so
+            # an append whose answer never came is sent again in full when the SDK retries it.
+            await ACKS.send({"op": "append", "sessionId": k[0], "subpath": k[1], "entries": fresh})
             for entry in fresh:
                 self._remember(k, entry)
-            # Returns only once the entries are in the service's replicated state.
-            await ACKS.send({"op": "append", "sessionId": k[0], "subpath": k[1], "entries": fresh})
 
     async def load(self, key):
         return list(self._entries[self._key(key)]) if self._key(key) in self._entries else None
@@ -151,7 +163,9 @@ class Peers:
     """The turn's view of the other agents: list them, and ask one for help."""
 
     def __init__(self):
-        self._asks = {}  # askId -> {"notes": [...], "parts": [...], "done": Future}
+        self._asks = {}   # askId -> {"notes": [...], "parts": [...], "done": Future}
+        self._lines = {}  # (sessionId, peer) -> Lock: a conversation talks to a peer in ONE peer session, which
+                          # runs one turn at a time, so asks to the same peer go one after another
 
     async def list(self, session_id):
         return json.loads(await ACKS.send({"op": "peers", "sessionId": session_id}) or "[]")
@@ -162,12 +176,13 @@ class Peers:
             raise ValueError("a request to a peer can be at most %d characters; this one is %d" % (MAX_ASK_CHARS, len(prompt)))
         ask_id = str(uuid.uuid4())
         state = {"notes": [], "parts": [], "done": asyncio.get_running_loop().create_future()}
-        self._asks[ask_id] = state
-        try:
-            await ACKS.send({"op": "ask", "sessionId": session_id, "turnId": turn_id, "askId": ask_id, "peer": peer, "prompt": prompt})
-            status, text = await state["done"]
-        finally:
-            self._asks.pop(ask_id, None)
+        async with self._lines.setdefault((session_id, peer), asyncio.Lock()):
+            self._asks[ask_id] = state
+            try:
+                await ACKS.send({"op": "ask", "sessionId": session_id, "turnId": turn_id, "askId": ask_id, "peer": peer, "prompt": prompt})
+                status, text = await state["done"]
+            finally:
+                self._asks.pop(ask_id, None)
         notes = "".join("[%s] %s\n" % (kind, payload[:500]) for kind, payload in state["notes"][-20:])
         heading = "%s replied" % peer if status == "ok" else "the request to %s failed (%s)" % (peer, status)
         return status == "ok", ("%s's progress:\n%s\n" % (peer, notes) if notes else "") + "%s:\n%s" % (heading, text)
@@ -197,7 +212,8 @@ def peer_tools(session_id, turn_id):
         return {"content": [{"type": "text", "text": json.dumps(await PEERS.list(session_id))}]}
 
     @tool("ask_peer", "Ask another agent in this app (by its name from list_peers) to do something for you, and wait "
-                      "for its reply.", {"peer": str, "request": str})
+                      "for its reply. Asks to the same peer run one at a time; a reply with status busy means the peer is still "
+                      "finishing earlier work, so try again shortly.", {"peer": str, "request": str})
     async def ask_peer(args):
         try:
             ok, text = await PEERS.ask(session_id, turn_id, args["peer"], args["request"])
@@ -250,10 +266,12 @@ async def stub_work(sid, tid, prompt, count, continuing):
     if prompt.startswith("die-once:"):
         # The process dies mid-turn the first time only (a marker in its working directory), so a test sees the
         # connector replace it and the new process continue the turn.
-        marker = os.path.join(os.getcwd(), "died-" + tid)
+        marker = os.path.join(os.getcwd(), "died-%s-%s" % (sid, tid))
         if not os.path.exists(marker):
             open(marker, "w").close()
             os._exit(3)
+    if prompt.startswith("die-always:"):
+        os._exit(3)  # every process that runs this turn dies: the connector gives up on the process, and says so
     if prompt.startswith("slow:"):
         await asyncio.sleep(30)  # lets a test stop a turn in flight
     if prompt.startswith("pause:"):
@@ -342,6 +360,13 @@ async def main():
         finally:
             running.pop((sid, tid), None)
 
+    async def stop_waiting(req):
+        sid, tid = req.get("sessionId", ""), req.get("turnId", "")
+        try:
+            await emit(sid, tid, 0, "stopped", "the turn was stopped before it started")
+        finally:
+            running.pop((sid, tid), None)
+
     def start(req):
         key = (req.get("sessionId"), req.get("turnId"))
         if key not in running:  # a turn re-driven while it is already running here runs once
@@ -371,6 +396,12 @@ async def main():
             waiting.append(req)
         elif op == "stop" and key in running:
             running[key].cancel()
+        elif op == "stop":
+            # A turn still waiting for "ready" never started: it ends here, stopped, and never runs.
+            stopped = [req for req in waiting if (req.get("sessionId"), req.get("turnId")) == key]
+            waiting = [req for req in waiting if req not in stopped]
+            for req in stopped:
+                running[key] = asyncio.create_task(stop_waiting(req))
     ACKS.fail_all()
     for task in list(running.values()):
         task.cancel()
