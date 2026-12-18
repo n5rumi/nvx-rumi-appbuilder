@@ -66,8 +66,12 @@ public final class AgentEditor {
     static final int MAX_TOOL_CHARS = 200;
 
     private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}");
-    /** Characters that would break the connector descriptor the value is substituted into, or the list itself. */
-    private static final Pattern TOOL_FORBIDDEN = Pattern.compile("[,&=${}\"<>\\r\\n]");
+    /**
+     * Characters that would break the connector descriptor the value is substituted into, or the list itself (% + and #
+     * mean something in a URL-style descriptor). A space is fine, and is common: {@code Bash(git status:*)}. The release
+     * gate passes such a tool to a running agent and checks what its process receives.
+     */
+    private static final Pattern TOOL_FORBIDDEN = Pattern.compile("[,&=${}\"<>%+#\\r\\n]");
     private static final Pattern PURPOSE_CONSTANT = Pattern.compile("(static final String AGENT_PURPOSE = )\"((?:[^\"\\\\\\n]|\\\\.)*)\";");
 
     private AgentEditor() {
@@ -146,30 +150,35 @@ public final class AgentEditor {
             configChanged = true;
             changed.add("allowedTools");
         }
-        if (configChanged) {
-            changes.addModified(layout.configFile);
-            if (!dryRun) {
-                save(config, layout.configFile);
-            }
-        }
+        // Every file's new content is worked out, and every read that can fail is done, before anything is written:
+        // a refused update changes nothing.
+        String updatedJava = null;
         if (purpose != null && !purpose.equals(readPurpose(layout.mainJava))) {
             final String java = Files.readString(layout.mainJava, StandardCharsets.UTF_8);
             final Matcher constant = PURPOSE_CONSTANT.matcher(java);
             constant.find();
-            final String updated = java.substring(0, constant.start()) + constant.group(1) + javaLiteral(purpose) + ";"
-                                   + java.substring(constant.end());
+            updatedJava = java.substring(0, constant.start()) + constant.group(1) + javaLiteral(purpose) + ";"
+                          + java.substring(constant.end());
             changes.addModified(layout.mainJava);
             changed.add("purpose");
-            if (!dryRun) {
-                Files.writeString(layout.mainJava, updated, StandardCharsets.UTF_8);
-            }
         }
-        if (systemPrompt != null && !systemPrompt.equals(Files.readString(layout.systemPrompt, StandardCharsets.UTF_8))) {
+        final boolean promptChanged = systemPrompt != null
+                                      && !systemPrompt.equals(Files.readString(layout.systemPrompt, StandardCharsets.UTF_8));
+        if (promptChanged) {
             changes.addModified(layout.systemPrompt);
             changed.add("systemPrompt");
-            if (!dryRun) {
-                Files.writeString(layout.systemPrompt, systemPrompt, StandardCharsets.UTF_8);
-            }
+        }
+        if (configChanged) {
+            changes.addModified(layout.configFile);
+        }
+        if (!dryRun && configChanged) {
+            save(config, layout.configFile);
+        }
+        if (!dryRun && updatedJava != null) {
+            Files.writeString(layout.mainJava, updatedJava, StandardCharsets.UTF_8);
+        }
+        if (!dryRun && promptChanged) {
+            Files.writeString(layout.systemPrompt, systemPrompt, StandardCharsets.UTF_8);
         }
         return changed.isEmpty()
             ? ChangeSet.noop("agent " + layout.serviceName + " already has this configuration")
@@ -199,7 +208,7 @@ public final class AgentEditor {
                 }
                 if (tool.length() > MAX_TOOL_CHARS || TOOL_FORBIDDEN.matcher(tool).find()) {
                     throw new IllegalArgumentException("tool '" + tool + "' cannot be allowed: a tool name is at most " + MAX_TOOL_CHARS
-                                                       + " characters, with none of , & = $ { } \" < > or a line break "
+                                                       + " characters, with none of , & = $ { } \" < > % + # or a line break "
                                                        + "(it is passed to the agent inside its connector's settings)");
                 }
             }
@@ -314,6 +323,24 @@ public final class AgentEditor {
         }
     }
 
+    /**
+     * The global env entries this editor writes for an agent (model, max turns, allowed tools), as they are in this
+     * config, so removing the service can take them with it: left behind, a later agent of the same name would
+     * inherit them instead of its template's defaults. Empty when the agent's bus or a setting is not there.
+     */
+    static List<Element> configEntries(final Document config, final String busName) {
+        final Layout layout = new Layout(null, null, null, null, busName);
+        final List<Element> entries = new ArrayList<Element>();
+        for (String name : new String[] { "agent_model", "agent_max_turns", "agent_allowed_tools" }) {
+            final String key = layout.keyOrNull(config, name);
+            final Element entry = key == null ? null : Layout.envEntry(config, key);
+            if (entry != null) {
+                entries.add(entry);
+            }
+        }
+        return entries;
+    }
+
     /** Where one agent service's configuration lives. */
     private static final class Layout {
         /** {@code name=${key::default}} in a connector descriptor. */
@@ -379,6 +406,18 @@ public final class AgentEditor {
             path.add("env");
             path.addAll(Arrays.asList(key.split("\\.")));
             return path;
+        }
+
+        /** The env key a setting reads, or null when the bus or the setting is not there. */
+        String keyOrNull(final Document config, final String name) {
+            String key = null;
+            try {
+                key = keyAndDefault(config, name)[0];
+            }
+            catch (IllegalStateException absent) {
+                key = null;
+            }
+            return key;
         }
 
         private String[] keyAndDefault(final Document config, final String name) {

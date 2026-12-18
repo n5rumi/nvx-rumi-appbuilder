@@ -120,6 +120,8 @@ public class AgentEditorTest {
         refused("maxTurns must be between 1 and 1000", () -> AgentEditor.updateAgentConfig(app, "assistant", null, 0, null, null, null, false));
         refused("cannot be allowed", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("Read&x=1"), null, null, false));
         refused("cannot be allowed", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("Read,Write"), null, null, false));
+        refused("cannot be allowed", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("Tool#1"), null, null, false));
+        refused("cannot be allowed", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("a%20b"), null, null, false));
         refused("empty tool name", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, Arrays.asList(" Read"), null, null, false));
         refused("purpose must be one line", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, null, "two\nlines", null, false));
         refused("purpose must be one line", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, null, " ", null, false));
@@ -129,6 +131,43 @@ public class AgentEditorTest {
         assertEquals(before, Files.readString(config, StandardCharsets.UTF_8));
         assertEquals("claude-opus-5-5", AgentEditor.getAgentConfig(app, "assistant").getModel());
         refused("is a processor service", () -> AgentEditor.getAgentConfig(app, "orders"));
+    }
+
+    @Test
+    public void anUpdateThatFailsPartWayWritesNothing() throws Exception {
+        // A hand-edited purpose the editor cannot rewrite: the model given with it must not be written either.
+        final Path main = AppIntrospector.resolveMainJavaFile(app, "assistant");
+        Files.writeString(main, Files.readString(main, StandardCharsets.UTF_8)
+            .replace("AGENT_PURPOSE = \"Assistant agent.\";", "AGENT_PURPOSE = PREFIX + \"agent.\"; static final String PREFIX = \"x\";"),
+            StandardCharsets.UTF_8);
+        final Path config = app.resolve("test-demo-system/conf/config.xml");
+        final String before = Files.readString(config, StandardCharsets.UTF_8);
+        try {
+            AgentEditor.updateAgentConfig(app, "assistant", "claude-haiku-5-5", null, null, "New purpose.", null, false);
+            fail("expected the hand-edited purpose to be refused");
+        }
+        catch (IllegalStateException refused) {
+            assertEquals(before, Files.readString(config, StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void removingAnAgentTakesItsSettingsWithIt() throws Exception {
+        AgentEditor.updateAgentConfig(app, "assistant", "claude-haiku-5-5", 3, List.of("Bash"), null, null, false);
+        final Path config = app.resolve("test-demo-system/conf/config.xml");
+        assertTrue(Files.readString(config, StandardCharsets.UTF_8).contains("claude-haiku-5-5"));
+        ServiceRemover.removeService(app, "assistant", false);
+        final String after = Files.readString(config, StandardCharsets.UTF_8);
+        assertFalse(after, after.contains("claude-haiku-5-5"));
+        assertFalse(after, after.contains("<assistant>"));
+        TestAppFactory.addAgent(app, "assistant");
+        final AgentEditor.AgentConfig config2 = AgentEditor.getAgentConfig(app, "assistant");
+        assertEquals("claude-opus-5-5", config2.getModel());
+        assertEquals(List.of(), config2.getAllowedTools());
+        // The other agent's settings are its own, and stay.
+        AgentEditor.updateAgentConfig(app, "researcher", "claude-sonnet-5-5", null, null, null, null, false);
+        ServiceRemover.removeService(app, "assistant", false);
+        assertEquals("claude-sonnet-5-5", AgentEditor.getAgentConfig(app, "researcher").getModel());
     }
 
     @Test
