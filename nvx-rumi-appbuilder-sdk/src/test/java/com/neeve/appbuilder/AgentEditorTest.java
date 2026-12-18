@@ -1,0 +1,192 @@
+/**
+ * Copyright 2022 N5 Technologies, Inc
+ *
+ * This product includes software developed at N5 Technologies, Inc
+ * (http://www.n5corp.com/) as well as software licenced to N5 Technologies,
+ * Inc under one or more contributor license agreements. See the NOTICE
+ * file distributed with this work for additional information regarding
+ * copyright ownership.
+ *
+ * N5 Technologies licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at:
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.neeve.appbuilder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import com.neeve.appbuilder.model.ChangeSet;
+import com.neeve.appbuilder.test.TestAppFactory;
+
+/** RUMI-561: reading and updating an agent service's model, turns, tools, purpose and system prompt. */
+public class AgentEditorTest {
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    private Path app;
+
+    @Before
+    public void scaffold() throws Exception {
+        app = TestAppFactory.newApp("demo").packageName("com.example.demo").includeSamples(false).scaffoldAt(tmp.getRoot().toPath());
+        TestAppFactory.addAgent(app, "assistant");
+        TestAppFactory.addAgent(app, "researcher");
+        TestAppFactory.addProcessor(app, "orders");
+    }
+
+    @Test
+    public void aNewAgentReadsAsGenerated() throws Exception {
+        final AgentEditor.AgentConfig config = AgentEditor.getAgentConfig(app, "assistant");
+        assertEquals("claude-opus-5-5", config.getModel());
+        assertEquals(10, config.getMaxTurns());
+        assertEquals(List.of(), config.getAllowedTools());
+        assertEquals("Assistant agent.", config.getPurpose());
+        assertFalse(config.getSystemPrompt().isBlank());
+    }
+
+    @Test
+    public void anUpdateIsReadBackAndTouchesOnlyThatAgent() throws Exception {
+        final String prompt = "You answer questions about orders.\nKeep it short.\n";
+        final ChangeSet changes = AgentEditor.updateAgentConfig(app, "Assistant", "claude-haiku-5-5", 3,
+            List.of("Read", "Bash(git status:*)"), "Answers \"order\" questions \\ fast.", prompt, false);
+        assertTrue(changes.isApplied());
+        assertEquals("config.xml, Main.java and the system prompt", 3, changes.getFilesModified().size());
+
+        final AgentEditor.AgentConfig config = AgentEditor.getAgentConfig(app, "assistant");
+        assertEquals("claude-haiku-5-5", config.getModel());
+        assertEquals(3, config.getMaxTurns());
+        assertEquals(List.of("Read", "Bash(git status:*)"), config.getAllowedTools());
+        assertEquals("Answers \"order\" questions \\ fast.", config.getPurpose());
+        assertEquals(prompt, config.getSystemPrompt());
+
+        // Written where the running service reads it: the global env entry its connector descriptor names.
+        final String xml = Files.readString(app.resolve("test-demo-system/conf/config.xml"), StandardCharsets.UTF_8);
+        assertTrue(xml, xml.replaceAll("\\s", "").contains("<assistant><agent><model>claude-haiku-5-5</model><maxTurns>3</maxTurns>"
+                                                            + "<allowedTools>Read,Bash(gitstatus:*)</allowedTools></agent></assistant>"));
+        // The other agent is untouched.
+        final AgentEditor.AgentConfig other = AgentEditor.getAgentConfig(app, "researcher");
+        assertEquals("claude-opus-5-5", other.getModel());
+        assertEquals("Researcher agent.", other.getPurpose());
+    }
+
+    @Test
+    public void anEmptyToolListMeansNoneAndTheSameValuesAreANoop() throws Exception {
+        AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("Read"), null, null, false);
+        AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of(), null, null, false);
+        assertEquals(List.of(), AgentEditor.getAgentConfig(app, "assistant").getAllowedTools());
+        final ChangeSet again = AgentEditor.updateAgentConfig(app, "assistant", "claude-opus-5-5", 10, List.of(), "Assistant agent.", null, false);
+        assertTrue(again.toString(), again.isNoop());
+    }
+
+    @Test
+    public void aDryRunWritesNothing() throws Exception {
+        final Path config = app.resolve("test-demo-system/conf/config.xml");
+        final String before = Files.readString(config, StandardCharsets.UTF_8);
+        final ChangeSet changes = AgentEditor.updateAgentConfig(app, "assistant", "claude-haiku-5-5", null, null, "A dry purpose.", null, true);
+        assertFalse(changes.isApplied());
+        assertEquals(2, changes.getFilesModified().size());
+        assertEquals(before, Files.readString(config, StandardCharsets.UTF_8));
+        assertEquals("Assistant agent.", AgentEditor.getAgentConfig(app, "assistant").getPurpose());
+    }
+
+    @Test
+    public void invalidConfigurationIsRefusedAndChangesNothing() throws Exception {
+        final Path config = app.resolve("test-demo-system/conf/config.xml");
+        final String before = Files.readString(config, StandardCharsets.UTF_8);
+        refused("is a processor service, not an agent service", () -> AgentEditor.updateAgentConfig(app, "orders", "claude-opus-5-5", null, null, null, null, false));
+        refused("nothing to update", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, null, null, null, false));
+        refused("is not a model id", () -> AgentEditor.updateAgentConfig(app, "assistant", "claude opus", null, null, null, null, false));
+        refused("maxTurns must be between 1 and 1000", () -> AgentEditor.updateAgentConfig(app, "assistant", null, 0, null, null, null, false));
+        refused("cannot be allowed", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("Read&x=1"), null, null, false));
+        refused("cannot be allowed", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("Read,Write"), null, null, false));
+        refused("cannot be allowed", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("Tool#1"), null, null, false));
+        refused("cannot be allowed", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, List.of("a%20b"), null, null, false));
+        refused("empty tool name", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, Arrays.asList(" Read"), null, null, false));
+        refused("purpose must be one line", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, null, "two\nlines", null, false));
+        refused("purpose must be one line", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, null, " ", null, false));
+        refused("systemPrompt must be", () -> AgentEditor.updateAgentConfig(app, "assistant", null, null, null, null, "  \n", false));
+        // A refusal anywhere stops the whole update: the valid model given with a bad purpose was not written.
+        refused("purpose must be one line", () -> AgentEditor.updateAgentConfig(app, "assistant", "claude-haiku-5-5", null, null, "", null, false));
+        assertEquals(before, Files.readString(config, StandardCharsets.UTF_8));
+        assertEquals("claude-opus-5-5", AgentEditor.getAgentConfig(app, "assistant").getModel());
+        refused("is a processor service", () -> AgentEditor.getAgentConfig(app, "orders"));
+    }
+
+    @Test
+    public void anUpdateThatFailsPartWayWritesNothing() throws Exception {
+        // A hand-edited purpose the editor cannot rewrite: the model given with it must not be written either.
+        final Path main = AppIntrospector.resolveMainJavaFile(app, "assistant");
+        Files.writeString(main, Files.readString(main, StandardCharsets.UTF_8)
+            .replace("AGENT_PURPOSE = \"Assistant agent.\";", "AGENT_PURPOSE = PREFIX + \"agent.\"; static final String PREFIX = \"x\";"),
+            StandardCharsets.UTF_8);
+        final Path config = app.resolve("test-demo-system/conf/config.xml");
+        final String before = Files.readString(config, StandardCharsets.UTF_8);
+        try {
+            AgentEditor.updateAgentConfig(app, "assistant", "claude-haiku-5-5", null, null, "New purpose.", null, false);
+            fail("expected the hand-edited purpose to be refused");
+        }
+        catch (IllegalStateException refused) {
+            assertEquals(before, Files.readString(config, StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void removingAnAgentTakesItsSettingsWithIt() throws Exception {
+        AgentEditor.updateAgentConfig(app, "assistant", "claude-haiku-5-5", 3, List.of("Bash"), null, null, false);
+        final Path config = app.resolve("test-demo-system/conf/config.xml");
+        assertTrue(Files.readString(config, StandardCharsets.UTF_8).contains("claude-haiku-5-5"));
+        ServiceRemover.removeService(app, "assistant", false);
+        final String after = Files.readString(config, StandardCharsets.UTF_8);
+        assertFalse(after, after.contains("claude-haiku-5-5"));
+        assertFalse(after, after.contains("<assistant>"));
+        TestAppFactory.addAgent(app, "assistant");
+        final AgentEditor.AgentConfig config2 = AgentEditor.getAgentConfig(app, "assistant");
+        assertEquals("claude-opus-5-5", config2.getModel());
+        assertEquals(List.of(), config2.getAllowedTools());
+        // The other agent's settings are its own, and stay.
+        AgentEditor.updateAgentConfig(app, "researcher", "claude-sonnet-5-5", null, null, null, null, false);
+        ServiceRemover.removeService(app, "assistant", false);
+        assertEquals("claude-sonnet-5-5", AgentEditor.getAgentConfig(app, "researcher").getModel());
+    }
+
+    @Test
+    public void javaLiteralsRoundTrip() {
+        final String text = "say \"hi\" \\ then \u0001";
+        assertEquals(text, AgentEditor.unescape(AgentEditor.javaLiteral(text).replaceAll("^\"|\"$", "")));
+    }
+
+    interface Call {
+        Object run() throws Exception;
+    }
+
+    private static void refused(final String expected, final Call call) throws Exception {
+        try {
+            call.run();
+            fail("expected a refusal containing '" + expected + "'");
+        }
+        catch (IllegalArgumentException refusal) {
+            assertTrue("'" + refusal.getMessage() + "' should contain '" + expected + "'", refusal.getMessage().contains(expected));
+        }
+    }
+}

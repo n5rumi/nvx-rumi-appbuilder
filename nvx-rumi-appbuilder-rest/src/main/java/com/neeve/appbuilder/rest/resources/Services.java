@@ -43,15 +43,19 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 
+import com.neeve.appbuilder.AgentEditor;
+import com.neeve.appbuilder.rest.dto.UpdateAgentConfigRequest;
+import jakarta.ws.rs.PUT;
+
 import java.io.IOException;
 import java.util.List;
 
 /**
- * Service-level endpoints: list, get, add, remove.
+ * Service-level endpoints: list, get, add, remove, and an agent service's configuration (RUMI-561).
  */
 @Path("/v1/services")
 @Produces(MediaType.APPLICATION_JSON)
-@Tag(name = "Services", description = "Rumi service CRUD (processor, driver, connector, webservice)")
+@Tag(name = "Services", description = "Rumi service CRUD (processor, driver, connector, webservice, agent)")
 public class Services extends AbstractResource {
 
     @GET
@@ -79,7 +83,7 @@ public class Services extends AbstractResource {
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
     @Operation(summary = "Add a service to an app",
-               description = "Scaffolds a new service under the app. Type must be processor, driver, connector, or webservice. HA model and partition settings apply to the clusterable types (processor, webservice).")
+               description = "Scaffolds a new service under the app. Type must be processor, driver, connector, webservice or agent. HA model and partition settings apply to the clusterable types (processor, webservice, agent); an agent is state replication with one partition.")
     @Parameter(in = ParameterIn.QUERY, name = "detail",
                description = "Return the full result: every key present and paths absolute. "
                            + "By default paths are relative to the app_root you supplied and "
@@ -92,11 +96,37 @@ public class Services extends AbstractResource {
             throw new IllegalArgumentException("service name is required");
         }
         if (req.getType() == null || req.getType().isBlank()) {
-            throw new IllegalArgumentException("service type is required (processor|driver|connector|webservice)");
+            throw new IllegalArgumentException("service type is required (processor|driver|connector|webservice|agent)");
         }
         ServiceBuilder.ServiceParams params = req.toSdk(root.toString());
         new ServiceBuilder().createService(params);
         return ServiceIntrospector.getService(root, req.getName());
+    }
+
+    @GET
+    @Path("/{name}/agent")
+    @Operation(summary = "Get an agent service's configuration",
+               description = "Its model, max model turns per request, the tools it may use without asking, the purpose it "
+                           + "tells its peers, and its system prompt. 400 if the service is not an agent service.")
+    public AgentEditor.AgentConfig getAgent(@QueryParam("app_root") String appRoot,
+                                            @PathParam("name") String name) throws IOException {
+        return AgentEditor.getAgentConfig(requireAbsoluteAppRoot(appRoot), name);
+    }
+
+    @PUT
+    @Path("/{name}/agent")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Update an agent service's configuration",
+               description = "Sets any of model, maxTurns, allowedTools, purpose and systemPrompt; a field left out is left as "
+                           + "it is. Every value is checked before anything is written, and an invalid one is refused (400) "
+                           + "naming the rule. Supports dry_run.")
+    public ChangeSet updateAgent(@QueryParam("app_root") String appRoot,
+                                 @PathParam("name") String name,
+                                 @QueryParam("dry_run") @DefaultValue("false") boolean dryRun,
+                                 UpdateAgentConfigRequest req) throws IOException {
+        if (req == null) throw new IllegalArgumentException("request body is required");
+        return AgentEditor.updateAgentConfig(requireAbsoluteAppRoot(appRoot), name, req.getModel(), req.getMaxTurns(),
+                                             req.getAllowedTools(), req.getPurpose(), req.getSystemPrompt(), dryRun);
     }
 
     @DELETE

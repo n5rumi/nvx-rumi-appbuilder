@@ -70,7 +70,7 @@ import {{AppPackageName}}.roe.AgentStop;
  *     process starts (a failover, or the connector restarting one that died) the turn is re-driven rather than lost, and
  *     its notifications' {@code seq} keeps rising.</li>
  * <li><b>Peers help each other</b> (RUMI-560). The agent's {@code list_peers} tool reads {@code peers}, which holds
- *     only the agents heard from within {@link #PEER_SILENT_MILLIS}; its {@code ask_peer} tool sends the peer an
+ *     only the agents heard from recently (within three of their broadcast intervals); its {@code ask_peer} tool sends the peer an
  *     ordinary {@code AgentRequest} on the turn's behalf (this agent as requester), and the peer's notifications and
  *     reply come back to the tool call. Each conversation talks to a peer in one peer session, so the peer keeps the
  *     context of earlier asks. An unknown or silent peer is refused at once; a peer that has not replied within
@@ -93,8 +93,12 @@ public class Main {
     static final int BROADCAST_INTERVAL_MILLIS = Integer.getInteger("{{AppTokenName}}.{{ServicePackageName}}.agent.broadcastMillis", 30_000);
     /** How long a peer may take to reply to an ask before the ask fails and the peer is stopped (RUMI-560). */
     static final long ASK_TIMEOUT_MILLIS = Long.getLong("{{AppTokenName}}.{{ServicePackageName}}.agent.askTimeoutMillis", 600_000L);
-    /** A peer not heard from for this long (three missed broadcasts) is treated as gone. */
-    static final long PEER_SILENT_MILLIS = 3L * BROADCAST_INTERVAL_MILLIS;
+    /** A peer that has missed this many of its broadcasts is treated as gone. */
+    static final int PEER_MISSED_BROADCASTS = 3;
+    /** Most characters of peer table or peer names sent to the agent process: it travels as one Rumi string. */
+    static final int MAX_PEER_TABLE_CHARS = 7000;
+    /** Most characters of a peer's purpose shown in the peer table. */
+    static final int MAX_PEER_PURPOSE_CHARS = 500;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Tracer TRACER = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}");
 
@@ -154,6 +158,7 @@ public class Main {
      * it), and {@code AgentProcessReady}, before which it starts no turn (RUMI-558, RUMI-559).
      */
     private void recoverOnNewProcess(final Repository repository) {
+        repository.setProcessFailed(false);
         pushTranscripts(repository);
         // The old process's tool calls are gone with it, so their asks have no one to answer: stop them.
         for (String askId : new ArrayList<String>(repository.getAsks().keySet())) {
@@ -161,13 +166,19 @@ public class Main {
         }
         int active = 0;
         for (AgentSession session : repository.getSessions().values()) {
-            if (session.getActiveTurnId() != null && session.getActivePrompt() != null) {
+            if (session.getActiveTurnId() != null && session.getStopRequested()) {
+                // Its stop may have been lost with the old process: the requester asked for it to end, so it ends.
+                reply(session.getSessionId(), session.getActiveTurnId(), session.getActiveRequester(), "stopped", "the turn was stopped");
+                endTurn(session);
+                session.setTurns(session.getTurns() + 1);
+            }
+            else if (session.getActiveTurnId() != null && session.getActivePrompt() != null) {
                 final AgentTurn turn = AgentTurn.create();
                 turn.setSessionId(session.getSessionId());
                 turn.setTurnId(session.getActiveTurnId());
                 turn.setPrompt(session.getActivePrompt());
                 // Resume whatever the SDK stored of this session, this turn's own progress included.
-                turn.setResume(session.getEstablished() || session.getTranscriptParts() > 0);
+                turn.setResume(session.getTranscriptParts() > 0);
                 turn.setRedrive(true);
                 _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, turn);
                 active++;
@@ -185,11 +196,33 @@ public class Main {
         _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, ready);
     }
 
-    /** The connector replaced an agent process that died: recover exactly as a new primary does. */
+    /**
+     * The connector replaced an agent process that died: recover exactly as a new primary does. Or it gave up on the
+     * process ({@code failed}): every turn in flight ends with an error, and requests are refused until a new agent
+     * process starts, so no requester waits on a process that is not there.
+     */
     @EventHandler
     public void onAgentProcessRestarted(final AgentProcessRestarted restarted, final Repository repository) {
-        TRACER.log("the agent process was restarted (" + restarted.getRestarts() + " restart(s)); continuing its turns", Tracer.Level.WARNING);
-        recoverOnNewProcess(repository);
+        if (restarted.getFailed()) {
+            TRACER.log("the agent process failed for good; ending every turn in flight", Tracer.Level.SEVERE);
+            for (String askId : new ArrayList<String>(repository.getAsks().keySet())) {
+                endAsk(repository, repository.getAsks().get(askId));
+            }
+            for (AgentSession session : repository.getSessions().values()) {
+                if (session.getActiveTurnId() != null) {
+                    reply(session.getSessionId(), session.getActiveTurnId(), session.getActiveRequester(), "error",
+                          "the agent process failed during this turn");
+                    endTurn(session);
+                    session.setTurns(session.getTurns() + 1);
+                }
+            }
+            repository.setActiveTurns(0);
+            repository.setProcessFailed(true);
+        }
+        else {
+            TRACER.log("the agent process was restarted (" + restarted.getRestarts() + " restart(s)); continuing its turns", Tracer.Level.WARNING);
+            recoverOnNewProcess(repository);
+        }
     }
 
     /**
@@ -255,8 +288,12 @@ public class Main {
                 peer.setName(broadcast.getSenderName());
                 repository.getPeers().put(broadcast.getSenderName(), peer);
             }
+            final long now = System.currentTimeMillis();
+            if (peer.getLastSeenMillis() > 0) {
+                peer.setIntervalMillis(now - peer.getLastSeenMillis());
+            }
             peer.setPurpose(broadcast.getPurpose());
-            peer.setLastSeenMillis(System.currentTimeMillis());
+            peer.setLastSeenMillis(now);
         }
     }
 
@@ -278,7 +315,11 @@ public class Main {
         }
         else {
             AgentSession session = repository.getSessions().get(request.getSessionId());
-            if (session != null && session.getActiveTurnId() != null) {
+            if (repository.getProcessFailed()) {
+                reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "error",
+                      "agent " + AGENT_NAME + " cannot run its agent process; see the service's log");
+            }
+            else if (session != null && session.getActiveTurnId() != null) {
                 reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "busy",
                       "session " + request.getSessionId() + " already has turn " + session.getActiveTurnId() + " in progress");
             }
@@ -287,8 +328,9 @@ public class Main {
                       "agent " + AGENT_NAME + " is already running " + MAX_ACTIVE_TURNS + " turns; try again shortly");
             }
             else {
-                // Resume only a session the Agent SDK has actually saved: one whose turn has completed.
-                final boolean resume = session != null && session.getEstablished();
+                // Resume a session whose transcript is stored: the Agent SDK loads it from the store, so a session with
+                // nothing stored (a new one, or one from before transcripts were stored) starts afresh.
+                final boolean resume = session != null && session.getTranscriptParts() > 0;
                 if (session == null) {
                     session = AgentSession.create();
                     session.setSessionId(request.getSessionId());
@@ -315,6 +357,7 @@ public class Main {
         final AgentSession session = repository.getSessions().get(stop.getSessionId());
         if (AGENT_NAME.equals(stop.getAgentName()) && session != null && stop.getTurnId() != null
             && stop.getTurnId().equals(session.getActiveTurnId())) {
+            session.setStopRequested(true);
             final AgentTurnStop turnStop = AgentTurnStop.create();
             turnStop.setSessionId(stop.getSessionId());
             turnStop.setTurnId(stop.getTurnId());
@@ -366,12 +409,25 @@ public class Main {
     public void onAgentListPeers(final AgentListPeers list, final Repository repository) {
         final long now = System.currentTimeMillis();
         final ArrayNode peers = JSON.createArrayNode();
+        int chars = 2;
+        int unlisted = 0;
         for (AgentPeer peer : repository.getPeers().values()) {
-            if (now - peer.getLastSeenMillis() <= PEER_SILENT_MILLIS) {
-                final ObjectNode entry = peers.addObject();
+            if (now - peer.getLastSeenMillis() <= silentAfterMillis(peer)) {
+                final ObjectNode entry = JSON.createObjectNode();
                 entry.put("name", peer.getName());
-                entry.put("purpose", peer.getPurpose());
+                entry.put("purpose", clip(peer.getPurpose(), MAX_PEER_PURPOSE_CHARS));
+                final int size = entry.toString().length() + 1;
+                if (chars + size <= MAX_PEER_TABLE_CHARS) {
+                    peers.add(entry);
+                    chars += size;
+                }
+                else {
+                    unlisted++;
+                }
             }
+        }
+        if (unlisted > 0) {
+            TRACER.log("list_peers: " + unlisted + " peer(s) left out, the table is limited to " + MAX_PEER_TABLE_CHARS + " characters", Tracer.Level.WARNING);
         }
         acknowledge(list.getSessionId(), list.getAckId(), peers.toString());
     }
@@ -384,10 +440,15 @@ public class Main {
     public void onAgentAskPeer(final AgentAskPeer ask, final Repository repository) {
         final AgentPeer peer = isEmpty(ask.getPeer()) ? null : repository.getPeers().get(ask.getPeer());
         final long silentFor = peer == null ? 0L : System.currentTimeMillis() - peer.getLastSeenMillis();
-        if (peer == null) {
+        final AgentSession asking = repository.getSessions().get(ask.getSessionId());
+        if (asking == null || ask.getTurnId() == null || !ask.getTurnId().equals(asking.getActiveTurnId())) {
+            // From a process that has since died, or a turn that has ended: no tool call is waiting for the answer.
+            answer(ask.getAskId(), "reply", "error", "the turn that asked has ended");
+        }
+        else if (peer == null) {
             answer(ask.getAskId(), "reply", "error", "unknown peer '" + ask.getPeer() + "'; the peers are: " + peerNames(repository));
         }
-        else if (silentFor > PEER_SILENT_MILLIS) {
+        else if (silentFor > silentAfterMillis(peer)) {
             answer(ask.getAskId(), "reply", "error", "peer '" + ask.getPeer() + "' has not been heard from for " + silentFor / 1000 + " s");
         }
         else {
@@ -483,7 +544,20 @@ public class Main {
 
     private static String peerNames(final Repository repository) {
         final List<String> names = new ArrayList<String>(repository.getPeers().keySet());
-        return names.isEmpty() ? "(none yet)" : String.join(", ", names);
+        return names.isEmpty() ? "(none yet)" : clip(String.join(", ", names), MAX_PEER_TABLE_CHARS);
+    }
+
+    /**
+     * How long a peer may go unheard before it counts as gone: three of ITS broadcast intervals, which each agent sets
+     * for itself, once two of its broadcasts have shown it; this agent's own until then.
+     */
+    private static long silentAfterMillis(final AgentPeer peer) {
+        return PEER_MISSED_BROADCASTS * Math.max(BROADCAST_INTERVAL_MILLIS, peer.getIntervalMillis());
+    }
+
+    private static String clip(final String text, final int max) {
+        final String value = text == null ? "" : text;
+        return value.length() <= max ? value : value.substring(0, max) + "...";
     }
 
     /** Tells the agent process that what it sent with this id is stored (a piece without an id waits for its last). */
@@ -505,6 +579,7 @@ public class Main {
         session.setActiveTurnId(null);
         session.setActiveRequester(null);
         session.setActivePrompt(null);
+        session.setStopRequested(false);
     }
 
     /** Notifications are numbered here, in state, so their seq keeps rising when a re-driven turn starts over. */

@@ -145,9 +145,27 @@ session store's `append` is forwarded the same way and returns only once its ent
 (with `session_store_flush="eager"`, one append per entry). A failover can otherwise leave the
 transcript behind the events, and the resumed session would miss context.
 
-Still to build and test (RUMI-558, RUMI-559): replaying stored conversations through FirstMessage on
-failover, and re-running the interrupted turn. That is where "a failover at each step loses and
-duplicates nothing" gets proven.
+**Built (RUMI-558, RUMI-559).** Every line the process writes carries an `ackId`; it waits for `stored`
+before writing again. A turn opens with a `started` event, so the request's transaction completes after
+one store commit rather than after the model's first token. When a new agent process starts (a new
+primary's FirstMessage, or the connector replacing a process that died), the service sends it, in one
+transaction: every stored transcript, every turn left in flight (re-driven from the prompt kept in
+state), then `ready`. The process starts no turn before `ready`. A re-sent `AgentTurn` (possible
+duplicate) is dropped, because the re-drive comes from state.
+
+Nothing meant for an old process reaches a new one. Ack ids start at a random point in each process, and a
+re-sent `AgentStored` is dropped. The connector tracks the process's children while it runs, so a dead
+process's Claude CLI is killed with it rather than left working beside the replacement. A stop is recorded in
+state, so a turn stopped just as its process died ends as stopped instead of being re-driven. A wait for
+`stored` times out after 120 s and ends the turn with an error. When the connector gives up on the process
+(more than 3 deaths in 60 s, a process that cannot be started, a read that throws), it first sends
+`AgentProcessRestarted` with `failed`: the service ends every turn in flight with an error reply and refuses
+requests until a new agent process starts, then the binding fails.
+
+⚠️ **The forced-failover proof waits for RUMI-584.** A new primary that re-sends an in-doubt outbound
+message stops itself (the retained copy's metadata is read-only). It is a Rumi platform defect, fixed in a
+Rumi patch; until then the gate's failover test passes only when nothing is in doubt at takeover. The
+process-death path (connector restart, re-drive) is proven now.
 
 ## Turn rules and failure handling
 
@@ -173,7 +191,7 @@ These are requirements for the template (RUMI-557) and RUMI-559, each with a tes
   connector, so a backup with the wrong SDK would surface only when it fails over. The service checks
   the version at startup on every member, and Management checks it at deploy time.
 
-## Conversation state
+## Conversation state (RUMI-558, built)
 
 - The SDK's `session_store` option (`append(key, entries)`, `load(key)`) is the hook in the process.
   Its adapter forwards `append` over the connector into replicated state. On failover, the
@@ -181,7 +199,34 @@ These are requirements for the template (RUMI-557) and RUMI-559, each with a tes
   resumed.
 - **Transcripts are bulky:** two one-line turns produced 45 entries, including request records. Store
   them as ordered entries in a collection, never as one string, because Rumi state strings have size
-  limits.
+  limits. Built as `AgentSession.transcript`, a `LongMap` of `TranscriptPart`s keyed 0..n-1; an entry
+  larger than one string spans parts (`more`). An entry left incomplete by a failover is dropped before
+  the push: its `append` never returned.
+- **With a session store set, the SDK always resumes from the store**, never a local file (SDK 0.2.195), so
+  the replicated copy is the truth. Proven with a real turn: a fresh process with an empty config directory,
+  given only the pushed transcript, recalled what the first turn told it. The store ignores `project_key`,
+  which derives from the working directory and differs between members.
+
+## Peers (RUMI-560, built)
+
+Each turn has two in-process SDK tools, `list_peers` and `ask_peer`. An ask is an ordinary `AgentRequest`
+with this agent as requester, run by the peer in one peer session per conversation and peer, so the peer
+keeps its context across asks. The peer's notifications and reply come back to the tool call. Asks to one peer from one
+conversation run one at a time, since its peer session takes one turn at a time. An unknown or silent peer
+(not heard from in three of its own broadcast intervals, which each agent sets for itself) is refused at once,
+and so is an ask from a turn that has already ended. The peer table sent to `list_peers` is capped to fit one
+Rumi string; a peer that has not replied
+within `askTimeoutMillis` (default 10 minutes) is sent `AgentStop` and the ask fails. When the asking turn
+ends, or a new process takes over, its open asks are stopped.
+
+## Configuration (RUMI-561)
+
+`AgentEditor` in the SDK, and `GET/PUT /v1/services/{name}/agent` in REST, read and update an agent's model,
+max turns, allowed tools, purpose and system prompt. Model, turns and tools are settings on the connector's
+descriptor; the editor reads each one's env key from the descriptor and writes the global env entry. Invalid
+values are refused, and everything that can fail is read, before anything is written. Removing the agent
+removes those env entries too, so a later agent of the same name starts from its template's defaults. The Dev MCP serves both as `get_agent_config` and
+`update_agent_config`, and `add_service` takes `type: agent`.
 
 ## The agent's environment
 

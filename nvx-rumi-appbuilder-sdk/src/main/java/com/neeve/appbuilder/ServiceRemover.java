@@ -368,17 +368,46 @@ public final class ServiceRemover {
         }
         collectInstancesToRemove(doc.getDocumentElement(), namePrefix, fullServiceName,
                                  removedTemplateNames, toRemove);
+        // An agent's settings written by AgentEditor (RUMI-561) are global env entries its connector bus names.
+        List<Element> agentSettings = AgentEditor.configEntries(doc, fullServiceName + "-agent");
+        toRemove.addAll(agentSettings);
 
         if (toRemove.isEmpty()) return false;
         if (dryRun) return true;
 
-        for (Element e : toRemove) XmlDomUtils.removeElement(e);
+        for (Element e : toRemove) {
+            Node parent = e.getParentNode();
+            XmlDomUtils.removeElement(e);
+            if (agentSettings.contains(e)) pruneEmptyEnvAncestors(parent);
+        }
         try {
             XmlDomUtils.saveXmlDocument(doc, configPath);
         } catch (Exception e) {
             throw new IOException("failed to write " + configPath, e);
         }
         return true;
+    }
+
+    /**
+     * After an env entry such as {@code <env><demo><assistant><agent><model>} is removed, the elements that held only it
+     * go too, up to (never including) {@code <env>}.
+     */
+    private static void pruneEmptyEnvAncestors(Node node) {
+        Node current = node;
+        while (current instanceof Element && !"env".equals(current.getLocalName() != null ? current.getLocalName() : current.getNodeName())
+               && !hasChildElements(current)) {
+            Node parent = current.getParentNode();
+            XmlDomUtils.removeElement((Element)current);
+            current = parent;
+        }
+    }
+
+    private static boolean hasChildElements(Node node) {
+        boolean has = false;
+        for (Node child = node.getFirstChild(); child != null && !has; child = child.getNextSibling()) {
+            has = child.getNodeType() == Node.ELEMENT_NODE;
+        }
+        return has;
     }
 
     /** Recurse through all apps/templates, xvms/templates (root and profile) looking for service-named fragments. */

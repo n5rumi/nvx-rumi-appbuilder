@@ -70,9 +70,11 @@
         <message name="AgentProcessReady" id="8">
             <field name="sessions" type="Integer" id="1"/>
         </message>
-        <!-- From the connector: the agent process died and a new one was started in its place (RUMI-559). -->
+        <!-- From the connector: the agent process died and a new one was started in its place (RUMI-559), or, with
+             failed set, the connector gave up on it (it kept dying, or could not be started). -->
         <message name="AgentProcessRestarted" id="9">
             <field name="restarts" type="Integer" id="1"/>
+            <field name="failed" type="Boolean" id="2"/>
         </message>
         <!-- RUMI-560, from the agent process's list_peers tool: answered with the peer table in AgentStored.data. -->
         <message name="AgentListPeers" id="10">

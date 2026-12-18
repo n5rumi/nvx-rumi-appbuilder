@@ -29,8 +29,9 @@ import com.neeve.appbuilder.ServiceBuilder;
  * Request body for {@code POST /v1/services}.
  *
  * <p>{@code type} is one of {@code processor}, {@code driver}, {@code connector},
- * {@code webservice}. The HA/partition fields are consumed by the clusterable
- * types ({@code processor}, {@code webservice}); the other types ignore them.
+ * {@code webservice}, {@code agent}. The HA/partition fields are consumed by the
+ * clusterable types ({@code processor}, {@code webservice}, {@code agent}); the
+ * other types ignore them. An agent is state replication with one partition.
  */
 public final class AddServiceRequest {
     private final String name;

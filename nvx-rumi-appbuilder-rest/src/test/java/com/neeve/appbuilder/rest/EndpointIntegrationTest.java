@@ -116,6 +116,41 @@ public class EndpointIntegrationTest {
     }
 
     @Test
+    public void agentService_addReadUpdate_andRefusals() throws Exception {
+        // RUMI-561: an agent is added like any other service, and its configuration read and updated.
+        HttpResponse<String> added = post("/v1/services?app_root=" + enc(appRoot),
+            "{\"name\":\"assistant\",\"type\":\"agent\",\"clustered\":true}");
+        assertEquals("POST agent: " + added.body(), 200, added.statusCode());
+        assertTrue(added.body(), added.body().contains("\"type\":\"AGENT\""));
+
+        HttpResponse<String> config = get("/v1/services/assistant/agent?app_root=" + enc(appRoot));
+        assertEquals(config.body(), 200, config.statusCode());
+        assertTrue(config.body(), config.body().contains("\"model\":\"claude-opus-5-5\""));
+        assertTrue(config.body(), config.body().contains("\"purpose\":\"Assistant agent.\""));
+
+        HttpResponse<String> dry = put("/v1/services/assistant/agent?dry_run=true&app_root=" + enc(appRoot),
+            "{\"model\":\"claude-haiku-5-5\"}");
+        assertEquals(dry.body(), 200, dry.statusCode());
+        assertTrue(get("/v1/services/assistant/agent?app_root=" + enc(appRoot)).body().contains("claude-opus-5-5"));
+
+        HttpResponse<String> updated = put("/v1/services/assistant/agent?app_root=" + enc(appRoot),
+            "{\"model\":\"claude-haiku-5-5\",\"maxTurns\":4,\"allowedTools\":[\"Read\"],\"purpose\":\"Answers questions.\"}");
+        assertEquals(updated.body(), 200, updated.statusCode());
+        String after = get("/v1/services/assistant/agent?app_root=" + enc(appRoot)).body();
+        assertTrue(after, after.contains("\"model\":\"claude-haiku-5-5\"") && after.contains("\"maxTurns\":4")
+                          && after.contains("\"allowedTools\":[\"Read\"]") && after.contains("\"purpose\":\"Answers questions.\""));
+
+        HttpResponse<String> bad = put("/v1/services/assistant/agent?app_root=" + enc(appRoot), "{\"maxTurns\":0}");
+        assertEquals(bad.body(), 400, bad.statusCode());
+        assertTrue(bad.body(), bad.body().contains("maxTurns must be between 1 and 1000"));
+
+        post("/v1/services?app_root=" + enc(appRoot), "{\"name\":\"proc\",\"type\":\"processor\"}");
+        HttpResponse<String> notAgent = get("/v1/services/proc/agent?app_root=" + enc(appRoot));
+        assertEquals(notAgent.body(), 400, notAgent.statusCode());
+        assertTrue(notAgent.body(), notAgent.body().contains("not an agent service"));
+    }
+
+    @Test
     public void services_addListGetRemove_roundTrip() throws Exception {
         // Add a processor.
         HttpResponse<String> added = post("/v1/services?app_root=" + enc(appRoot),

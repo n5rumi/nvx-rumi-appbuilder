@@ -220,6 +220,16 @@ public class MutatingOperationValidityTest {
         ProjectValidity.assertProjectValid(appRoot);
     }
 
+    // --- agents (RUMI-561) ----------------------------------------------
+
+    @Test
+    public void updatingAnAgentsConfigurationLeavesTheProjectValid() throws Exception {
+        TestAppFactory.addAgent(appRoot, "assistant");
+        valid(AgentEditor.updateAgentConfig(appRoot, "assistant", "claude-haiku-5-5", 4, List.of("Read", "WebFetch"),
+            "Answers \"quoted\" questions.", "You are terse.", false));
+        ProjectValidity.assertProjectValid(appRoot);
+    }
+
     // --- messages ------------------------------------------------------
 
     @Test
