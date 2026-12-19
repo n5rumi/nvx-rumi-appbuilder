@@ -40,6 +40,7 @@ public final class ServiceInfo {
     private final List<EntityDef> stateEntities;
     private final List<CollectionDef> collections;
     private final List<HandlerDef> handlers;
+    private final ServiceBuilder.ServiceHAModel haModel;
 
     public ServiceInfo(String name,
                        ServiceBuilder.ServiceType type,
@@ -48,6 +49,19 @@ public final class ServiceInfo {
                        List<EntityDef> stateEntities,
                        List<CollectionDef> collections,
                        List<HandlerDef> handlers) {
+        this(name, type, moduleDir, messages, stateEntities, collections, handlers, null);
+    }
+
+    /** @param haModel the service's HA model, or null for a type that has none (a driver, a connector). */
+    public ServiceInfo(String name,
+                       ServiceBuilder.ServiceType type,
+                       Path moduleDir,
+                       List<MessageDef> messages,
+                       List<EntityDef> stateEntities,
+                       List<CollectionDef> collections,
+                       List<HandlerDef> handlers,
+                       ServiceBuilder.ServiceHAModel haModel) {
+        this.haModel = haModel;
         this.name = Objects.requireNonNull(name, "name");
         this.type = Objects.requireNonNull(type, "type");
         this.moduleDir = Objects.requireNonNull(moduleDir, "moduleDir");
@@ -63,6 +77,15 @@ public final class ServiceInfo {
 
     public ServiceBuilder.ServiceType getType() {
         return type;
+    }
+
+    /**
+     * How the service keeps its state highly available (RUMI-597): {@code STATE_REPLICATION} (a state model, replicated
+     * by Rumi) or {@code EVENT_SOURCING} (plain Java state, rebuilt by replaying inbound messages). Null for a driver or
+     * a connector.
+     */
+    public ServiceBuilder.ServiceHAModel getHaModel() {
+        return haModel;
     }
 
     public Path getModuleDir() {
@@ -91,7 +114,7 @@ public final class ServiceInfo {
 
     @Override
     public String toString() {
-        return "ServiceInfo{name=" + name + ", type=" + type
+        return "ServiceInfo{name=" + name + ", type=" + type + ", haModel=" + haModel
              + ", messages=" + messages.size()
              + ", entities=" + stateEntities.size()
              + ", handlers=" + handlers.size() + "}";

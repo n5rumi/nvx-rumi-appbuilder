@@ -59,6 +59,9 @@ public final class ServiceInfoView {
 
     public String getName() { return delegate.getName(); }
     public ServiceBuilder.ServiceType getType() { return delegate.getType(); }
+    /** Absent for a driver or a connector, which have no HA model (RUMI-597). */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public ServiceBuilder.ServiceHAModel getHaModel() { return delegate.getHaModel(); }
     public Path getModuleDir() { return moduleDir; }
     public List<MessageDef> getMessages() { return delegate.getMessages(); }
     public List<EntityDef> getStateEntities() { return delegate.getStateEntities(); }

@@ -105,6 +105,7 @@ public final class StateEditor {
 
     /** Fail with a processor-friendly message when the service has no state model. */
     private static void requireStateModel(Path appRoot, String serviceName) throws IOException {
+        AppIntrospector.refuseStateModelIfEventSourced(appRoot, serviceName);
         Path stateXml = AppIntrospector.resolveStateXmlFile(appRoot, serviceName);
         if (!Files.exists(stateXml)) {
             throw new IOException("state.xml not found at " + stateXml

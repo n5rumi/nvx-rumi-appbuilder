@@ -337,6 +337,36 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.6`.
   bytes the gate saw; and under `set -o pipefail`, `sed … | grep -q` can fail on a
   match (grep exits early, sed takes SIGPIPE), so feed grep by process substitution.
 
+## Event sourcing (RUMI-597)
+
+A processor or webservice can be **event-sourced** (`haModel` `EVENT_SOURCING`; an agent cannot). The templates
+are `service/{processor,webservice}/es` and `config/{processor,webservice}/es`. Before RUMI-597 the enum value
+existed (since 2025-04) but no `es` template ever did, so choosing it failed inside the SDK with a 500 while every
+surface advertised it. Girish chose (2026-12-18) to build it, because the quickstart and getting-started tutorials
+need it.
+
+- **State is plain Java**, the fields of `Main.java`. There is no `state.xml`, no state factory, no
+  `StateFactory` in config and no state-model code generation in the pom; handlers take the message only
+  (`stateTypeForHandlers` already gave a non-`StateReplication` class one parameter). Rumi replicates and logs the
+  INBOUND messages, so a backup runs the same handlers on the same messages. The template javadoc states the
+  determinism rules (no clock but `getEngineTime()`, no random, no I/O, engine thread only); keep them there.
+- ⚠️ **An event-sourced processor has no `state.xml`, which is what used to mark a processor.**
+  `AppIntrospector.resolveServiceType` now also takes a `Main.java` with an `@AppHAPolicy` as a processor (drivers
+  and connectors carry none), so without it the service was listed as a DRIVER. `JavaSourceEditor.haPolicyOf`
+  reads the annotation, falling back to a text match when the file does not parse, so a syntax error mid-edit
+  does not change a service's type. `ServiceInfo.getHaModel()` (REST/MCP `haModel`, absent for a driver or a
+  connector) reports it.
+- **State-model edits are refused, naming where the state lives** (`refuseStateModelIfEventSourced`, a 400),
+  instead of "state.xml not found ... (is this a processor service?)" for a service that is one. Only for a
+  service that exists: any other name keeps its old error.
+- ⚠️ **No `<compaction>` in the `es` config.** An event-sourced log IS the state (the inbound messages), and
+  whether Rumi's compaction is safe for it is unconfirmed, so the template leaves it out (open question to
+  Girish). Do not copy it back from `sr`.
+- Gate: `verify-generated-app.sh` builds a third app (`Build ... event-sourcing`) in both modes, a clustered
+  `ledger` and a `gateway`, and runs `EventSourcingTest` in its own JVM: a builder-added operation, handler and
+  client over HTTP; with samples both echoes, then the BACKUP's own `_echoCount` must equal the primary's, which
+  only replaying the replicated messages produces.
+
 ## ⚠️ A lookup must accept the name the CALLER used (RUMI-520)
 
 `ServiceBuilder` derives a service's Maven module through

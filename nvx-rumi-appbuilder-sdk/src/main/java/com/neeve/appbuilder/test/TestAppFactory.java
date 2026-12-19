@@ -102,9 +102,13 @@ public final class TestAppFactory {
 
     /** Add a webservice service (clusterable, state-replicated, 1 partition, non-clustered). */
     public static void addWebservice(Path appRoot, String serviceName) throws Exception {
+        addWebservice(appRoot, serviceName, ServiceHAModel.STATE_REPLICATION, false);
+    }
+
+    /** Add a webservice with the given HA model, clustered or not (RUMI-597: event sourcing). */
+    public static void addWebservice(Path appRoot, String serviceName, ServiceHAModel haModel, boolean clustered) throws Exception {
         ServiceBuilder.ServiceParams params = new ServiceBuilder.ServiceParams(
-            appRoot.toString(), serviceName, ServiceType.WEBSERVICE,
-            ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 1);
+            appRoot.toString(), serviceName, ServiceType.WEBSERVICE, haModel, clustered, 1);
         new ServiceBuilder().createService(params);
     }
 

@@ -145,7 +145,8 @@ public final class ServiceIntrospector {
             MessageIntrospector.listMessages(appRoot, serviceName),
             StateIntrospector.listStateEntities(appRoot, serviceName),
             StateIntrospector.listCollections(appRoot, serviceName),
-            HandlerIntrospector.listHandlers(appRoot, serviceName)
+            HandlerIntrospector.listHandlers(appRoot, serviceName),
+            AppIntrospector.resolveServiceHAModel(appRoot, serviceName)
         );
     }
 }
