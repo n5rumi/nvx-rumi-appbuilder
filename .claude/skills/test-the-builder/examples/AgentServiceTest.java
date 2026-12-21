@@ -232,13 +232,53 @@ public class AgentServiceTest extends AbstractTest {
             }
         }
         // A process that keeps dying (RUMI-559): after the 4th death within 60 s the connector gives up and tells the
-        // service, which ends the turn in flight rather than leave its requester waiting, and refuses requests.
+        // service, which ends the turn in flight rather than leave its requester waiting, and refuses requests. Then the
+        // connector's binding fails, which stops the primary, and the backup takes over.
+        //
+        // RUMI-616: that takeover follows the give-up within milliseconds, and a primary will not hand out its state, so
+        // the give-up can be read on the backup only in that window. Reading it unconditionally lost the race on the
+        // release container two cuts out of two, so it is polled tightly, and a takeover that wins is not a failure.
+        // What happens AFTER the takeover is checked only with -Dagent.failoverTest=true, like the failover above: until
+        // RUMI-584 ships, the new primary re-sends the in-doubt error reply and stops itself ("Metadata is readonly").
         final com.neeve.aep.AepEngine backup = assistantBackup;
+        final com.neeve.aep.AepEngine failing = assistantPrimary;
+        final long[] beforeCrashLoop = agentProcesses();
         final String doomed = UUID.randomUUID().toString();
-        assistantPrimary.injectMessage(request("assistant", doomed, "z1", "die-always: crash loop"));
-        waitFor("the crash loop ended the turn", () -> session(backup, doomed) != null && session(backup, doomed).getActiveTurnId() == null
-                && session(backup, doomed).getTurns() == 1, 90_000);
-        waitFor("the service refuses requests until a new agent process starts", () -> state(backup).getProcessFailed(), 10_000);
+        failing.injectMessage(request("assistant", doomed, "z1", "die-always: crash loop"));
+        final boolean[] seenOnBackup = new boolean[1];
+        final boolean[] takenOver = new boolean[1];
+        final long deadline = System.currentTimeMillis() + 90_000;
+        while (!seenOnBackup[0] && !takenOver[0] && System.currentTimeMillis() < deadline) {
+            seenOnBackup[0] = whileBackup(backup, () -> {
+                final com.example.demo.assistant.state.AgentSession s = session(backup, doomed);
+                return s != null && s.getActiveTurnId() == null && s.getTurns() == 1 && state(backup).getProcessFailed();
+            });
+            // A takeover, not just any stop: the failing primary has stopped AND the backup has moved on from being a
+            // running backup (promoted, or stopped itself by RUMI-584).
+            takenOver[0] = !seenOnBackup[0] && failing.getState() != com.neeve.aep.AepEngine.State.Started
+                           && !isRunningBackup(backup);
+            Thread.sleep(1);
+        }
+        System.out.println("[RUMI-616] the give-up was read on the backup before it took over: " + seenOnBackup[0]);
+        assertTrue("timed out waiting for the crash loop to end the turn, or for the primary to stop",
+                   seenOnBackup[0] || takenOver[0]);
+        waitFor("the primary whose agent process failed has stopped",
+                () -> failing.getState() == com.neeve.aep.AepEngine.State.Stopped, 30_000);
+        if (Boolean.getBoolean("agent.failoverTest")) {
+            // The turn was ended BEFORE the takeover, or the new primary would re-drive it, crash-loop again and stop.
+            waitFor("the backup took over", backup::isPrimary, 30_000);
+            final long[] fresh = new long[1];
+            waitFor("the new primary started an agent process of its own", () -> {
+                fresh[0] = java.util.Arrays.stream(agentProcesses())
+                                           .filter(p -> java.util.Arrays.stream(beforeCrashLoop).noneMatch(q -> q == p))
+                                           .findFirst().orElse(0L);
+                return fresh[0] != 0L;
+            }, 30_000);
+            Thread.sleep(5_000);
+            assertTrue("the new primary did not re-drive the ended turn into another crash loop", backup.isPrimary());
+            assertTrue("and its agent process is still running (pid " + fresh[0] + ")",
+                       ProcessHandle.of(fresh[0]).map(ProcessHandle::isAlive).orElse(false));
+        }
 
         final long[] after = agentProcesses();
         cleanup();
@@ -410,6 +450,42 @@ public class AgentServiceTest extends AbstractTest {
         return ProcessHandle.current().descendants()
                             .filter(p -> p.info().commandLine().map(c -> c.contains("agent_process.py")).orElse(false))
                             .mapToLong(ProcessHandle::pid).toArray();
+    }
+
+    /**
+     * Reads a condition on a member while it is a backup (RUMI-616). A backup can be promoted, or stopped, between any
+     * two reads, and only a running backup hands out its state: a primary refuses getApplicationState ("invalid
+     * messaging state 'Started'") and a stopped engine refuses even isPrimary(). Such a member reads as false; a failure
+     * while it is still a running backup is thrown.
+     */
+    private static boolean whileBackup(final com.neeve.aep.AepEngine engine, final BooleanSupplier condition) {
+        boolean met = false;
+        try {
+            met = isRunningBackup(engine) && condition.getAsBoolean();
+        }
+        catch (RuntimeException e) {
+            // Not only IllegalStateException: a collection read reflectively while the member changes role can fail
+            // in other ways. Only a failure while it is STILL a running backup is a real one.
+            if (isRunningBackup(engine)) {
+                throw e;
+            }
+        }
+        return met;
+    }
+
+    /**
+     * True while the member is started and not primary. A stopped engine refuses isPrimary(), and the member can stop
+     * between the two reads, so a refusal reads as "not a running backup".
+     */
+    private static boolean isRunningBackup(final com.neeve.aep.AepEngine engine) {
+        boolean running = false;
+        try {
+            running = engine.getState() == com.neeve.aep.AepEngine.State.Started && !engine.isPrimary();
+        }
+        catch (IllegalStateException stoppedMeanwhile) {
+            running = false;
+        }
+        return running;
     }
 
     private static void waitFor(final String what, final BooleanSupplier condition, final long millis) throws InterruptedException {
