@@ -718,6 +718,14 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   outbound message stops itself: the retained copy's metadata is read-only). Don't treat a failure there as an
   agent defect. Girish chose (2026-12-17) to ship RUMI-558..561 and the Dev MCP tools on 4.0.669 and stress-test
   failover once the patched Rumi is out.
+- ⚠️ **The crash-loop step (`die-always:`) fails over too** (RUMI-616). Giving up fails the connector's binding,
+  which stops the primary, and the backup takes over within milliseconds; under RUMI-584 that new primary then
+  stops itself re-sending the in-doubt error reply. A primary will not hand out its state (nor a stopped engine
+  even `isPrimary()`), so the give-up can be read on the backup only in that window. Reading it unconditionally
+  failed two 1.0.34 cuts out of two on the release container, while 15 of 15 runs passed on a Mac. The step now
+  polls tightly through `whileBackup` and accepts a takeover that wins; what follows the takeover is asserted only
+  with `-Dagent.failoverTest=true`. Prove a change here with a delay after the `die-always` injection: the old step
+  fails with it, the new one passes.
 - **Peers (RUMI-560):** `list_peers` / `ask_peer` are in-process SDK MCP tools. An ask is an ordinary
   `AgentRequest` with this agent as requester, in one peer session per conversation and peer
   (`nameUUIDFromBytes(self/session/peer)`), so asks to one peer from one conversation run one at a time; an unknown
