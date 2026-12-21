@@ -218,7 +218,10 @@ These are requirements for the template (RUMI-557) and RUMI-559, each with a tes
   truncated with a marker for notifications. Test: a 200 KB tool result.
 - **The connector drains the process's stderr**, on its own thread into the service log, or inherits
   it (the spike does). Left unread, the pipe fills, the process blocks on its next write and stops
-  producing events, and the turn hangs.
+  producing events, and the turn hangs. *Built (RUMI-613):* it is appended to
+  `logs/agent-process.log` in the agent's workspace, and its tail is logged when a process dies or the
+  connector gives up. Inherited, it interleaved with the container's console and was lost in a
+  daemonized run.
 - **The SDK version is checked on every member, not only in `open()`.** Only the primary opens the
   connector, so a backup with the wrong SDK would surface only when it fails over. The service checks
   the version at startup on every member, and Management checks it at deploy time.

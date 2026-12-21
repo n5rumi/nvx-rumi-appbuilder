@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -77,6 +78,10 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
  * parts with {@code more} set on all but the last). A Rumi string field holds at
  * most 32767 bytes, and a character takes up to 3 in UTF-8. Settings ride this bus's {@code connector://} descriptor ({@code agent_*} parameters, filled from
  * the config's env); {@code open(Properties)} receives them.
+ * <p>
+ * The process's stderr (its human-readable output) is appended to {@code logs/agent-process.log} in the agent's
+ * workspace (RUMI-613), with a line marking each process start. When a process dies, or the connector gives up, the
+ * tail of that file is logged here, so the reason travels with the service's own log.
  */
 public class AgentConnector implements Connector {
     /** The Claude Agent SDK version this service was generated for. The host must have exactly this. */
@@ -91,10 +96,18 @@ public class AgentConnector implements Connector {
     static final int MAX_RESTARTS = 3;
     static final long RESTART_WINDOW_MILLIS = 60_000;
 
+    /** The process's stderr, under the agent workspace (RUMI-613). */
+    static final String STDERR_LOG = "logs/agent-process.log";
+    /** A stderr log larger than this when the connector opens is moved aside to {@code .1}, replacing the previous one. */
+    static final long STDERR_LOG_ROLL_BYTES = 10L * 1024 * 1024;
+    /** How many lines of the stderr log are logged when a process dies or the connector gives up. */
+    static final int STDERR_TAIL_LINES = 40;
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Tracer TRACER = Tracer.get("{{AppTokenName}}.{{ServicePackageName}}.connector");
 
     private ProcessBuilder _builder;
+    private Path _stderrLog;
     private boolean _stub;
     private Process _process;
     private BufferedWriter _stdin;
@@ -134,9 +147,11 @@ public class AgentConnector implements Connector {
             command.add("--stub");
         }
         final ProcessBuilder builder = new ProcessBuilder(command).directory(cwd.toFile());
-        // Human-readable output goes to this service's own stderr. Inherited, the pipe can never fill and block
-        // the process mid-turn.
-        builder.redirectError(ProcessBuilder.Redirect.INHERIT);
+        // Human-readable output goes to a file of its own (RUMI-613): on the container's console it interleaved with
+        // everything else and was lost in a daemonized run. A file, like an inherited stream, can never fill and block
+        // the process mid-turn. Appended, so a replaced process's last words stay for the one that follows it.
+        _stderrLog = openStderrLog(workspace);
+        builder.redirectError(ProcessBuilder.Redirect.appendTo(_stderrLog.toFile()));
         final Map<String, String> env = builder.environment();
         // The agent's own Claude config, so it never reads (or writes) a user's ~/.claude on this host.
         env.put("CLAUDE_CONFIG_DIR", Files.createDirectories(workspace.resolve("claude-config")).toString());
@@ -151,9 +166,50 @@ public class AgentConnector implements Connector {
     }
 
     private synchronized void startProcess() throws IOException {
+        Files.write(_stderrLog, ("--- agent process starting at " + java.time.Instant.now() + System.lineSeparator()).getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         _process = _builder.start();
         _stdin = new BufferedWriter(new OutputStreamWriter(_process.getOutputStream(), StandardCharsets.UTF_8));
-        TRACER.log("agent process started (pid " + _process.pid() + ")" + (_stub ? " in stub mode" : ""), Tracer.Level.INFO);
+        TRACER.log("agent process started (pid " + _process.pid() + ")" + (_stub ? " in stub mode" : "") + "; its stderr goes to "
+                   + _stderrLog, Tracer.Level.INFO);
+    }
+
+    /** Creates the stderr log's directory, moving a log past {@link #STDERR_LOG_ROLL_BYTES} aside first. */
+    private static Path openStderrLog(final Path workspace) throws IOException {
+        final Path log = workspace.resolve(STDERR_LOG);
+        Files.createDirectories(log.getParent());
+        if (Files.isRegularFile(log) && Files.size(log) > STDERR_LOG_ROLL_BYTES) {
+            Files.move(log, log.resolveSibling(log.getFileName() + ".1"), StandardCopyOption.REPLACE_EXISTING);
+        }
+        return log;
+    }
+
+    /**
+     * The last {@link #STDERR_TAIL_LINES} lines of the stderr log, for this service's own log, or a line saying why they
+     * could not be read. Never throws: it runs on the way to reporting a failure.
+     */
+    static String stderrTail(final Path log) {
+        String tail;
+        try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(log.toFile(), "r")) {
+            final long length = file.length();
+            final int size = (int)Math.min(length, 64 * 1024);
+            final byte[] bytes = new byte[size];
+            file.seek(length - size);
+            file.readFully(bytes);
+            final String[] lines = new String(bytes, StandardCharsets.UTF_8).split("\\r?\\n", -1);
+            final int end = lines.length > 0 && lines[lines.length - 1].isEmpty() ? lines.length - 1 : lines.length;
+            final int start = Math.max(0, end - STDERR_TAIL_LINES);
+            final StringBuilder text = new StringBuilder();
+            text.append("last ").append(end - start).append(" lines of ").append(log).append(':');
+            for (int i = start; i < end; i++) {
+                text.append(System.lineSeparator()).append("    ").append(lines[i]);
+            }
+            tail = text.toString();
+        }
+        catch (Exception unreadable) {
+            tail = "the agent process's stderr log " + log + " could not be read: " + unreadable;
+        }
+        return tail;
     }
 
     private synchronized Process process() {
@@ -179,7 +235,8 @@ public class AgentConnector implements Connector {
                 else {
                     // Everything a held acknowledgement covered is in replicated state, and the service re-drives the turns
                     // in flight once it hears of the restart, so nothing is waiting on the dead process any more.
-                    TRACER.log("the agent process exited unexpectedly (exit " + exitValue(process) + "); starting a new one", Tracer.Level.WARNING);
+                    TRACER.log("the agent process exited unexpectedly (exit " + exitValue(process) + "); starting a new one. "
+                               + stderrTail(_stderrLog), Tracer.Level.WARNING);
                     killFamily(process);
                     releaseHeld();
                     startProcess();
@@ -204,7 +261,7 @@ public class AgentConnector implements Connector {
      * requests until a new agent process starts), and the binding is failed so the engine knows.
      */
     private void giveUp(final BindingCallback callback, final Exception cause) {
-        TRACER.log("giving up on the agent process: " + cause, Tracer.Level.SEVERE);
+        TRACER.log("giving up on the agent process: " + cause + ". " + stderrTail(_stderrLog), Tracer.Level.SEVERE);
         _failed = true;
         final Process process = process();
         if (process != null) {

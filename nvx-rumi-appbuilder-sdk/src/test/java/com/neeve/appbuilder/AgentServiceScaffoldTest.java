@@ -22,6 +22,7 @@
 package com.neeve.appbuilder;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -122,6 +123,17 @@ public class AgentServiceScaffoldTest {
                    connector.contains("AGENT_SDK_VERSION = \"" + pin.group(1) + "\""));
         assertTrue(requirements.contains("mcp>=1.10,<2"));
         assertTrue(Files.isRegularFile(app.resolve("test-demo-assistant/src/main/resources/agent/agent_process.py")));
+    }
+
+    @Test
+    public void theAgentProcessStderrGoesToAFileAndItsTailIsLoggedOnFailure() throws Exception {
+        // RUMI-613: on the container's console it interleaved with everything else and was lost in a daemonized run.
+        final String connector = read("test-demo-assistant/src/main/java/com/example/demo/assistant/connector/AgentConnector.java");
+        assertFalse("stderr is not inherited", connector.contains("Redirect.INHERIT"));
+        assertTrue(connector.contains("redirectError(ProcessBuilder.Redirect.appendTo(_stderrLog.toFile()))"));
+        assertTrue(connector.contains("STDERR_LOG = \"logs/agent-process.log\""));
+        assertTrue("logged when a process dies", connector.contains("starting a new one. \"\n                               + stderrTail(_stderrLog)"));
+        assertTrue("and when the connector gives up", connector.contains("\"giving up on the agent process: \" + cause + \". \" + stderrTail(_stderrLog)"));
     }
 
     @Test(expected = IllegalArgumentException.class)

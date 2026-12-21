@@ -84,6 +84,45 @@ strip_ansi() {
     sed -e "s/${ESC}\[[0-9;?]*[a-zA-Z]//g" -e "s/${ESC}\][^${BEL}]*${BEL}//g" "$@" | tr -d '\r'
 }
 
+# RUMI-613: when a generated app's test fails, put the evidence in the BUILD LOG. The surefire
+# reports (with the full stack traces) and the agents' stderr live in the app's target/ and
+# workspace, which go with the build agent's work dir, so diagnosing the 1.0.32 failure took a
+# local reproduction in the release container. Prints, to stderr:
+#   - every surefire report under the app that records a failure or an error, in full;
+#   - the tail of the run's Maven log ($3), through strip_ansi;
+#   - the tail of every agent process's stderr log (the connector writes one per agent).
+# Never fails itself: it runs on the way out of a failure.
+report_test_failure() {
+    local app="$1" label="$2" log="${3:-}" xml txt found=false
+    echo "!! [${label}] ---- evidence (RUMI-613) ----" >&2
+    while IFS= read -r xml; do
+        # One grep, not a pipe into grep -q: under pipefail an early exit can fail a match (RUMI-464).
+        if grep -qE '<testsuite[^>]* (failures|errors)="[1-9]' "${xml}"; then
+            found=true
+            txt="$(dirname "${xml}")/$(basename "${xml}" .xml | sed 's/^TEST-//').txt"
+            echo "!! [${label}] surefire report ${txt}:" >&2
+            if [[ -f "${txt}" ]]; then
+                sed 's/^/   | /' "${txt}" >&2
+            else
+                sed 's/^/   | /' "${xml}" >&2
+            fi
+        fi
+    done < <(find "${app}" -path '*/target/surefire-reports/TEST-*.xml' 2>/dev/null | sort)
+    if [[ "${found}" == "false" ]]; then
+        echo "!! [${label}] no surefire report records a failure: the build failed before or outside a test" >&2
+    fi
+    if [[ -n "${log}" && -f "${log}" ]]; then
+        echo "!! [${label}] last 100 lines of ${log}:" >&2
+        strip_ansi "${log}" | tail -100 | sed 's/^/   | /' >&2
+    fi
+    while IFS= read -r xml; do
+        echo "!! [${label}] last 40 lines of the agent process's stderr, ${xml}:" >&2
+        tail -40 "${xml}" | sed 's/^/   | /' >&2
+    done < <(find "${app}" -path '*/agent-workspace/*/logs/agent-process.log' 2>/dev/null | sort)
+    echo "!! [${label}] ---- end of evidence ----" >&2
+    return 0
+}
+
 # The generated app must be proven against the Rumi version this builder
 # targets. Reading it from the POM rather than hardcoding means a milestone
 # bump moves this check with it — the whole point of RUMI-377.
@@ -505,6 +544,7 @@ verify_mode() {
     local build_log="${out_dir}/build.log"
     if ! (cd "${app}" && "${MVN}" test -DfailIfNoTests=false -Dexpected.jackson.version="${JACKSON_VERSION}" \
             2>&1 | tee "${build_log}"); then
+        report_test_failure "${app}" "${label}" "${build_log}"
         echo >&2
         echo "!! [${label}] The generated app failed to build or run." >&2
         echo "!! This is a builder defect, not a test defect — the generated app is" >&2
@@ -572,6 +612,7 @@ verify_mode() {
         if ! (cd "${app}" && "${MVN}" test -Dtest="${t2}" -Dsurefire.failIfNoSpecifiedTests=false \
                 -Dagent.failoverTest="${AGENT_FAILOVER_TEST:-false}" \
                 2>&1 | tee "${out_dir}/${t2}.log"); then
+            report_test_failure "${app}" "${label}" "${out_dir}/${t2}.log"
             echo >&2
             echo "!! [${label}] ${t2} failed: see ${out_dir}/${t2}.log" >&2
             echo "!! Inspect the app at: ${app}" >&2
@@ -588,7 +629,8 @@ verify_mode() {
         # exiting on its first match can SIGPIPE the producer and fail on a PASS.
         grep -qE "Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0, .* in com\.example\.demo\.${t2}[[:space:]]*\$" \
                 <(strip_ansi "${out_dir}/${t2}.log") \
-            || fail "[${label}] ${t2} did not run and pass; see ${out_dir}/${t2}.log"
+            || { report_test_failure "${app}" "${label}" "${out_dir}/${t2}.log"
+                 fail "[${label}] ${t2} did not run and pass; see ${out_dir}/${t2}.log"; }
     done
     info "[${label}] Generated REST endpoints reached the processor through its client"
 
@@ -891,6 +933,7 @@ verify_event_sourcing() {
     info "[${label}] Building and running the event-sourced services"
     if ! (cd "${app}" && "${MVN}" test -Dtest=EventSourcingTest -Dsurefire.failIfNoSpecifiedTests=false \
             -Dexpect.samples="${include_samples}" 2>&1 | tee "${out_dir}/EventSourcingTest.log"); then
+        report_test_failure "${app}" "${label}" "${out_dir}/EventSourcingTest.log"
         echo >&2
         echo "!! [${label}] EventSourcingTest failed: see ${out_dir}/EventSourcingTest.log" >&2
         echo "!! Inspect the app at: ${app}" >&2
@@ -899,7 +942,8 @@ verify_event_sourcing() {
     # Required to have RUN and passed, as for the own-JVM tests above (RUMI-464: through strip_ansi).
     grep -qE "Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0, .* in com\.example\.demo\.EventSourcingTest[[:space:]]*\$" \
             <(strip_ansi "${out_dir}/EventSourcingTest.log") \
-        || fail "[${label}] EventSourcingTest did not run and pass; see ${out_dir}/EventSourcingTest.log"
+        || { report_test_failure "${app}" "${label}" "${out_dir}/EventSourcingTest.log"
+             fail "[${label}] EventSourcingTest did not run and pass; see ${out_dir}/EventSourcingTest.log"; }
     (cd "${app}" && "${MVN}" package -DskipTests > "${out_dir}/package.log" 2>&1) \
         || fail "[${label}] The event-sourced app failed to package; see ${out_dir}/package.log"
     info "[${label}] Event-sourced processor and webservice built, ran and replicated"
