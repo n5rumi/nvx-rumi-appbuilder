@@ -360,8 +360,7 @@ need it.
   instead of "state.xml not found ... (is this a processor service?)" for a service that is one. Only for a
   service that exists: any other name keeps its old error.
 - ⚠️ **No `<compaction>` in the `es` config.** An event-sourced log IS the state (the inbound messages), and
-  whether Rumi's compaction is safe for it is unconfirmed, so the template leaves it out (open question to
-  Girish). Do not copy it back from `sr`.
+  event-sourced transaction logs are not compacted (Girish, 2026-12-21). Do not copy it back from `sr`.
 - Gate: `verify-generated-app.sh` builds a third app (`Build ... event-sourcing`) in both modes, a clustered
   `ledger` and a `gateway`, and runs `EventSourcingTest` in its own JVM: a builder-added operation, handler and
   client over HTTP; with samples both echoes, then the BACKUP's own `_echoCount` must equal the primary's, which
