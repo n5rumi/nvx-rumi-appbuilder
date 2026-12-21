@@ -233,7 +233,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
         ha_model: str | None = None,
         clustered: bool = False,
         partitions: int = 1,
-        include_samples: bool = False,
+        include_samples: bool | None = None,
     ) -> dict[str, Any]:
         """Scaffold a new service. Type is processor|driver|connector|webservice|agent. ha_model is STATE_REPLICATION or EVENT_SOURCING. ha_model and clustered/partitions apply to the clusterable types (processor, webservice, agent).
 
@@ -257,10 +257,11 @@ def build_server(base_url: str | None = None) -> FastMCP:
         resource). The result's otherServicesChanged lists those edits to other services, and is absent when
         none were made.
 
-        As with create_app, the scaffold carries no worked example code by
-        default -- just the wiring (injection points, state factory, HTTP server
-        lifecycle) and the javadoc explaining each contract. Pass
-        include_samples=True for the illustrative version. A sample processor
+        Whether the service carries worked example code follows the app: create_app records that choice
+        and every service added later inherits it, so leave include_samples unset. An app made by
+        create_app here has none by default -- just the wiring (injection points, state factory, HTTP
+        server lifecycle) and the javadoc explaining each contract. Pass include_samples=True or False
+        only to depart from the app's choice for this one service. A sample processor
         also gets an `echo` operation in its api.xml, with <Service>EchoRequest
         and <Service>EchoResponse in the shared ROE model (refused if those names
         are taken), so a webservice can call it through add_service_client. A

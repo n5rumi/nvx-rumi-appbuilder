@@ -143,12 +143,27 @@ async def test_create_app_can_opt_back_into_samples(mcp) -> None:
 
 
 @respx.mock
-async def test_add_service_is_sample_free_by_default(mcp) -> None:
+async def test_add_service_inherits_the_apps_samples_choice_by_default(mcp) -> None:
+    """RUMI-608: the app records its samples choice and REST applies it when the field is null.
+
+    Sending False here overrode it, so a service added to an app made with samples came without them.
+    """
     route = respx.post(f"{BASE}/v1/services").mock(
         return_value=httpx.Response(200, json={"name": "api"})
     )
     await _call(mcp, "add_service", app_root="/ws/t", name="api", type="webservice")
-    assert json.loads(route.calls.last.request.content)["includeSamples"] is False
+    assert json.loads(route.calls.last.request.content)["includeSamples"] is None
+
+
+@respx.mock
+async def test_add_service_passes_an_explicit_samples_choice(mcp) -> None:
+    route = respx.post(f"{BASE}/v1/services").mock(
+        return_value=httpx.Response(200, json={"name": "api"})
+    )
+    for choice in (True, False):
+        await _call(mcp, "add_service", app_root="/ws/t", name="api", type="webservice",
+                    include_samples=choice)
+        assert json.loads(route.calls.last.request.content)["includeSamples"] is choice
 
 
 @respx.mock
