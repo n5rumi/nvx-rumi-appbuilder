@@ -136,6 +136,15 @@ public class AgentServiceTest extends AbstractTest {
         assertEquals("the prompt is in the transcript once", 1, count(transcript(ab, dies), "\"prompt\":\"die-once: mid-turn\""));
         assertEquals(0, state(ab).getActiveTurns());
         assertEquals("the dead process was replaced, not added to", before.length, agentProcesses().length);
+        // RUMI-613: the process's stderr is in a file in the agent's workspace, a line marking each process start, and
+        // the dead process's last words are there for the connector to log.
+        final java.nio.file.Path stderrLog = getTestbedRoot().toPath().resolve("agent-workspace/assistant/logs/agent-process.log");
+        assertTrue("the agent process's stderr is kept in " + stderrLog, java.nio.file.Files.isRegularFile(stderrLog));
+        final String stderr = new String(java.nio.file.Files.readAllBytes(stderrLog), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue("the dead process's last words are in it: " + tail(stderr),
+                   stderr.contains("agent process: die-once: exiting with 3 on purpose"));
+        assertTrue("and the replacement's start is marked after them: " + tail(stderr),
+                   stderr.lastIndexOf("--- agent process starting at ") > stderr.indexOf("agent process: die-once: exiting"));
         // The new process was given the transcripts: an earlier session resumes on it, counted from its transcript.
         a.injectMessage(request("assistant", session, "t2b", "on the new process"));
         waitFor("a turn on the replacement process ended", () -> session(ab, session).getTurns() == 3

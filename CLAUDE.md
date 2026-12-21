@@ -546,6 +546,12 @@ in the same session as `package`. Reproduce as TC does: `docker build --platform
 appbuilder-build-tools:amd64 ci`, then run the gate in it against an EMPTY scratch `.m2` (never the shared one: the
 gate installs the SDK).
 
+**A failed test puts its evidence in the build log** (RUMI-613): `report_test_failure` prints every surefire
+report under the app that records a failure or error, the tail of that run's Maven log (through `strip_ansi`), and
+the tail of every agent's `agent-process.log`. The app's `target/` goes with the build agent's work dir, so before
+this the 1.0.32 failure took a local reproduction in the release container. A new test step in the gate calls it on
+both failure paths (Maven failed, and "did not run and pass").
+
 Neither carries a `SKIP_` flag, deliberately: skipping either lets through exactly the defect
 it exists to catch. The MCP gate is proven to gate — reintroducing the RUMI-412 scope bug
 makes it fail.
@@ -726,6 +732,11 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   polls tightly through `whileBackup` and accepts a takeover that wins; what follows the takeover is asserted only
   with `-Dagent.failoverTest=true`. Prove a change here with a delay after the `die-always` injection: the old step
   fails with it, the new one passes.
+- **The process's stderr goes to a file (RUMI-613):** `logs/agent-process.log` in the agent workspace, appended,
+  with a `--- agent process starting at` line per process, rolled to `.1` past 10 MB at open. Its last 40 lines are
+  logged with the restart WARNING and the give-up SEVERE. The stub prints its last words before `die-once:` and
+  `die-always:` exits, and `AgentServiceTest` requires them in the file. (Inherited, it interleaved with the
+  container's console and was lost in a daemonized run.)
 - **Peers (RUMI-560):** `list_peers` / `ask_peer` are in-process SDK MCP tools. An ask is an ordinary
   `AgentRequest` with this agent as requester, in one peer session per conversation and peer
   (`nameUUIDFromBytes(self/session/peer)`), so asks to one peer from one conversation run one at a time; an unknown

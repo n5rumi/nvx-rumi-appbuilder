@@ -269,9 +269,13 @@ async def stub_work(sid, tid, prompt, count, continuing):
         marker = os.path.join(os.getcwd(), "died-%s-%s" % (sid, tid))
         if not os.path.exists(marker):
             open(marker, "w").close()
+            print("agent process: die-once: exiting with 3 on purpose", file=sys.stderr, flush=True)
             os._exit(3)
     if prompt.startswith("die-always:"):
-        os._exit(3)  # every process that runs this turn dies: the connector gives up on the process, and says so
+        # Every process that runs this turn dies: the connector gives up on the process, and says so. The stderr line is
+        # what the connector's log shows of the process's last words (RUMI-613).
+        print("agent process: die-always: exiting with 3 on purpose", file=sys.stderr, flush=True)
+        os._exit(3)
     if prompt.startswith("slow:"):
         await asyncio.sleep(30)  # lets a test stop a turn in flight
     if prompt.startswith("pause:"):
