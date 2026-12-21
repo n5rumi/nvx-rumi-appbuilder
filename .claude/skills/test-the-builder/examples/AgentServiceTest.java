@@ -253,7 +253,10 @@ public class AgentServiceTest extends AbstractTest {
                 final com.example.demo.assistant.state.AgentSession s = session(backup, doomed);
                 return s != null && s.getActiveTurnId() == null && s.getTurns() == 1 && state(backup).getProcessFailed();
             });
-            takenOver[0] = !seenOnBackup[0] && failing.getState() != com.neeve.aep.AepEngine.State.Started;
+            // A takeover, not just any stop: the failing primary has stopped AND the backup has moved on from being a
+            // running backup (promoted, or stopped itself by RUMI-584).
+            takenOver[0] = !seenOnBackup[0] && failing.getState() != com.neeve.aep.AepEngine.State.Started
+                           && !isRunningBackup(backup);
             Thread.sleep(1);
         }
         System.out.println("[RUMI-616] the give-up was read on the backup before it took over: " + seenOnBackup[0]);
@@ -458,14 +461,31 @@ public class AgentServiceTest extends AbstractTest {
     private static boolean whileBackup(final com.neeve.aep.AepEngine engine, final BooleanSupplier condition) {
         boolean met = false;
         try {
-            met = engine.getState() == com.neeve.aep.AepEngine.State.Started && !engine.isPrimary() && condition.getAsBoolean();
+            met = isRunningBackup(engine) && condition.getAsBoolean();
         }
-        catch (IllegalStateException e) {
-            if (engine.getState() == com.neeve.aep.AepEngine.State.Started && !engine.isPrimary()) {
+        catch (RuntimeException e) {
+            // Not only IllegalStateException: a collection read reflectively while the member changes role can fail
+            // in other ways. Only a failure while it is STILL a running backup is a real one.
+            if (isRunningBackup(engine)) {
                 throw e;
             }
         }
         return met;
+    }
+
+    /**
+     * True while the member is started and not primary. A stopped engine refuses isPrimary(), and the member can stop
+     * between the two reads, so a refusal reads as "not a running backup".
+     */
+    private static boolean isRunningBackup(final com.neeve.aep.AepEngine engine) {
+        boolean running = false;
+        try {
+            running = engine.getState() == com.neeve.aep.AepEngine.State.Started && !engine.isPrimary();
+        }
+        catch (IllegalStateException stoppedMeanwhile) {
+            running = false;
+        }
+        return running;
     }
 
     private static void waitFor(final String what, final BooleanSupplier condition, final long millis) throws InterruptedException {
