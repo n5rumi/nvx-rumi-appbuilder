@@ -268,6 +268,13 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.6`.
   point is that an agent should not have to delete demo code first.
 - **The mode is a property of the app.** It is recorded in `.rumi` at creation
   and `ServiceParams` inherits it, so services added later stay consistent.
+  ⚠️ **Inheritance needs the caller to send null** (RUMI-608). The MCP
+  `add_service` defaulted `include_samples` to `False` and always sent it, which
+  overrode the app's choice: a service added to a samples app came bare, and the
+  quickstart's endpoint then named an `EchoRequest` that did not exist. It now
+  defaults to `None`. Only `create_app` has a per-layer default; a service-level
+  `False`/`True` is an explicit departure from the app. The CLI already sent null
+  (`false` only with `--no-samples`). `verify-mcp-end-to-end.sh` checks both.
   ⚠️ `AppParams.includeSamples` is a nullable `Boolean`, not a primitive: Gson
   leaves an absent key as `false` on a primitive, which would silently flip every
   pre-existing app to bare. Null means "not recorded" and reads as true.

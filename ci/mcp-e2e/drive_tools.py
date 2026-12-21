@@ -212,6 +212,27 @@ async def main():
             refused = True
         check("update_agent_config on a processor is refused", refused)
 
+        # --- RUMI-608: a service follows the app's samples choice unless told otherwise ---
+        sroot_dir = os.path.join(workspace, "samples")
+        os.makedirs(sroot_dir, exist_ok=True)
+        await call(mcp, "create_app", app_name="hello", app_dir=sroot_dir,
+                   package_name="com.e2e.hello", group_id="com.e2e",
+                   artifact_prefix="demo", include_samples=True)
+        sroot = os.path.join(sroot_dir, "demo-hello")
+        await call(mcp, "add_service", app_root=sroot, name="greeter", type="webservice",
+                   ha_model="EVENT_SOURCING")
+        greeter = await call(mcp, "get_service", app_root=sroot, name="greeter")
+        check("add_service inherits samples from a samples app",
+              "onEchoRequest" in [h.get("methodName") for h in greeter.get("handlers", [])]
+              and "EchoRequest" in [m.get("name") for m in greeter.get("messages", [])],
+              str(greeter)[:300])
+        await call(mcp, "add_service", app_root=sroot, name="plain", type="webservice",
+                   include_samples=False)
+        plain = await call(mcp, "get_service", app_root=sroot, name="plain")
+        check("an explicit include_samples=False still wins",
+              "onEchoRequest" not in [h.get("methodName") for h in plain.get("handlers", [])],
+              str(plain)[:300])
+
         print(f"\n{ok} passed, {fail} failed")
         return 1 if fail else 0
     finally:
