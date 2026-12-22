@@ -298,11 +298,19 @@ public class AgentConnector implements Connector {
         catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
-        if (!answered) {
-            TRACER.log("the service did not confirm it had handled the agent process's failure within "
-                       + GIVE_UP_HANDLED_WAIT_MILLIS / 1000 + " s; failing the binding anyway", Tracer.Level.SEVERE);
+        if (_closing) {
+            // The engine closed the connector while we waited (close() released the wait): it is stopping already,
+            // so there is no binding left to fail.
+            TRACER.log("the connector closed while waiting for the service to handle the agent process's failure",
+                       Tracer.Level.INFO);
         }
-        callback.fail(cause);
+        else {
+            if (!answered) {
+                TRACER.log("the service did not confirm it had handled the agent process's failure within "
+                           + GIVE_UP_HANDLED_WAIT_MILLIS / 1000 + " s; failing the binding anyway", Tracer.Level.SEVERE);
+            }
+            callback.fail(cause);
+        }
     }
 
     /** Kills the process and every child it was seen with, alive or already orphaned. */
@@ -476,9 +484,14 @@ public class AgentConnector implements Connector {
         boolean hold = false;
         boolean release = false;
         try {
-            if (view instanceof AgentProcessRestarted) {
-                // RUMI-620: the service's answer to a give-up, sent once it has committed the ended turns. A re-sent
-                // one, or one that reaches a connector that has not given up, simply finds nothing waiting.
+            if (view instanceof AgentProcessRestarted && view.isPossibleDuplicate()) {
+                // Re-sent by a new primary for a transaction left in doubt: it answered an EARLIER give-up, so it must
+                // not release a wait for this one before this one has committed (RUMI-620).
+                TRACER.log("dropped a re-sent answer to an earlier give-up", Tracer.Level.INFO);
+            }
+            else if (view instanceof AgentProcessRestarted) {
+                // RUMI-620: the service's answer to a give-up, sent once it has committed the ended turns. One that
+                // reaches a connector that has not given up simply finds nothing waiting.
                 TRACER.log("the service has handled the agent process's failure", Tracer.Level.INFO);
                 _giveUpHandled.countDown();
             }
@@ -578,6 +591,7 @@ public class AgentConnector implements Connector {
     @Override
     final public void close() throws Exception {
         _closing = true;
+        _giveUpHandled.countDown(); // a give-up waiting for the service's answer stops waiting: the engine is stopping
         releaseHeld();
         final Process process = process();
         if (process != null) {

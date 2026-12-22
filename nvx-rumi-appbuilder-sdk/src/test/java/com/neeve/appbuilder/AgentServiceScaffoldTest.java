@@ -137,6 +137,15 @@ public class AgentServiceScaffoldTest {
         assertTrue("the connector waits for it", await > 0);
         assertTrue("before failing the binding", connector.indexOf("callback.fail(cause);", await) > await);
         assertTrue("and the answer releases the wait", connector.contains("_giveUpHandled.countDown();"));
+        // Review of #61: an answer re-sent for an earlier give-up must not release this one's wait ...
+        final int duplicate = connector.indexOf("view instanceof AgentProcessRestarted && view.isPossibleDuplicate()");
+        assertTrue("a re-sent answer is dropped", duplicate > 0);
+        assertTrue("before an answer can release the wait", connector.indexOf("_giveUpHandled.countDown();", duplicate) > duplicate);
+        // ... and a connector closed while it waits stops waiting, and fails no binding.
+        final int close = connector.indexOf("final public void close()");
+        assertTrue("close releases the wait", connector.indexOf("_giveUpHandled.countDown();", close) > close);
+        assertTrue("and a closing connector does not fail the binding",
+                   connector.indexOf("callback.fail(cause);", await) > connector.indexOf("if (_closing) {", await));
     }
 
     @Test

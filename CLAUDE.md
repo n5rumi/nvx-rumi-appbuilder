@@ -734,9 +734,12 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   even `isPrimary()`), so the give-up can be read on the backup only in that window. Reading it unconditionally
   failed two 1.0.34 cuts out of two on the release container, while 15 of 15 runs passed on a Mac. The step polls
   tightly through `whileBackup`. Since RUMI-620 the backup holds the give-up before the primary starts to stop, so
-  the step REQUIRES it there again; a takeover seen first is a failure. What follows the takeover is asserted only
-  with `-Dagent.failoverTest=true`. Prove a change here with a delay in Main's give-up handler: without the
-  connector's wait the step fails, with it the step passes.
+  a poll usually reads it there, but it is held only for the milliseconds before the takeover, so a takeover seen
+  first is still accepted (review of #61). The handshake itself is required by the gate instead: it fails unless
+  AgentServiceTest's log has the connector's "the service has handled the agent process's failure". What follows
+  the takeover is asserted only with `-Dagent.failoverTest=true`. The wait is released by `close()` (no
+  `callback.fail` on a closing connector), and a possible-duplicate answer, re-sent for an earlier give-up, does not
+  release it.
 - **The process's stderr goes to a file (RUMI-613):** `logs/agent-process.log` in the agent workspace, appended,
   with a `--- agent process starting at` line per process, rolled to `.1` past 10 MB at open. Its last 40 lines are
   logged with the restart WARNING and the give-up SEVERE. The stub prints its last words before `die-once:` and
