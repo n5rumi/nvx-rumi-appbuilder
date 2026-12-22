@@ -33,6 +33,10 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.After;
@@ -151,6 +155,291 @@ public class CompileProcessTest {
         assertEquals(1, errors.size());
         assertNotNull("models were indexed although the app's own path contains /target/", errors.get(0).getAttribution());
         assertEquals("NewOrder", errors.get(0).getAttribution().getType());
+    }
+
+    // RUMI-634: the line listener. Each test is one promise from AppCompiler.compile's javadoc.
+
+    @Test
+    public void everyLineReachesTheListenerInOrderWithoutTerminatorsBeforeCompileReturns() throws Exception {
+        final Path app = appWithPom();
+        useFakeMaven("echo one; printf 'two\\r\\n'; echo three >&2; sleep 0.2; printf 'four'");
+        final List<String> seen = new java.util.ArrayList<String>();
+        final List<String> threads = new java.util.ArrayList<String>();
+        final CompileResult r = AppCompiler.compile(app, null, 30_000, line -> {
+            seen.add(line); // a plain ArrayList: the listener need not be thread-safe
+            threads.add(Thread.currentThread().getName());
+            try {
+                Thread.sleep(200); // a slow listener: Maven has exited long before the last line is delivered
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(r.isSuccess());
+        assertEquals("stdout and stderr as one stream, in order, no terminators, an unterminated last line kept",
+                     Arrays.asList("one", "two", "three", "four"), seen);
+        assertFalse("lines come from the reader thread, not the caller's",
+                    threads.contains(Thread.currentThread().getName()));
+        assertEquals("the listener saw every line", Integer.valueOf(0), r.getUndeliveredLines());
+    }
+
+    @Test
+    public void linesArriveWhileMavenIsStillRunning() throws Exception {
+        final Path app = appWithPom();
+        useFakeMaven("echo early; sleep 3; echo late");
+        final CountDownLatch early = new CountDownLatch(1);
+        final AtomicReference<CompileResult> result = new AtomicReference<CompileResult>();
+        final Thread caller = new Thread(() -> {
+            try {
+                result.set(AppCompiler.compile(app, null, 30_000, line -> {
+                    if ("early".equals(line)) {
+                        early.countDown();
+                    }
+                }));
+            }
+            catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        caller.start();
+        assertTrue("the first line arrived", early.await(10, TimeUnit.SECONDS));
+        assertTrue("... while the compile was still running", caller.isAlive());
+        caller.join(30_000);
+        assertTrue(result.get().isSuccess());
+    }
+
+    @Test
+    public void onTimeoutTheLinesDeliveredStandAndNoneArriveAfterwards() throws Exception {
+        final Path app = appWithPom();
+        final Path pidFile = tmp.getRoot().toPath().resolve("pid");
+        useFakeMaven("echo before; echo $$ > '" + pidFile + "'; exec sleep 60");
+        final List<String> seen = new CopyOnWriteArrayList<String>();
+        final CompileResult r = AppCompiler.compile(app, null, 1_500, seen::add);
+        assertTrue("the result says it timed out", r.isTimedOut());
+        assertFalse(r.isSuccess());
+        assertEquals(Arrays.asList("before"), seen);
+        assertFalse("the timed-out process was killed", alive(Long.parseLong(Files.readString(pidFile).trim())));
+    }
+
+    @Test
+    public void anInterruptedCompileWithAListenerLeavesNoProcessAndStopsDelivery() throws Exception {
+        final Path app = appWithPom();
+        final Path pidFile = tmp.getRoot().toPath().resolve("pid");
+        useFakeMaven("echo $$ > '" + pidFile + "'; while true; do echo tick; sleep 0.02; done");
+        final AtomicInteger delivered = new AtomicInteger();
+        final AtomicReference<Throwable> thrown = new AtomicReference<Throwable>();
+        final Thread caller = new Thread(() -> {
+            try {
+                AppCompiler.compile(app, null, 60_000, line -> delivered.incrementAndGet());
+            }
+            catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
+        caller.start();
+        final long pid = waitForPid(pidFile);
+        caller.interrupt();
+        caller.join(20_000);
+        assertFalse("the caller returned", caller.isAlive());
+        assertTrue("the interruption reached the caller", thrown.get() instanceof InterruptedException);
+        final int atReturn = delivered.get();
+        Thread.sleep(300);
+        assertEquals("no line reached the listener after compile threw", atReturn, delivered.get());
+        assertFalse("the 'Maven' process was killed, not orphaned", alive(pid));
+    }
+
+    @Test
+    public void aListenerThatThrowsDoesNotChangeTheCompile() throws Exception {
+        final Path app = appWithPom();
+        useFakeMaven("echo one; echo two; exit 0");
+        final AtomicInteger calls = new AtomicInteger();
+        final CompileResult r = AppCompiler.compile(app, null, 30_000, line -> {
+            calls.incrementAndGet();
+            throw new IllegalStateException("the caller's bug");
+        });
+        assertTrue("the compile's verdict is unaffected", r.isSuccess());
+        assertEquals("a listener that threw receives no further lines", 1, calls.get());
+        assertEquals("and the line it missed is counted", Integer.valueOf(1), r.getUndeliveredLines());
+    }
+
+    @Test
+    public void aListenerThatThrowsAnErrorDoesNotStopMavenBeingDrained() throws Exception {
+        // Review of #62: an Error escaping the reader left nothing draining the pipe, and a build writing more than
+        // the pipe holds (about 64 KB) blocked until the timeout.
+        final Path app = appWithPom();
+        useFakeMaven("i=0; while [ $i -lt 4000 ]; do echo \"[INFO] line $i of a long build output\"; i=$((i+1)); done; exit 0");
+        final AtomicInteger calls = new AtomicInteger();
+        final CompileResult r = AppCompiler.compile(app, null, 20_000, line -> {
+            calls.incrementAndGet();
+            throw new AssertionError("the caller's failed assertion");
+        });
+        assertFalse("the build was drained to the end, not left blocked until the timeout", r.isTimedOut());
+        assertTrue(r.isSuccess());
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    public void aSlowListenerNeitherHoldsMavenBackNorCostsTheVerdict() throws Exception {
+        // Review of #62: the reader called the listener inline, so a slow one filled the pipe, stalled Maven into its
+        // timeout, and cut the output the verdict read. Now the verdict reads everything and Maven runs free.
+        final Path app = appWithPom();
+        // Like Maven, it prints its [INFO] lines only without -q.
+        useFakeMaven("case \" $* \" in *\" -q \"*) ;; *) i=0; while [ $i -lt 3000 ]; do echo \"[INFO] line $i of a long build output\"; "
+                     + "i=$((i+1)); done;; esac; echo '[ERROR] the end'; exit 1");
+        final CompileResult without = AppCompiler.compile(app, null, 30_000);
+        final AtomicInteger calls = new AtomicInteger();
+        final CompileResult with = AppCompiler.compile(app, null, 30_000, line -> {
+            calls.incrementAndGet();
+            try {
+                Thread.sleep(20); // 3000 lines would take a minute
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertFalse("Maven was not held back into its timeout", with.isTimedOut());
+        assertEquals("the verdict read all of Maven's output", without.getOutputTail(), with.getOutputTail());
+        assertTrue("the listener got lines, but not the minute's worth it could not take in time", calls.get() > 0 && calls.get() < 3001);
+        assertEquals("every line it did not get is counted, so a cut-off progress log can say so",
+                     3001, calls.get() + with.getUndeliveredLines());
+        assertEquals("no listener, no count (absent from the REST JSON)", null, without.getUndeliveredLines());
+    }
+
+    @Test
+    public void aStuckListenerNeitherHangsTheCompileNorKeepsTheAppLocked() throws Exception {
+        // Review of #62: close() waited on the listener's monitor, so a listener blocked on a full stdout hung compile
+        // for ever, holding the per-app lock.
+        final Path app = appWithPom();
+        useFakeMaven("echo one; echo two; exit 0");
+        final CountDownLatch release = new CountDownLatch(1);
+        final AtomicInteger calls = new AtomicInteger();
+        final java.util.concurrent.atomic.AtomicBoolean interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        final long started = System.currentTimeMillis();
+        final CompileResult r = AppCompiler.compile(app, null, 30_000, line -> {
+            calls.incrementAndGet();
+            boolean released = false;
+            while (!released) { // blocked, like a write to a pipe nobody reads; an interrupt does not free it
+                try {
+                    released = release.await(1, TimeUnit.HOURS);
+                }
+                catch (InterruptedException e) {
+                    interrupted.set(true);
+                }
+            }
+        });
+        assertTrue("compile returned", r.isSuccess());
+        final long took = System.currentTimeMillis() - started;
+        assertTrue("within the drain and close bounds, not twice the drain: took " + took + " ms",
+                   took < AppCompiler.OUTPUT_DRAIN_MILLIS + AppCompiler.LineRelay.CALL_WAIT_MILLIS + 4_000);
+        assertFalse("the listener's call was not interrupted under it", interrupted.get());
+        assertEquals("the line it never got is counted", Integer.valueOf(1), r.getUndeliveredLines());
+        final int atReturn = calls.get();
+        release.countDown();
+        Thread.sleep(300);
+        assertEquals("no call started after compile returned", atReturn, calls.get());
+        assertTrue("the app is not left locked", AppCompiler.compile(app, null, 30_000).isSuccess());
+    }
+
+    @Test
+    public void anInterruptWhileTheListenerCatchesUpStopsDeliveryAndThrows() throws Exception {
+        // Review of #62: finish() swallowed the interrupt, let the listener run on for its whole drain, then returned.
+        final Path app = appWithPom();
+        final Path done = tmp.getRoot().toPath().resolve("done");
+        useFakeMaven("i=0; while [ $i -lt 3000 ]; do echo \"[INFO] line $i\"; i=$((i+1)); done; touch '" + done + "'; exit 0");
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicReference<Throwable> thrown = new AtomicReference<Throwable>();
+        final Thread caller = new Thread(() -> {
+            try {
+                AppCompiler.compile(app, null, 30_000, line -> {
+                    calls.incrementAndGet();
+                    try {
+                        Thread.sleep(20);
+                    }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
+        caller.start();
+        final long deadline = System.currentTimeMillis() + 20_000;
+        while (!Files.exists(done) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        Thread.sleep(200); // Maven has exited; the listener is catching up
+        final long interruptedAt = System.currentTimeMillis();
+        caller.interrupt();
+        caller.join(20_000);
+        assertFalse("the caller returned", caller.isAlive());
+        assertTrue("promptly, not after the listener caught up", System.currentTimeMillis() - interruptedAt < 7_000);
+        assertTrue("the interruption reached the caller", thrown.get() instanceof InterruptedException);
+        final int atThrow = calls.get();
+        Thread.sleep(300);
+        assertEquals("no line reached the listener after compile threw", atThrow, calls.get());
+    }
+
+    @Test
+    public void theVerdictReadsWhatQuietWouldHavePrinted() throws Exception {
+        // Review of #62: without -q, Maven's [INFO] footer pushed the cause out of a failure's 40-line output tail.
+        final Path app = appWithPom();
+        useFakeMaven("echo '[ERROR] Could not resolve dependencies: the cause'; "
+                     + "i=0; while [ $i -lt 60 ]; do echo \"[INFO] footer $i\"; i=$((i+1)); done; echo '[WARNING] noise'; exit 1");
+        final CompileResult r = AppCompiler.compile(app, null, 30_000, line -> { });
+        assertTrue("the cause is in the tail", r.getOutputTail().contains("[ERROR] Could not resolve dependencies: the cause"));
+        assertTrue("and no [INFO]/[WARNING] line is",
+                   r.getOutputTail().stream().noneMatch(l -> l.startsWith("[INFO]") || l.startsWith("[WARNING]")));
+    }
+
+    @Test
+    public void aTimedOutCompileWithASlowListenerReturnsSoonAfterTheTimeout() throws Exception {
+        // Review of #62: after a timeout the full drain still ran, so compile returned well past its budget.
+        final Path app = appWithPom();
+        useFakeMaven("i=0; while [ $i -lt 2000 ]; do echo \"[INFO] line $i\"; i=$((i+1)); done; exec sleep 60");
+        final long started = System.currentTimeMillis();
+        final CompileResult r = AppCompiler.compile(app, null, 2_000, line -> {
+            try {
+                Thread.sleep(20);
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(r.isTimedOut());
+        final long took = System.currentTimeMillis() - started;
+        assertTrue("returned soon after its timeout, not after the full drain: took " + took + " ms",
+                   took < 2_000 + AppCompiler.OUTPUT_DRAIN_AFTER_TIMEOUT_MILLIS + 4_000);
+        assertTrue("and says what the listener missed", r.getUndeliveredLines() > 0);
+    }
+
+    @Test
+    public void aListenerSeesMavensProgressSoMavenRunsWithoutQuiet() throws Exception {
+        // Review of #62: with -q a build that is working prints nothing, so a listener had no progress to show.
+        final Path app = appWithPom();
+        final Path args = tmp.getRoot().toPath().resolve("args");
+        useFakeMaven("echo \"$@\" >> '" + args + "'");
+        AppCompiler.compile(app, null, 30_000);
+        AppCompiler.compile(app, null, 30_000, line -> { });
+        final List<String> runs = Files.readAllLines(args);
+        assertTrue("the 3-argument form stays quiet", Arrays.asList(runs.get(0).split(" ")).contains("-q"));
+        assertFalse("a listener gets Maven's progress", Arrays.asList(runs.get(1).split(" ")).contains("-q"));
+    }
+
+    @Test
+    public void theVerdictIsTheSameWithOrWithoutAListener() throws Exception {
+        final Path app = appWithPom();
+        useFakeMaven("echo '[ERROR] something went wrong'; printf 'last\\n'; exit 1");
+        final CompileResult without = AppCompiler.compile(app, null, 30_000);
+        final CompileResult withNull = AppCompiler.compile(app, null, 30_000, null);
+        final CompileResult with = AppCompiler.compile(app, null, 30_000, line -> { });
+        assertFalse(without.isSuccess());
+        assertEquals(without.getOutputTail(), withNull.getOutputTail());
+        assertEquals("the relay splits Maven's output exactly as the file reader does",
+                     without.getOutputTail(), with.getOutputTail());
+        assertEquals(without.getExitCode(), with.getExitCode());
+        assertEquals(without.getErrors().size(), with.getErrors().size());
     }
 
     private void compileQuietly(final Path app) {

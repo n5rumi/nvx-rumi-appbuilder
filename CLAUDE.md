@@ -648,6 +648,26 @@ or `$RUMI_APPBUILDER_MVN`.
   unreadable directory. Maven's `on project X` names the artifactId, not the directory. `CompileProcessTest`
   pins these with a fake Maven (`-Drumi.appbuilder.mvn=<script>`); the interrupt and lock tests are
   mutation-checked.
+- **A caller can watch the build (RUMI-634):** `compile(appRoot, service, timeoutMillis, onLine)` passes each line
+  of Maven's output to a listener as it is written (the `rumi dev compile` progress, RUMI-587). The javadoc is a
+  contract agreed with n5-rumi-cli-developer; keep every promise in it. ⚠️ **The listener must never be able to hold
+  Maven back** (review of #62): a READER thread drains the pipe into the verdict's lines and a queue, and never calls
+  the listener; a DELIVERER thread calls it, one call at a time, under a lock that `close()` takes (bounded, 5 s)
+  before closing delivery, so no call starts after `compile` returns. Called inline, a slow listener filled the pipe,
+  stalled Maven into its timeout and cut the verdict's output; a stuck one hung `compile` for ever with the per-app
+  lock held. After Maven ends the listener gets up to 10 s to take what is left, then the rest is dropped, and
+  **never silently**: `CompileResult.getUndeliveredLines()` counts what the listener missed (the CLI prints it). It
+  is an `Integer`, null without a listener, so the REST service's NON_NULL JSON never shows it. A listener's
+  `Throwable`, an `Error` included, only stops its own delivery. An interrupt while the listener catches up closes
+  delivery and throws at once. **With a listener Maven runs WITHOUT `-q`**, or a working build prints nothing to
+  watch; the verdict is read from `quietLines` (no `[INFO]`/`[WARNING]`), what `-q` would have printed, so the
+  footer never pushes a failure's cause out of `outputTail` (structured errors checked identical on a real generated
+  app). Bounds, each mutation-checked by a timing test: ONE 10 s budget for both joins (1 s after a timeout, which
+  has spent the caller's budget); `close()` waits 5 s once (finish closes, the caller's finally closes again) on a
+  FAIR lock (unfair, the deliverer barged ahead of it for the whole wait); a listener still in its call is never
+  interrupted, only an idle deliverer is. A null listener keeps the old file-based
+  path, and the reader splits lines exactly as `readLines` does, so the verdict is identical. `CompileProcessTest`
+  pins each promise; the slow and stuck listener tests fail on the inline design (the stuck one hangs).
 - **The MCP tool is `async`**, with the HTTP call on a worker thread: a sync tool runs on FastMCP's event
   loop, so a build would have stalled every other call and ping for minutes.
 - ⚠️ **`/v1/compile` runs Maven, and so runs the plugins of whatever pom.xml it is pointed at.** That is

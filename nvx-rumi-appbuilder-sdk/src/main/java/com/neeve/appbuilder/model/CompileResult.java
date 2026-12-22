@@ -36,6 +36,7 @@ public final class CompileResult {
     private final String scope;
     private final List<CompileError> errors;
     private final List<String> outputTail;
+    private final Integer undeliveredLines;
 
     public CompileResult(final boolean success, final int exitCode, final boolean timedOut, final long durationMillis,
                          final String scope, final List<CompileError> errors, final List<String> outputTail) {
@@ -46,6 +47,23 @@ public final class CompileResult {
         this.scope = scope;
         this.errors = Collections.unmodifiableList(new ArrayList<CompileError>(errors));
         this.outputTail = Collections.unmodifiableList(new ArrayList<String>(outputTail));
+        this.undeliveredLines = null;
+    }
+
+    private CompileResult(final CompileResult result, final int undeliveredLines) {
+        this.success = result.success;
+        this.exitCode = result.exitCode;
+        this.timedOut = result.timedOut;
+        this.durationMillis = result.durationMillis;
+        this.scope = result.scope;
+        this.errors = result.errors;
+        this.outputTail = result.outputTail;
+        this.undeliveredLines = undeliveredLines;
+    }
+
+    /** This result, saying how many lines of output a line listener did not receive (RUMI-634). */
+    public CompileResult withUndeliveredLines(final int count) {
+        return new CompileResult(this, count);
     }
 
     public boolean isSuccess() {
@@ -80,5 +98,14 @@ public final class CompileResult {
      */
     public List<String> getOutputTail() {
         return outputTail;
+    }
+
+    /**
+     * Only for a compile given a line listener (RUMI-634): how many lines of Maven's output the listener did not
+     * receive, because it fell too far behind, was stuck, or threw. Zero when it saw every line. Null when there was
+     * no listener, so it is absent from the REST service's JSON.
+     */
+    public Integer getUndeliveredLines() {
+        return undeliveredLines;
     }
 }
