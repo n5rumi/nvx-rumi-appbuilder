@@ -650,12 +650,15 @@ or `$RUMI_APPBUILDER_MVN`.
   mutation-checked.
 - **A caller can watch the build (RUMI-634):** `compile(appRoot, service, timeoutMillis, onLine)` passes each line
   of Maven's output to a listener as it is written (the `rumi dev compile` progress, RUMI-587). The javadoc is a
-  contract agreed with n5-rumi-cli-developer; keep every promise in it: one reader thread, lines in order and without
-  terminators, stdout and stderr as one stream, the reader JOINED before `compile` returns or throws (timeout
-  included), delivery closed under the same monitor so no line arrives after it returns, a throwing listener
-  dropped without touching the verdict, and a null listener exactly the 3-argument form. A null listener keeps the
-  old file-based path, and the relay splits lines exactly as `readLines` does, so the verdict is identical.
-  `CompileProcessTest` pins each promise; the join is mutation-checked (a slow listener loses lines without it).
+  contract agreed with n5-rumi-cli-developer; keep every promise in it. ⚠️ **The listener must never be able to hold
+  Maven back** (review of #62): a READER thread drains the pipe into the verdict's lines and a queue, and never calls
+  the listener; a DELIVERER thread calls it, one call at a time, under a lock that `close()` takes (bounded, 5 s)
+  before closing delivery, so no call starts after `compile` returns. Called inline, a slow listener filled the pipe,
+  stalled Maven into its timeout and cut the verdict's output; a stuck one hung `compile` for ever with the per-app
+  lock held. After Maven ends the listener gets up to 10 s to take what is left, then the rest is dropped. A
+  listener's `Throwable`, an `Error` included, only stops its own delivery. A null listener keeps the old file-based
+  path, and the reader splits lines exactly as `readLines` does, so the verdict is identical. `CompileProcessTest`
+  pins each promise; the slow and stuck listener tests fail on the inline design (the stuck one hangs).
 - **The MCP tool is `async`**, with the HTTP call on a worker thread: a sync tool runs on FastMCP's event
   loop, so a build would have stalled every other call and ping for minutes.
 - ⚠️ **`/v1/compile` runs Maven, and so runs the plugins of whatever pom.xml it is pointed at.** That is

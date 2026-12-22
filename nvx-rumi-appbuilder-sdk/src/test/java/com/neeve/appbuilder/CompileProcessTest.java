@@ -277,6 +277,54 @@ public class CompileProcessTest {
     }
 
     @Test
+    public void aSlowListenerNeitherHoldsMavenBackNorCostsTheVerdict() throws Exception {
+        // Review of #62: the reader called the listener inline, so a slow one filled the pipe, stalled Maven into its
+        // timeout, and cut the output the verdict read. Now the verdict reads everything and Maven runs free.
+        final Path app = appWithPom();
+        useFakeMaven("i=0; while [ $i -lt 3000 ]; do echo \"[INFO] line $i of a long build output\"; i=$((i+1)); done; "
+                     + "echo '[ERROR] the end'; exit 1");
+        final CompileResult without = AppCompiler.compile(app, null, 30_000);
+        final AtomicInteger calls = new AtomicInteger();
+        final CompileResult with = AppCompiler.compile(app, null, 30_000, line -> {
+            calls.incrementAndGet();
+            try {
+                Thread.sleep(20); // 3000 lines would take a minute
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertFalse("Maven was not held back into its timeout", with.isTimedOut());
+        assertEquals("the verdict read all of Maven's output", without.getOutputTail(), with.getOutputTail());
+        assertTrue("the listener got lines, but not the minute's worth it could not take in time", calls.get() > 0 && calls.get() < 3001);
+    }
+
+    @Test
+    public void aStuckListenerNeitherHangsTheCompileNorKeepsTheAppLocked() throws Exception {
+        // Review of #62: close() waited on the listener's monitor, so a listener blocked on a full stdout hung compile
+        // for ever, holding the per-app lock.
+        final Path app = appWithPom();
+        useFakeMaven("echo one; echo two; exit 0");
+        final CountDownLatch release = new CountDownLatch(1);
+        final AtomicInteger calls = new AtomicInteger();
+        final CompileResult r = AppCompiler.compile(app, null, 30_000, line -> {
+            calls.incrementAndGet();
+            try {
+                release.await(); // blocked, like a write to a pipe nobody reads
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue("compile returned", r.isSuccess());
+        final int atReturn = calls.get();
+        release.countDown();
+        Thread.sleep(300);
+        assertEquals("no call started after compile returned", atReturn, calls.get());
+        assertTrue("the app is not left locked", AppCompiler.compile(app, null, 30_000).isSuccess());
+    }
+
+    @Test
     public void theVerdictIsTheSameWithOrWithoutAListener() throws Exception {
         final Path app = appWithPom();
         useFakeMaven("echo '[ERROR] something went wrong'; printf 'last\\n'; exit 1");

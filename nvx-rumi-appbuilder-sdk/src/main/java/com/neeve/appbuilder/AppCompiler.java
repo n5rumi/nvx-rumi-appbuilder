@@ -83,20 +83,21 @@ public final class AppCompiler {
      *
      * <p>What the listener can rely on:
      * <ul>
-     * <li>It is called on a reader thread that this call owns, one call at a time and in Maven's output
-     *     order, so it does not need to be thread-safe.</li>
-     * <li>Every line it will ever receive has been delivered before this method returns or throws,
-     *     timeout included: the reader is joined, so the caller's thread sees everything the listener
-     *     did. If the reader cannot finish (it is stuck reading after Maven was killed), delivery is
-     *     closed first, so no line arrives after this method has returned or thrown.</li>
-     * <li>A line comes without its line terminator. Maven's standard output and standard error arrive
-     *     as one stream, interleaved as Maven wrote them.</li>
-     * <li>On timeout the lines already delivered stand, and the result reports the timeout as the
-     *     3-argument form does. On interruption, delivery stops and {@link InterruptedException} is
-     *     thrown, as the 3-argument form does.</li>
-     * <li>A listener that throws (anything, an {@link Error} included) receives no further lines; the compile and
-     *     its verdict are unaffected. A listener should return promptly: it holds up the reader, and
-     *     this method waits for a call in progress before it returns.</li>
+     * <li>It is called on a thread this call owns, one call at a time and in Maven's output order, so it does
+     *     not need to be thread-safe.</li>
+     * <li>No call starts after this method returns or throws, and every call that started has returned, with a
+     *     happens-before to the caller, unless one has been running for over
+     *     {@value AppCompiler.LineRelay#CALL_WAIT_MILLIS} ms, in which case this method returns without it.</li>
+     * <li>After Maven ends (or is killed on timeout), this method waits up to {@value #OUTPUT_DRAIN_MILLIS} ms for
+     *     the listener to take the remaining lines; lines it has not taken by then are not delivered. Maven
+     *     itself is never held back by the listener, and the verdict always reads all of Maven's output.</li>
+     * <li>A line comes without its line terminator. Maven's standard output and standard error arrive as one
+     *     stream, interleaved as Maven wrote them.</li>
+     * <li>On timeout the lines already delivered stand, and the result reports the timeout as the 3-argument
+     *     form does. On interruption, delivery stops and {@link InterruptedException} is thrown, as the
+     *     3-argument form does.</li>
+     * <li>A listener that throws (anything, an {@link Error} included) receives no further lines; the compile
+     *     and its verdict are unaffected.</li>
      * <li>A null {@code onLine} behaves exactly like the 3-argument form.</li>
      * </ul>
      *
@@ -217,23 +218,37 @@ public final class AppCompiler {
     }
 
     /**
-     * Reads Maven's output on its own thread, keeps every line, and passes each to the listener while
-     * delivery is open. Delivery and {@link #close()} share a monitor, so once {@code close()} has
-     * returned no further call reaches the listener, and a call in progress has completed.
+     * Carries Maven's output on two threads, so the listener can never hold Maven back (review of #62). The READER
+     * drains the pipe as fast as Maven writes, keeping every line for the verdict and queueing it for the listener;
+     * it never calls the listener. The DELIVERER takes lines off the queue and calls the listener, one call at a
+     * time, under {@code _call}. {@link #close()} takes {@code _call} (bounded) before it closes delivery, so no
+     * call starts afterwards.
      */
-    static final class LineRelay extends Thread {
+    static final class LineRelay {
+        /** How long close() waits for a listener call in progress before it gives up on it. */
+        static final long CALL_WAIT_MILLIS = 5_000;
+        private static final String END = new String("end of output"); // compared by identity
         private final InputStream _in;
         private final Consumer<String> _onLine;
-        private final List<String> _lines = new ArrayList<String>();
-        private final Object _delivery = new Object();
-        private boolean _open = true;
-        private boolean _listenerFailed;
+        private final List<String> _lines = new ArrayList<String>(); // guarded by itself
+        private final java.util.concurrent.LinkedBlockingQueue<String> _queue = new java.util.concurrent.LinkedBlockingQueue<String>();
+        private final ReentrantLock _call = new ReentrantLock();
+        private volatile boolean _open = true;
+        private final Thread _reader;
+        private final Thread _deliverer;
 
         LineRelay(final InputStream in, final Consumer<String> onLine) {
-            super("rumi-appbuilder-compile-output");
-            setDaemon(true);
             _in = in;
             _onLine = onLine;
+            _reader = new Thread(this::read, "rumi-appbuilder-compile-output");
+            _reader.setDaemon(true);
+            _deliverer = new Thread(this::deliver, "rumi-appbuilder-compile-listener");
+            _deliverer.setDaemon(true);
+        }
+
+        void start() {
+            _reader.start();
+            _deliverer.start();
         }
 
         /**
@@ -241,8 +256,7 @@ public final class AppCompiler {
          * remainder, even an empty one), so the verdict matches the 3-argument form's. The empty remainder
          * after a final newline is kept for the verdict but is not a line, so the listener never sees it.
          */
-        @Override
-        public void run() {
+        private void read() {
             // InputStreamReader replaces bytes that are not UTF-8, so odd output never costs the verdict.
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(_in, StandardCharsets.UTF_8))) {
                 final StringBuilder line = new StringBuilder();
@@ -250,7 +264,7 @@ public final class AppCompiler {
                 while (c != -1) {
                     if (c == '\n') {
                         final int end = line.length() > 0 && line.charAt(line.length() - 1) == '\r' ? line.length() - 1 : line.length();
-                        deliver(line.substring(0, end), true);
+                        keep(line.substring(0, end), true);
                         line.setLength(0);
                     }
                     else {
@@ -258,69 +272,108 @@ public final class AppCompiler {
                     }
                     c = reader.read();
                 }
-                deliver(line.toString(), line.length() > 0);
+                keep(line.toString(), line.length() > 0);
             }
             catch (IOException closed) {
                 // The stream was closed under us (finish gave up waiting): the lines read so far stand.
             }
+            finally {
+                _queue.add(END);
+            }
         }
 
-        private void deliver(final String line, final boolean toListener) {
-            synchronized (_delivery) {
+        private void keep(final String line, final boolean toListener) {
+            synchronized (_lines) {
                 _lines.add(line);
-                if (toListener && _open && !_listenerFailed) {
+            }
+            if (toListener) {
+                _queue.add(line);
+            }
+        }
+
+        private void deliver() {
+            boolean going = true;
+            while (going) {
+                try {
+                    final String line = _queue.take();
+                    _call.lock();
                     try {
-                        _onLine.accept(line);
+                        if (line == END || !_open) {
+                            going = false;
+                        }
+                        else {
+                            _onLine.accept(line);
+                        }
                     }
                     catch (Throwable listenerFailure) {
-                        // The caller's listener, whatever it threw (an AssertionError included): the compile goes on
-                        // without it. Letting it end this thread would leave nothing draining Maven's pipe, and a
-                        // build that fills it would then block until the timeout.
-                        _listenerFailed = true;
+                        // The caller's listener, whatever it threw (an AssertionError included): it gets no more
+                        // lines, and the compile, whose output the reader drains regardless, goes on without it.
+                        going = false;
                     }
+                    finally {
+                        _call.unlock();
+                    }
+                }
+                catch (InterruptedException closing) {
+                    going = false; // close() woke us from take()
                 }
             }
         }
 
         /**
-         * Waits for the reader to reach the end of Maven's output, then closes delivery and returns every
-         * line read. If the reader does not finish in time (a process still holds the pipe), the stream is
-         * closed to release it.
+         * Waits (each bounded by {@code waitMillis}) for the reader to reach the end of Maven's output and for the
+         * listener to take every line, then closes delivery and returns every line read. A reader still blocked
+         * (a process outside Maven's tree holds the pipe) is left behind as a daemon; its lines so far stand.
          */
-        List<String> finish(final long waitMillis) throws InterruptedException {
+        List<String> finish(final long waitMillis) {
+            final boolean interrupted = Thread.interrupted(); // the joins below must not be cut short by it
+            boolean interruptedHere = false;
             try {
-                join(waitMillis);
-                if (isAlive()) {
-                    closeStream();
-                    join(waitMillis);
-                }
+                _reader.join(waitMillis);
+                _deliverer.join(waitMillis);
             }
-            finally {
-                close();
+            catch (InterruptedException e) {
+                interruptedHere = true;
             }
+            close();
             final List<String> lines;
-            synchronized (_delivery) {
+            synchronized (_lines) {
                 lines = new ArrayList<String>(_lines);
+            }
+            if (interrupted || interruptedHere) {
+                Thread.currentThread().interrupt();
             }
             return lines;
         }
 
-        /** Closes delivery: no call reaches the listener after this returns. Idempotent. */
+        /**
+         * Closes delivery: no listener call starts after this returns. A call in progress is waited for up to
+         * {@link #CALL_WAIT_MILLIS}; one still running then is left to finish on its own. Idempotent.
+         */
         void close() {
-            synchronized (_delivery) {
-                _open = false;
-            }
-            if (isAlive()) {
-                closeStream();
-            }
-        }
-
-        private void closeStream() {
+            final boolean interrupted = Thread.interrupted(); // so the bounded wait below is not skipped
+            boolean locked = false;
             try {
-                _in.close();
+                locked = _call.tryLock(CALL_WAIT_MILLIS, TimeUnit.MILLISECONDS);
             }
-            catch (IOException ignored) {
-                // nothing more to read from it either way
+            catch (InterruptedException e) {
+                locked = false;
+            }
+            _open = false;
+            if (locked) {
+                _call.unlock();
+            }
+            _deliverer.interrupt();
+            if (_reader.isAlive()) {
+                try {
+                    _in.close(); // best effort: a read already blocked may not wake, and the reader is a daemon
+                }
+                catch (IOException ignored) {
+                    // nothing more to read from it either way
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
     }
