@@ -272,6 +272,9 @@ public class AgentConnector implements Connector {
         TRACER.log("giving up on the agent process: " + cause + ". " + stderrTail(_stderrLog), Tracer.Level.SEVERE);
         final CountDownLatch handled = new CountDownLatch(1);
         _giveUpHandled = handled;
+        if (_closing) {
+            handled.countDown(); // close() ran before this latch existed, so it released the old one: do not wait
+        }
         _failed = true;
         final Process process = process();
         if (process != null) {
@@ -491,7 +494,9 @@ public class AgentConnector implements Connector {
             }
             else if (view instanceof AgentProcessRestarted) {
                 // RUMI-620: the service's answer to a give-up, sent once it has committed the ended turns. One that
-                // reaches a connector that has not given up simply finds nothing waiting.
+                // reaches a connector that has not given up simply finds nothing waiting. An answer cannot belong to an
+                // EARLIER give-up on this engine: a give-up ends in a failed binding, which stops the engine; only a
+                // new primary sees that answer again, and there it is a possible duplicate, dropped above.
                 TRACER.log("the service has handled the agent process's failure", Tracer.Level.INFO);
                 _giveUpHandled.countDown();
             }

@@ -144,6 +144,9 @@ public class AgentServiceScaffoldTest {
         // ... and a connector closed while it waits stops waiting, and fails no binding.
         final int close = connector.indexOf("final public void close()");
         assertTrue("close releases the wait", connector.indexOf("_giveUpHandled.countDown();", close) > close);
+        final int latch = connector.indexOf("_giveUpHandled = handled;");
+        assertTrue("a give-up that starts as the connector closes does not wait either",
+                   connector.indexOf("handled.countDown(); // close() ran before this latch existed", latch) > latch);
         assertTrue("and a closing connector does not fail the binding",
                    connector.indexOf("callback.fail(cause);", await) > connector.indexOf("if (_closing) {", await));
     }
