@@ -631,6 +631,14 @@ verify_mode() {
                 <(strip_ansi "${out_dir}/${t2}.log") \
             || { report_test_failure "${app}" "${label}" "${out_dir}/${t2}.log"
                  fail "[${label}] ${t2} did not run and pass; see ${out_dir}/${t2}.log"; }
+        # RUMI-620: the crash-loop step's backup may take over before a poll reads the give-up on it, so the test
+        # accepts that; what it cannot accept is a binding failed before the service had handled the give-up. The
+        # connector logs the service's answer when it arrives, and fails the binding only after it.
+        if [[ "${t2}" == "AgentServiceTest" ]]; then
+            grep -q "the service has handled the agent process's failure" <(strip_ansi "${out_dir}/${t2}.log") \
+                || { report_test_failure "${app}" "${label}" "${out_dir}/${t2}.log"
+                     fail "[${label}] the agent connector gave up without the service's answer (RUMI-620); see ${out_dir}/${t2}.log"; }
+        fi
     done
     info "[${label}] Generated REST endpoints reached the processor through its client"
 

@@ -218,6 +218,12 @@ public class Main {
             }
             repository.setActiveTurns(0);
             repository.setProcessFailed(true);
+            // RUMI-620: the connector fails its binding (which stops this primary) only once this arrives, and Rumi
+            // sends it only after this transaction commits: the ended turns are then replicated and replied to.
+            final AgentProcessRestarted handled = AgentProcessRestarted.create();
+            handled.setRestarts(restarted.getRestarts());
+            handled.setFailed(true);
+            _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, handled);
         }
         else {
             TRACER.log("the agent process was restarted (" + restarted.getRestarts() + " restart(s)); continuing its turns", Tracer.Level.WARNING);

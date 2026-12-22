@@ -126,6 +126,32 @@ public class AgentServiceScaffoldTest {
     }
 
     @Test
+    public void aGiveUpFailsTheBindingOnlyOnceTheServiceHasHandledIt() throws Exception {
+        // RUMI-620: failing the binding stops the primary; before the service's answer, its ended turns were not yet
+        // replicated or replied to.
+        final String connector = read("test-demo-assistant/src/main/java/com/example/demo/assistant/connector/AgentConnector.java");
+        final String main = read("test-demo-assistant/src/main/java/com/example/demo/assistant/Main.java");
+        assertTrue("the service answers the give-up through the connector",
+                   main.contains("handled.setFailed(true);\n            _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, handled);"));
+        final int await = connector.indexOf("handled.await(GIVE_UP_HANDLED_WAIT_MILLIS, TimeUnit.MILLISECONDS)");
+        assertTrue("the connector waits for it", await > 0);
+        assertTrue("before failing the binding", connector.indexOf("callback.fail(cause);", await) > await);
+        assertTrue("and the answer releases the wait", connector.contains("_giveUpHandled.countDown();"));
+        // Review of #61: an answer re-sent for an earlier give-up must not release this one's wait ...
+        final int duplicate = connector.indexOf("view instanceof AgentProcessRestarted && view.isPossibleDuplicate()");
+        assertTrue("a re-sent answer is dropped", duplicate > 0);
+        assertTrue("before an answer can release the wait", connector.indexOf("_giveUpHandled.countDown();", duplicate) > duplicate);
+        // ... and a connector closed while it waits stops waiting, and fails no binding.
+        final int close = connector.indexOf("final public void close()");
+        assertTrue("close releases the wait", connector.indexOf("_giveUpHandled.countDown();", close) > close);
+        final int latch = connector.indexOf("_giveUpHandled = handled;");
+        assertTrue("a give-up that starts as the connector closes does not wait either",
+                   connector.indexOf("handled.countDown(); // close() ran before this latch existed", latch) > latch);
+        assertTrue("and a closing connector does not fail the binding",
+                   connector.indexOf("callback.fail(cause);", await) > connector.indexOf("if (_closing) {", await));
+    }
+
+    @Test
     public void theAgentProcessStderrGoesToAFileAndItsTailIsLoggedOnFailure() throws Exception {
         // RUMI-613: on the container's console it interleaved with everything else and was lost in a daemonized run.
         final String connector = read("test-demo-assistant/src/main/java/com/example/demo/assistant/connector/AgentConnector.java");
