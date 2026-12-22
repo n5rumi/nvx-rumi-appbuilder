@@ -655,8 +655,13 @@ or `$RUMI_APPBUILDER_MVN`.
   the listener; a DELIVERER thread calls it, one call at a time, under a lock that `close()` takes (bounded, 5 s)
   before closing delivery, so no call starts after `compile` returns. Called inline, a slow listener filled the pipe,
   stalled Maven into its timeout and cut the verdict's output; a stuck one hung `compile` for ever with the per-app
-  lock held. After Maven ends the listener gets up to 10 s to take what is left, then the rest is dropped. A
-  listener's `Throwable`, an `Error` included, only stops its own delivery. A null listener keeps the old file-based
+  lock held. After Maven ends the listener gets up to 10 s to take what is left, then the rest is dropped, and
+  **never silently**: `CompileResult.getUndeliveredLines()` counts what the listener missed (the CLI prints it). It
+  is an `Integer`, null without a listener, so the REST service's NON_NULL JSON never shows it. A listener's
+  `Throwable`, an `Error` included, only stops its own delivery. An interrupt while the listener catches up closes
+  delivery and throws at once. **With a listener Maven runs WITHOUT `-q`**, or a working build prints nothing to
+  watch; the structured errors are the same either way (checked on a real generated app), only a failure's
+  `outputTail` carries more context. A null listener keeps the old file-based
   path, and the reader splits lines exactly as `readLines` does, so the verdict is identical. `CompileProcessTest`
   pins each promise; the slow and stuck listener tests fail on the inline design (the stuck one hangs).
 - **The MCP tool is `async`**, with the HTTP call on a worker thread: a sync tool runs on FastMCP's event

@@ -79,7 +79,7 @@ public final class AppCompiler {
     /**
      * Compiles as {@link #compile(Path, String, long)} does, and passes each line of Maven's output to
      * {@code onLine} as Maven writes it (RUMI-634), for a caller that shows progress. The verdict is the
-     * same as the 3-argument form's.
+     * same as the 3-argument form's (see below).
      *
      * <p>What the listener can rely on:
      * <ul>
@@ -89,15 +89,20 @@ public final class AppCompiler {
      *     happens-before to the caller, unless one has been running for over
      *     {@value AppCompiler.LineRelay#CALL_WAIT_MILLIS} ms, in which case this method returns without it.</li>
      * <li>After Maven ends (or is killed on timeout), this method waits up to {@value #OUTPUT_DRAIN_MILLIS} ms for
-     *     the listener to take the remaining lines; lines it has not taken by then are not delivered. Maven
-     *     itself is never held back by the listener, and the verdict always reads all of Maven's output.</li>
+     *     the listener to take the remaining lines; lines it has not taken by then are not delivered, and
+     *     {@link CompileResult#getUndeliveredLines()} counts every line the listener did not receive, so a
+     *     cut-off progress log can say so. Maven itself is never held back by the listener, and the verdict
+     *     always reads all of Maven's output.</li>
+     * <li>The verdict is the same as the 3-argument form's, except that Maven runs without {@code -q} so the
+     *     listener sees its progress; a failure with no structured error therefore carries more context in
+     *     its output tail.</li>
      * <li>A line comes without its line terminator. Maven's standard output and standard error arrive as one
      *     stream, interleaved as Maven wrote them.</li>
      * <li>On timeout the lines already delivered stand, and the result reports the timeout as the 3-argument
      *     form does. On interruption, delivery stops and {@link InterruptedException} is thrown, as the
      *     3-argument form does.</li>
-     * <li>A listener that throws (anything, an {@link Error} included) receives no further lines; the compile
-     *     and its verdict are unaffected.</li>
+     * <li>A listener that throws (anything, an {@link Error} included) receives no further lines, counted as
+     *     undelivered; the compile and its verdict are unaffected.</li>
      * <li>A null {@code onLine} behaves exactly like the 3-argument form.</li>
      * </ul>
      *
@@ -115,7 +120,9 @@ public final class AppCompiler {
         }
         final List<String> command = new ArrayList<String>();
         command.add(mavenExecutable());
-        command.add("-q");
+        if (onLine == null) {
+            command.add("-q"); // a caller watching the build needs Maven's progress, which -q suppresses
+        }
         command.add("-B");
         command.add("-Dstyle.color=never");
         if (service != null && !service.isEmpty()) {
@@ -204,7 +211,7 @@ public final class AppCompiler {
             final List<String> lines = relay.finish(OUTPUT_DRAIN_MILLIS);
             final long durationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             final int exitCode = finished ? process.exitValue() : -1;
-            result = verdict(root, service, finished, exitCode, durationMillis, lines);
+            result = verdict(root, service, finished, exitCode, durationMillis, lines).withUndeliveredLines(relay.undelivered());
         }
         finally {
             if (process != null && process.isAlive()) {
@@ -234,6 +241,8 @@ public final class AppCompiler {
         private final java.util.concurrent.LinkedBlockingQueue<String> _queue = new java.util.concurrent.LinkedBlockingQueue<String>();
         private final ReentrantLock _call = new ReentrantLock();
         private volatile boolean _open = true;
+        private final java.util.concurrent.atomic.AtomicInteger _offered = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger _started = new java.util.concurrent.atomic.AtomicInteger();
         private final Thread _reader;
         private final Thread _deliverer;
 
@@ -287,6 +296,7 @@ public final class AppCompiler {
                 _lines.add(line);
             }
             if (toListener) {
+                _offered.incrementAndGet();
                 _queue.add(line);
             }
         }
@@ -302,6 +312,7 @@ public final class AppCompiler {
                             going = false;
                         }
                         else {
+                            _started.incrementAndGet();
                             _onLine.accept(line);
                         }
                     }
@@ -324,26 +335,32 @@ public final class AppCompiler {
          * Waits (each bounded by {@code waitMillis}) for the reader to reach the end of Maven's output and for the
          * listener to take every line, then closes delivery and returns every line read. A reader still blocked
          * (a process outside Maven's tree holds the pipe) is left behind as a daemon; its lines so far stand.
+         * Interrupted, pending or while it waits, it closes delivery at once and throws (review of #62).
          */
-        List<String> finish(final long waitMillis) {
-            final boolean interrupted = Thread.interrupted(); // the joins below must not be cut short by it
-            boolean interruptedHere = false;
+        List<String> finish(final long waitMillis) throws InterruptedException {
+            boolean interrupted = false;
             try {
                 _reader.join(waitMillis);
                 _deliverer.join(waitMillis);
             }
             catch (InterruptedException e) {
-                interruptedHere = true;
+                interrupted = true;
             }
             close();
+            if (interrupted) {
+                Thread.interrupted(); // close() restored the flag; it is reported by the exception instead
+                throw new InterruptedException("interrupted while Maven's output was being delivered");
+            }
             final List<String> lines;
             synchronized (_lines) {
                 lines = new ArrayList<String>(_lines);
             }
-            if (interrupted || interruptedHere) {
-                Thread.currentThread().interrupt();
-            }
             return lines;
+        }
+
+        /** Lines offered to the listener that no call started on. Meaningful once delivery is closed. */
+        int undelivered() {
+            return _offered.get() - _started.get();
         }
 
         /**

@@ -180,6 +180,7 @@ public class CompileProcessTest {
                      Arrays.asList("one", "two", "three", "four"), seen);
         assertFalse("lines come from the reader thread, not the caller's",
                     threads.contains(Thread.currentThread().getName()));
+        assertEquals("the listener saw every line", Integer.valueOf(0), r.getUndeliveredLines());
     }
 
     @Test
@@ -258,6 +259,7 @@ public class CompileProcessTest {
         });
         assertTrue("the compile's verdict is unaffected", r.isSuccess());
         assertEquals("a listener that threw receives no further lines", 1, calls.get());
+        assertEquals("and the line it missed is counted", Integer.valueOf(1), r.getUndeliveredLines());
     }
 
     @Test
@@ -297,6 +299,9 @@ public class CompileProcessTest {
         assertFalse("Maven was not held back into its timeout", with.isTimedOut());
         assertEquals("the verdict read all of Maven's output", without.getOutputTail(), with.getOutputTail());
         assertTrue("the listener got lines, but not the minute's worth it could not take in time", calls.get() > 0 && calls.get() < 3001);
+        assertEquals("every line it did not get is counted, so a cut-off progress log can say so",
+                     3001, calls.get() + with.getUndeliveredLines());
+        assertEquals("no listener, no count (absent from the REST JSON)", null, without.getUndeliveredLines());
     }
 
     @Test
@@ -322,6 +327,60 @@ public class CompileProcessTest {
         Thread.sleep(300);
         assertEquals("no call started after compile returned", atReturn, calls.get());
         assertTrue("the app is not left locked", AppCompiler.compile(app, null, 30_000).isSuccess());
+    }
+
+    @Test
+    public void anInterruptWhileTheListenerCatchesUpStopsDeliveryAndThrows() throws Exception {
+        // Review of #62: finish() swallowed the interrupt, let the listener run on for up to 20 s, then returned.
+        final Path app = appWithPom();
+        final Path done = tmp.getRoot().toPath().resolve("done");
+        useFakeMaven("i=0; while [ $i -lt 3000 ]; do echo \"[INFO] line $i\"; i=$((i+1)); done; touch '" + done + "'; exit 0");
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicReference<Throwable> thrown = new AtomicReference<Throwable>();
+        final Thread caller = new Thread(() -> {
+            try {
+                AppCompiler.compile(app, null, 30_000, line -> {
+                    calls.incrementAndGet();
+                    try {
+                        Thread.sleep(20);
+                    }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
+        caller.start();
+        final long deadline = System.currentTimeMillis() + 20_000;
+        while (!Files.exists(done) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        Thread.sleep(200); // Maven has exited; the listener is catching up
+        final long interruptedAt = System.currentTimeMillis();
+        caller.interrupt();
+        caller.join(20_000);
+        assertFalse("the caller returned", caller.isAlive());
+        assertTrue("promptly, not after the listener caught up", System.currentTimeMillis() - interruptedAt < 7_000);
+        assertTrue("the interruption reached the caller", thrown.get() instanceof InterruptedException);
+        final int atThrow = calls.get();
+        Thread.sleep(300);
+        assertEquals("no line reached the listener after compile threw", atThrow, calls.get());
+    }
+
+    @Test
+    public void aListenerSeesMavensProgressSoMavenRunsWithoutQuiet() throws Exception {
+        // Review of #62: with -q a build that is working prints nothing, so a listener had no progress to show.
+        final Path app = appWithPom();
+        final Path args = tmp.getRoot().toPath().resolve("args");
+        useFakeMaven("echo \"$@\" >> '" + args + "'");
+        AppCompiler.compile(app, null, 30_000);
+        AppCompiler.compile(app, null, 30_000, line -> { });
+        final List<String> runs = Files.readAllLines(args);
+        assertTrue("the 3-argument form stays quiet", Arrays.asList(runs.get(0).split(" ")).contains("-q"));
+        assertFalse("a listener gets Maven's progress", Arrays.asList(runs.get(1).split(" ")).contains("-q"));
     }
 
     @Test
