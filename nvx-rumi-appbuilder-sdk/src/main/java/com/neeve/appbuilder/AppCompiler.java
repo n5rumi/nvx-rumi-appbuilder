@@ -21,8 +21,11 @@
  */
 package com.neeve.appbuilder;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,6 +34,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 import com.neeve.appbuilder.model.CompileError;
 import com.neeve.appbuilder.model.CompileResult;
@@ -52,6 +56,8 @@ public final class AppCompiler {
     public static final long DEFAULT_TIMEOUT_MILLIS = 10L * 60L * 1000L;
     /** Lines of output returned when the build failed and nothing structured could be read from it. */
     static final int OUTPUT_TAIL_LINES = 40;
+    /** How long the reader of Maven's output is waited for once Maven has exited or been killed. */
+    static final long OUTPUT_DRAIN_MILLIS = 10_000;
     /** One lock per canonical app root. */
     private static final java.util.concurrent.ConcurrentMap<Path, ReentrantLock> LOCKS = new java.util.concurrent.ConcurrentHashMap<Path, ReentrantLock>();
 
@@ -66,6 +72,41 @@ public final class AppCompiler {
      * @param timeoutMillis upper bound; on expiry the Maven process tree is killed and the result says so
      */
     public static CompileResult compile(final Path appRoot, final String service, final long timeoutMillis)
+        throws IOException, InterruptedException {
+        return compile(appRoot, service, timeoutMillis, null);
+    }
+
+    /**
+     * Compiles as {@link #compile(Path, String, long)} does, and passes each line of Maven's output to
+     * {@code onLine} as Maven writes it (RUMI-634), for a caller that shows progress. The verdict is the
+     * same as the 3-argument form's.
+     *
+     * <p>What the listener can rely on:
+     * <ul>
+     * <li>It is called on a reader thread that this call owns, one call at a time and in Maven's output
+     *     order, so it does not need to be thread-safe.</li>
+     * <li>Every line it will ever receive has been delivered before this method returns or throws,
+     *     timeout included: the reader is joined, so the caller's thread sees everything the listener
+     *     did. If the reader cannot finish (it is stuck reading after Maven was killed), delivery is
+     *     closed first, so no line arrives after this method has returned or thrown.</li>
+     * <li>A line comes without its line terminator. Maven's standard output and standard error arrive
+     *     as one stream, interleaved as Maven wrote them.</li>
+     * <li>On timeout the lines already delivered stand, and the result reports the timeout as the
+     *     3-argument form does. On interruption, delivery stops and {@link InterruptedException} is
+     *     thrown, as the 3-argument form does.</li>
+     * <li>A listener that throws a {@link RuntimeException} receives no further lines; the compile and
+     *     its verdict are unaffected. A listener should return promptly: it holds up the reader, and
+     *     this method waits for a call in progress before it returns.</li>
+     * <li>A null {@code onLine} behaves exactly like the 3-argument form.</li>
+     * </ul>
+     *
+     * @param appRoot       the app root
+     * @param service       a service name, or null for the whole app
+     * @param timeoutMillis upper bound; on expiry the Maven process tree is killed and the result says so
+     * @param onLine        receives each line of Maven's output, or null
+     */
+    public static CompileResult compile(final Path appRoot, final String service, final long timeoutMillis,
+                                        final Consumer<String> onLine)
         throws IOException, InterruptedException {
         final Path root = appRoot.toAbsolutePath().normalize();
         if (!Files.isRegularFile(root.resolve("pom.xml"))) {
@@ -99,7 +140,8 @@ public final class AppCompiler {
         }
         else {
             try {
-                result = runMaven(root, service, command, timeoutMillis);
+                result = onLine == null ? runMaven(root, service, command, timeoutMillis)
+                                         : runMavenRelayingLines(root, service, command, timeoutMillis, onLine);
             }
             finally {
                 lock.unlock();
@@ -136,6 +178,148 @@ public final class AppCompiler {
             Files.deleteIfExists(output.toPath());
         }
         return result;
+    }
+
+    /**
+     * Runs Maven with its output piped to a {@link LineRelay}, which hands each line to the listener and
+     * keeps it for the verdict. The process is reaped, and the relay closed, on EVERY exit path.
+     */
+    private static CompileResult runMavenRelayingLines(final Path root, final String service, final List<String> command,
+                                                       final long timeoutMillis, final Consumer<String> onLine)
+        throws IOException, InterruptedException {
+        Process process = null;
+        LineRelay relay = null;
+        CompileResult result;
+        try {
+            final ProcessBuilder builder = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true);
+            final long started = System.nanoTime();
+            process = builder.start();
+            relay = new LineRelay(process.getInputStream(), onLine);
+            relay.start();
+            final boolean finished = process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS);
+            if (!finished) {
+                killTree(process);
+            }
+            final List<String> lines = relay.finish(OUTPUT_DRAIN_MILLIS);
+            final long durationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            final int exitCode = finished ? process.exitValue() : -1;
+            result = verdict(root, service, finished, exitCode, durationMillis, lines);
+        }
+        finally {
+            if (process != null && process.isAlive()) {
+                killTree(process);
+            }
+            if (relay != null) {
+                relay.close();
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Reads Maven's output on its own thread, keeps every line, and passes each to the listener while
+     * delivery is open. Delivery and {@link #close()} share a monitor, so once {@code close()} has
+     * returned no further call reaches the listener, and a call in progress has completed.
+     */
+    static final class LineRelay extends Thread {
+        private final InputStream _in;
+        private final Consumer<String> _onLine;
+        private final List<String> _lines = new ArrayList<String>();
+        private final Object _delivery = new Object();
+        private boolean _open = true;
+        private boolean _listenerFailed;
+
+        LineRelay(final InputStream in, final Consumer<String> onLine) {
+            super("rumi-appbuilder-compile-output");
+            setDaemon(true);
+            _in = in;
+            _onLine = onLine;
+        }
+
+        /**
+         * Splits exactly as {@link AppCompiler#readLines} does ({@code \r?\n}, keeping a final unterminated
+         * remainder, even an empty one), so the verdict matches the 3-argument form's. The empty remainder
+         * after a final newline is kept for the verdict but is not a line, so the listener never sees it.
+         */
+        @Override
+        public void run() {
+            // InputStreamReader replaces bytes that are not UTF-8, so odd output never costs the verdict.
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(_in, StandardCharsets.UTF_8))) {
+                final StringBuilder line = new StringBuilder();
+                int c = reader.read();
+                while (c != -1) {
+                    if (c == '\n') {
+                        final int end = line.length() > 0 && line.charAt(line.length() - 1) == '\r' ? line.length() - 1 : line.length();
+                        deliver(line.substring(0, end), true);
+                        line.setLength(0);
+                    }
+                    else {
+                        line.append((char)c);
+                    }
+                    c = reader.read();
+                }
+                deliver(line.toString(), line.length() > 0);
+            }
+            catch (IOException closed) {
+                // The stream was closed under us (finish gave up waiting): the lines read so far stand.
+            }
+        }
+
+        private void deliver(final String line, final boolean toListener) {
+            synchronized (_delivery) {
+                _lines.add(line);
+                if (toListener && _open && !_listenerFailed) {
+                    try {
+                        _onLine.accept(line);
+                    }
+                    catch (RuntimeException listenerFailure) {
+                        _listenerFailed = true; // the caller's listener; the compile goes on without it
+                    }
+                }
+            }
+        }
+
+        /**
+         * Waits for the reader to reach the end of Maven's output, then closes delivery and returns every
+         * line read. If the reader does not finish in time (a process still holds the pipe), the stream is
+         * closed to release it.
+         */
+        List<String> finish(final long waitMillis) throws InterruptedException {
+            try {
+                join(waitMillis);
+                if (isAlive()) {
+                    closeStream();
+                    join(waitMillis);
+                }
+            }
+            finally {
+                close();
+            }
+            final List<String> lines;
+            synchronized (_delivery) {
+                lines = new ArrayList<String>(_lines);
+            }
+            return lines;
+        }
+
+        /** Closes delivery: no call reaches the listener after this returns. Idempotent. */
+        void close() {
+            synchronized (_delivery) {
+                _open = false;
+            }
+            if (isAlive()) {
+                closeStream();
+            }
+        }
+
+        private void closeStream() {
+            try {
+                _in.close();
+            }
+            catch (IOException ignored) {
+                // nothing more to read from it either way
+            }
+        }
     }
 
     /** Reads Maven's output leniently: a byte that is not UTF-8 is replaced, never fatal to the verdict. */

@@ -648,6 +648,14 @@ or `$RUMI_APPBUILDER_MVN`.
   unreadable directory. Maven's `on project X` names the artifactId, not the directory. `CompileProcessTest`
   pins these with a fake Maven (`-Drumi.appbuilder.mvn=<script>`); the interrupt and lock tests are
   mutation-checked.
+- **A caller can watch the build (RUMI-634):** `compile(appRoot, service, timeoutMillis, onLine)` passes each line
+  of Maven's output to a listener as it is written (the `rumi dev compile` progress, RUMI-587). The javadoc is a
+  contract agreed with n5-rumi-cli-developer; keep every promise in it: one reader thread, lines in order and without
+  terminators, stdout and stderr as one stream, the reader JOINED before `compile` returns or throws (timeout
+  included), delivery closed under the same monitor so no line arrives after it returns, a throwing listener
+  dropped without touching the verdict, and a null listener exactly the 3-argument form. A null listener keeps the
+  old file-based path, and the relay splits lines exactly as `readLines` does, so the verdict is identical.
+  `CompileProcessTest` pins each promise; the join is mutation-checked (a slow listener loses lines without it).
 - **The MCP tool is `async`**, with the HTTP call on a worker thread: a sync tool runs on FastMCP's event
   loop, so a build would have stalled every other call and ping for minutes.
 - ⚠️ **`/v1/compile` runs Maven, and so runs the plugins of whatever pom.xml it is pointed at.** That is
