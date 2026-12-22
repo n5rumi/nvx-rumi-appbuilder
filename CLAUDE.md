@@ -733,7 +733,11 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   new primary, or `AgentProcessRestarted` when the connector replaced a process that died (at most 3 within
   60 s). Past that, or when a new process cannot be started or reading it throws, the connector GIVES UP:
   `AgentProcessRestarted` with `failed` makes Main end every turn in flight with an error and refuse requests
-  (`processFailed`, cleared by the next recovery), then the binding fails. A dead process's children are tracked
+  (`processFailed`, cleared by the next recovery), then the binding fails. ⚠️ **Only once Main has HANDLED it**
+  (RUMI-620): Main answers with `AgentProcessRestarted` (`failed`) through the connector, which Rumi sends only after
+  that transaction commits, and the connector waits for it (`GIVE_UP_HANDLED_WAIT_MILLIS`, 30 s) before
+  `callback.fail`. Failing at once stopped the primary before the ended turns were replicated or replied to, so a
+  backup taking over could re-drive the turn into the same crash loop. A dead process's children are tracked
   while it runs and killed with it (once it has exited they are no longer its descendants). Ack ids start at a
   random point per process, a re-sent `AgentStored` is dropped, and a wait for `stored` times out after 120 s, so
   no answer meant for a dead process can release a live one's. A stop is recorded (`stopRequested`), so a turn
@@ -748,10 +752,14 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   which stops the primary, and the backup takes over within milliseconds; under RUMI-584 that new primary then
   stops itself re-sending the in-doubt error reply. A primary will not hand out its state (nor a stopped engine
   even `isPrimary()`), so the give-up can be read on the backup only in that window. Reading it unconditionally
-  failed two 1.0.34 cuts out of two on the release container, while 15 of 15 runs passed on a Mac. The step now
-  polls tightly through `whileBackup` and accepts a takeover that wins; what follows the takeover is asserted only
-  with `-Dagent.failoverTest=true`. Prove a change here with a delay after the `die-always` injection: the old step
-  fails with it, the new one passes.
+  failed two 1.0.34 cuts out of two on the release container, while 15 of 15 runs passed on a Mac. The step polls
+  tightly through `whileBackup`. Since RUMI-620 the backup holds the give-up before the primary starts to stop, so
+  a poll usually reads it there, but it is held only for the milliseconds before the takeover, so a takeover seen
+  first is still accepted (review of #61). The handshake itself is required by the gate instead: it fails unless
+  AgentServiceTest's log has the connector's "the service has handled the agent process's failure". What follows
+  the takeover is asserted only with `-Dagent.failoverTest=true`. The wait is released by `close()` (no
+  `callback.fail` on a closing connector), and a possible-duplicate answer, re-sent for an earlier give-up, does not
+  release it.
 - **The process's stderr goes to a file (RUMI-613):** `logs/agent-process.log` in the agent workspace, appended,
   with a `--- agent process starting at` line per process, rolled to `.1` past 10 MB at open. Its last 40 lines are
   logged with the restart WARNING and the give-up SEVERE. The stub prints its last words before `die-once:` and
