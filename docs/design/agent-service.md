@@ -254,6 +254,53 @@ Rumi string; a peer that has not replied
 within `askTimeoutMillis` (default 10 minutes) is sent `AgentStop` and the ask fails. When the asking turn
 ends, or a new process takes over, its open asks are stopped.
 
+## Engines (RUMI-642, proposed)
+
+An *engine* is any service in the app with no agent in it. Each turn gets three tools: `list_engines`, `describe_engine`
+and `ask_engine`/`send_engine`. They follow the agent design's rules and the Paywhere processor's request-reply pattern.
+
+**Decided (Girish, 2026-12-22):**
+- An ask has the same timeout and stop rules as `ask_peer`.
+- An agent may reach only the engines and messages its configuration allows.
+- An open ask resumes on a new primary.
+- A stopped turn, or a dead process, drops its pending ask, and a late reply is dropped.
+- A re-driven turn reuses the replies already recorded, and `send_engine` is deduplicated the same way.
+- Service-to-service traffic never blocks.
+
+**Proposed:**
+
+*What the agent sees.*
+- `list_engines` returns each allowed engine's name, purpose, and the messages it may be sent, each with its reply if
+  it has one.
+- `describe_engine(name)` returns that engine's api.xml and the ROE definitions, documentation included, of those
+  messages. Together they are the agent's dictionary.
+- Both read a catalogue, `agent/engines.json`, which App Builder writes into the agent's resources from the models
+  whenever the agent's configuration is updated. A change to an allowed engine's messages means updating the agent's
+  configuration again: `compile_app` refuses an agent whose catalogue names a message that no longer exists.
+- An engine's *purpose* is a new per-service attribute, set by `add_service` and updatable. It is recorded in `.rumi`.
+
+*Configuration.* `allowedEngines` is a list of `{engine, messages[]}` entries, set through `update_agent_config`.
+Configuring it also lists those messages' channels in the agent's `<messaging>` (send only) and joins the reply
+channel. Rumi rule: a service sends only on channels it lists, and receives only on channels it joins.
+
+*The message convention.* Engine messages are the app's own messages, so this is Sutra's pattern; the agent runtime
+relies on these field names:
+| Field | Type | On | Set by |
+|---|---|---|---|
+| `corrId` | String | request and reply | the runtime, as a stable id: turn id plus the ask's position in the turn. The engine echoes it in the reply, and ignores a `corrId` it has already handled if the message changes state |
+| `requester` | String | request | the runtime: the agent's name. The engine sends its reply keyed by it |
+| `userId` | long | request | the runtime, from the turn's record (RUMI-644) |
+
+The agent fills these three fields itself, and the model never sets them. A reply reaches the asking agent on the
+`engine-replies` channel of the app's agents bus, keyed by `requester`. The agent joins it with a `requester=<its name>`
+filter.
+
+*Correlation, in the agent service's state.*
+- An `EngineAsk` (`corrId`, turn, engine, message, reply type, deadline, recorded reply) is kept with the turn.
+- A reply finds its ask by `corrId`, is recorded, and is passed down the connector to the waiting tool call.
+- A matching ask in a re-driven turn gets the recorded reply without sending.
+- A stopped or ended turn removes its asks, and a reply for an unknown `corrId` is dropped.
+
 ## Configuration (RUMI-561)
 
 `AgentEditor` in the SDK, and `GET/PUT /v1/services/{name}/agent` in REST, read and update an agent's model,
