@@ -94,7 +94,7 @@ public final class AppCompiler {
      * <li>On timeout the lines already delivered stand, and the result reports the timeout as the
      *     3-argument form does. On interruption, delivery stops and {@link InterruptedException} is
      *     thrown, as the 3-argument form does.</li>
-     * <li>A listener that throws a {@link RuntimeException} receives no further lines; the compile and
+     * <li>A listener that throws (anything, an {@link Error} included) receives no further lines; the compile and
      *     its verdict are unaffected. A listener should return promptly: it holds up the reader, and
      *     this method waits for a call in progress before it returns.</li>
      * <li>A null {@code onLine} behaves exactly like the 3-argument form.</li>
@@ -272,8 +272,11 @@ public final class AppCompiler {
                     try {
                         _onLine.accept(line);
                     }
-                    catch (RuntimeException listenerFailure) {
-                        _listenerFailed = true; // the caller's listener; the compile goes on without it
+                    catch (Throwable listenerFailure) {
+                        // The caller's listener, whatever it threw (an AssertionError included): the compile goes on
+                        // without it. Letting it end this thread would leave nothing draining Maven's pipe, and a
+                        // build that fills it would then block until the timeout.
+                        _listenerFailed = true;
                     }
                 }
             }

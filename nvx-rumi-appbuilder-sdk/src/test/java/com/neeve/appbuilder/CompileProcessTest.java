@@ -261,6 +261,22 @@ public class CompileProcessTest {
     }
 
     @Test
+    public void aListenerThatThrowsAnErrorDoesNotStopMavenBeingDrained() throws Exception {
+        // Review of #62: an Error escaping the reader left nothing draining the pipe, and a build writing more than
+        // the pipe holds (about 64 KB) blocked until the timeout.
+        final Path app = appWithPom();
+        useFakeMaven("i=0; while [ $i -lt 4000 ]; do echo \"[INFO] line $i of a long build output\"; i=$((i+1)); done; exit 0");
+        final AtomicInteger calls = new AtomicInteger();
+        final CompileResult r = AppCompiler.compile(app, null, 20_000, line -> {
+            calls.incrementAndGet();
+            throw new AssertionError("the caller's failed assertion");
+        });
+        assertFalse("the build was drained to the end, not left blocked until the timeout", r.isTimedOut());
+        assertTrue(r.isSuccess());
+        assertEquals(1, calls.get());
+    }
+
+    @Test
     public void theVerdictIsTheSameWithOrWithoutAListener() throws Exception {
         final Path app = appWithPom();
         useFakeMaven("echo '[ERROR] something went wrong'; printf 'last\\n'; exit 1");
