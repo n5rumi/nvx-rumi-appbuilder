@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -65,7 +66,10 @@ import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentTurnStop;
  *     has exited they are no longer its descendants. If it dies more than {@link #MAX_RESTARTS} times within
  *     {@link #RESTART_WINDOW_MILLIS}, cannot be started again, or reading it fails unexpectedly, the connector gives up:
  *     {@code AgentProcessRestarted} with {@code failed} set tells the service, which ends every turn in flight with an
- *     error and refuses requests, and the binding is failed. A write to a dead process is dropped, never thrown:
+ *     error and refuses requests. The binding is failed only once the service has HANDLED that (RUMI-620): it answers
+ *     with {@code AgentProcessRestarted} ({@code failed}) through this connector, which Rumi sends only after that
+ *     transaction commits, so the ended turns are replicated and their error replies sent before the engine stops.
+ *     The wait is bounded by {@link #GIVE_UP_HANDLED_WAIT_MILLIS}. A write to a dead process is dropped, never thrown:
  *     the restart re-drives from state. A re-sent {@code AgentStored} is dropped too: it answered a process that
  *     has gone.</li>
  * <li><b>Peers</b> (RUMI-560): the process's {@code list_peers} and {@code ask_peer} tools write {@code {"op": "peers"}}
@@ -95,6 +99,8 @@ public class AgentConnector implements Connector {
     /** How many times a process that dies is replaced within {@link #RESTART_WINDOW_MILLIS} before the binding fails. */
     static final int MAX_RESTARTS = 3;
     static final long RESTART_WINDOW_MILLIS = 60_000;
+    /** How long a give-up waits for the service to have handled it before the binding is failed anyway (RUMI-620). */
+    static final long GIVE_UP_HANDLED_WAIT_MILLIS = 30_000;
 
     /** The process's stderr, under the agent workspace (RUMI-613). */
     static final String STDERR_LOG = "logs/agent-process.log";
@@ -122,6 +128,8 @@ public class AgentConnector implements Connector {
     private long _familySeenMillis;
     /** The connector gave up on the agent process; nothing more is written to it. */
     private volatile boolean _failed;
+    /** Counted down when the service's answer to a give-up arrives (RUMI-620); replaced on every give-up. */
+    private volatile CountDownLatch _giveUpHandled = new CountDownLatch(1);
 
     @Override
     final public void open(final Properties config) throws Exception, SmaPermanentException {
@@ -262,6 +270,8 @@ public class AgentConnector implements Connector {
      */
     private void giveUp(final BindingCallback callback, final Exception cause) {
         TRACER.log("giving up on the agent process: " + cause + ". " + stderrTail(_stderrLog), Tracer.Level.SEVERE);
+        final CountDownLatch handled = new CountDownLatch(1);
+        _giveUpHandled = handled;
         _failed = true;
         final Process process = process();
         if (process != null) {
@@ -276,6 +286,21 @@ public class AgentConnector implements Connector {
         }
         catch (Exception undeliverable) {
             TRACER.log("could not tell the service the agent process failed: " + undeliverable, Tracer.Level.SEVERE);
+            handled.countDown();
+        }
+        // RUMI-620: failing the binding stops this primary at once. Wait for the service's answer, which Rumi sends
+        // only once the transaction that ended the turns has committed, so a backup that takes over has them ended
+        // and their requesters have had their error replies; otherwise it re-drives them into the same crash loop.
+        boolean answered = false;
+        try {
+            answered = handled.await(GIVE_UP_HANDLED_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+        }
+        catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        if (!answered) {
+            TRACER.log("the service did not confirm it had handled the agent process's failure within "
+                       + GIVE_UP_HANDLED_WAIT_MILLIS / 1000 + " s; failing the binding anyway", Tracer.Level.SEVERE);
         }
         callback.fail(cause);
     }
@@ -451,7 +476,13 @@ public class AgentConnector implements Connector {
         boolean hold = false;
         boolean release = false;
         try {
-            if (_failed) {
+            if (view instanceof AgentProcessRestarted) {
+                // RUMI-620: the service's answer to a give-up, sent once it has committed the ended turns. A re-sent
+                // one, or one that reaches a connector that has not given up, simply finds nothing waiting.
+                TRACER.log("the service has handled the agent process's failure", Tracer.Level.INFO);
+                _giveUpHandled.countDown();
+            }
+            else if (_failed) {
                 // The service has been told the process failed, and refuses requests until a new one starts.
                 TRACER.log("dropped " + view.getClass().getSimpleName() + ": the agent process has failed", Tracer.Level.WARNING);
             }

@@ -126,6 +126,20 @@ public class AgentServiceScaffoldTest {
     }
 
     @Test
+    public void aGiveUpFailsTheBindingOnlyOnceTheServiceHasHandledIt() throws Exception {
+        // RUMI-620: failing the binding stops the primary; before the service's answer, its ended turns were not yet
+        // replicated or replied to.
+        final String connector = read("test-demo-assistant/src/main/java/com/example/demo/assistant/connector/AgentConnector.java");
+        final String main = read("test-demo-assistant/src/main/java/com/example/demo/assistant/Main.java");
+        assertTrue("the service answers the give-up through the connector",
+                   main.contains("handled.setFailed(true);\n            _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, handled);"));
+        final int await = connector.indexOf("handled.await(GIVE_UP_HANDLED_WAIT_MILLIS, TimeUnit.MILLISECONDS)");
+        assertTrue("the connector waits for it", await > 0);
+        assertTrue("before failing the binding", connector.indexOf("callback.fail(cause);", await) > await);
+        assertTrue("and the answer releases the wait", connector.contains("_giveUpHandled.countDown();"));
+    }
+
+    @Test
     public void theAgentProcessStderrGoesToAFileAndItsTailIsLoggedOnFailure() throws Exception {
         // RUMI-613: on the container's console it interleaved with everything else and was lost in a daemonized run.
         final String connector = read("test-demo-assistant/src/main/java/com/example/demo/assistant/connector/AgentConnector.java");

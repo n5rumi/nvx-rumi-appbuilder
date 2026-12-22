@@ -245,8 +245,10 @@ public class AgentServiceTest extends AbstractTest {
         // connector's binding fails, which stops the primary, and the backup takes over.
         //
         // RUMI-616: that takeover follows the give-up within milliseconds, and a primary will not hand out its state, so
-        // the give-up can be read on the backup only in that window. Reading it unconditionally lost the race on the
-        // release container two cuts out of two, so it is polled tightly, and a takeover that wins is not a failure.
+        // the give-up can be read on the backup only in that window; it is polled tightly. RUMI-620: the connector now
+        // fails its binding only once the service's answer arrives, which Rumi sends after the transaction that ended
+        // the turn has committed, so the backup always holds the give-up BEFORE the primary starts to stop. A takeover
+        // seen first means the give-up was not replicated in time, and that is a failure again.
         // What happens AFTER the takeover is checked only with -Dagent.failoverTest=true, like the failover above: until
         // RUMI-584 ships, the new primary re-sends the in-doubt error reply and stops itself ("Metadata is readonly").
         final com.neeve.aep.AepEngine backup = assistantBackup;
@@ -269,8 +271,9 @@ public class AgentServiceTest extends AbstractTest {
             Thread.sleep(1);
         }
         System.out.println("[RUMI-616] the give-up was read on the backup before it took over: " + seenOnBackup[0]);
-        assertTrue("timed out waiting for the crash loop to end the turn, or for the primary to stop",
-                   seenOnBackup[0] || takenOver[0]);
+        assertFalse("the backup took over before it held the give-up: the binding failed before the service had handled "
+                    + "it (RUMI-620)", takenOver[0]);
+        assertTrue("timed out waiting for the crash loop to end the turn", seenOnBackup[0]);
         waitFor("the primary whose agent process failed has stopped",
                 () -> failing.getState() == com.neeve.aep.AepEngine.State.Stopped, 30_000);
         if (Boolean.getBoolean("agent.failoverTest")) {
