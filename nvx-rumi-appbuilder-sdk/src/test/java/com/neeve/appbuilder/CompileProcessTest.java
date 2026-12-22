@@ -283,8 +283,9 @@ public class CompileProcessTest {
         // Review of #62: the reader called the listener inline, so a slow one filled the pipe, stalled Maven into its
         // timeout, and cut the output the verdict read. Now the verdict reads everything and Maven runs free.
         final Path app = appWithPom();
-        useFakeMaven("i=0; while [ $i -lt 3000 ]; do echo \"[INFO] line $i of a long build output\"; i=$((i+1)); done; "
-                     + "echo '[ERROR] the end'; exit 1");
+        // Like Maven, it prints its [INFO] lines only without -q.
+        useFakeMaven("case \" $* \" in *\" -q \"*) ;; *) i=0; while [ $i -lt 3000 ]; do echo \"[INFO] line $i of a long build output\"; "
+                     + "i=$((i+1)); done;; esac; echo '[ERROR] the end'; exit 1");
         final CompileResult without = AppCompiler.compile(app, null, 30_000);
         final AtomicInteger calls = new AtomicInteger();
         final CompileResult with = AppCompiler.compile(app, null, 30_000, line -> {
@@ -312,16 +313,26 @@ public class CompileProcessTest {
         useFakeMaven("echo one; echo two; exit 0");
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicInteger calls = new AtomicInteger();
+        final java.util.concurrent.atomic.AtomicBoolean interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        final long started = System.currentTimeMillis();
         final CompileResult r = AppCompiler.compile(app, null, 30_000, line -> {
             calls.incrementAndGet();
-            try {
-                release.await(); // blocked, like a write to a pipe nobody reads
-            }
-            catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            boolean released = false;
+            while (!released) { // blocked, like a write to a pipe nobody reads; an interrupt does not free it
+                try {
+                    released = release.await(1, TimeUnit.HOURS);
+                }
+                catch (InterruptedException e) {
+                    interrupted.set(true);
+                }
             }
         });
         assertTrue("compile returned", r.isSuccess());
+        final long took = System.currentTimeMillis() - started;
+        assertTrue("within the drain and close bounds, not twice the drain: took " + took + " ms",
+                   took < AppCompiler.OUTPUT_DRAIN_MILLIS + AppCompiler.LineRelay.CALL_WAIT_MILLIS + 4_000);
+        assertFalse("the listener's call was not interrupted under it", interrupted.get());
+        assertEquals("the line it never got is counted", Integer.valueOf(1), r.getUndeliveredLines());
         final int atReturn = calls.get();
         release.countDown();
         Thread.sleep(300);
@@ -331,7 +342,7 @@ public class CompileProcessTest {
 
     @Test
     public void anInterruptWhileTheListenerCatchesUpStopsDeliveryAndThrows() throws Exception {
-        // Review of #62: finish() swallowed the interrupt, let the listener run on for up to 20 s, then returned.
+        // Review of #62: finish() swallowed the interrupt, let the listener run on for its whole drain, then returned.
         final Path app = appWithPom();
         final Path done = tmp.getRoot().toPath().resolve("done");
         useFakeMaven("i=0; while [ $i -lt 3000 ]; do echo \"[INFO] line $i\"; i=$((i+1)); done; touch '" + done + "'; exit 0");
@@ -368,6 +379,39 @@ public class CompileProcessTest {
         final int atThrow = calls.get();
         Thread.sleep(300);
         assertEquals("no line reached the listener after compile threw", atThrow, calls.get());
+    }
+
+    @Test
+    public void theVerdictReadsWhatQuietWouldHavePrinted() throws Exception {
+        // Review of #62: without -q, Maven's [INFO] footer pushed the cause out of a failure's 40-line output tail.
+        final Path app = appWithPom();
+        useFakeMaven("echo '[ERROR] Could not resolve dependencies: the cause'; "
+                     + "i=0; while [ $i -lt 60 ]; do echo \"[INFO] footer $i\"; i=$((i+1)); done; echo '[WARNING] noise'; exit 1");
+        final CompileResult r = AppCompiler.compile(app, null, 30_000, line -> { });
+        assertTrue("the cause is in the tail", r.getOutputTail().contains("[ERROR] Could not resolve dependencies: the cause"));
+        assertTrue("and no [INFO]/[WARNING] line is",
+                   r.getOutputTail().stream().noneMatch(l -> l.startsWith("[INFO]") || l.startsWith("[WARNING]")));
+    }
+
+    @Test
+    public void aTimedOutCompileWithASlowListenerReturnsSoonAfterTheTimeout() throws Exception {
+        // Review of #62: after a timeout the full drain still ran, so compile returned well past its budget.
+        final Path app = appWithPom();
+        useFakeMaven("i=0; while [ $i -lt 2000 ]; do echo \"[INFO] line $i\"; i=$((i+1)); done; exec sleep 60");
+        final long started = System.currentTimeMillis();
+        final CompileResult r = AppCompiler.compile(app, null, 2_000, line -> {
+            try {
+                Thread.sleep(20);
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(r.isTimedOut());
+        final long took = System.currentTimeMillis() - started;
+        assertTrue("returned soon after its timeout, not after the full drain: took " + took + " ms",
+                   took < 2_000 + AppCompiler.OUTPUT_DRAIN_AFTER_TIMEOUT_MILLIS + 4_000);
+        assertTrue("and says what the listener missed", r.getUndeliveredLines() > 0);
     }
 
     @Test

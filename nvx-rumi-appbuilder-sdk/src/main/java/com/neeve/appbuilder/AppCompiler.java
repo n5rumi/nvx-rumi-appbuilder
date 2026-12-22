@@ -58,6 +58,8 @@ public final class AppCompiler {
     static final int OUTPUT_TAIL_LINES = 40;
     /** How long the reader of Maven's output is waited for once Maven has exited or been killed. */
     static final long OUTPUT_DRAIN_MILLIS = 10_000;
+    /** The same, once Maven has been killed on timeout: the caller has already waited its whole budget. */
+    static final long OUTPUT_DRAIN_AFTER_TIMEOUT_MILLIS = 1_000;
     /** One lock per canonical app root. */
     private static final java.util.concurrent.ConcurrentMap<Path, ReentrantLock> LOCKS = new java.util.concurrent.ConcurrentHashMap<Path, ReentrantLock>();
 
@@ -87,15 +89,17 @@ public final class AppCompiler {
      *     not need to be thread-safe.</li>
      * <li>No call starts after this method returns or throws, and every call that started has returned, with a
      *     happens-before to the caller, unless one has been running for over
-     *     {@value AppCompiler.LineRelay#CALL_WAIT_MILLIS} ms, in which case this method returns without it.</li>
-     * <li>After Maven ends (or is killed on timeout), this method waits up to {@value #OUTPUT_DRAIN_MILLIS} ms for
-     *     the listener to take the remaining lines; lines it has not taken by then are not delivered, and
+     *     {@value AppCompiler.LineRelay#CALL_WAIT_MILLIS} ms, in which case this method returns without it. That
+     *     call is not interrupted; it may finish afterwards.</li>
+     * <li>After Maven ends, this method waits up to {@value #OUTPUT_DRAIN_MILLIS} ms in all for the listener to
+     *     take the remaining lines ({@value #OUTPUT_DRAIN_AFTER_TIMEOUT_MILLIS} ms after a timeout, which has
+     *     used the caller's whole budget already); lines it has not taken by then are not delivered, and
      *     {@link CompileResult#getUndeliveredLines()} counts every line the listener did not receive, so a
      *     cut-off progress log can say so. Maven itself is never held back by the listener, and the verdict
      *     always reads all of Maven's output.</li>
-     * <li>The verdict is the same as the 3-argument form's, except that Maven runs without {@code -q} so the
-     *     listener sees its progress; a failure with no structured error therefore carries more context in
-     *     its output tail.</li>
+     * <li>Maven runs without {@code -q}, so the listener sees its progress ({@code [INFO]} and {@code [WARNING]}
+     *     lines included). The verdict is read from the lines {@code -q} would have printed, so it is the same
+     *     as the 3-argument form's.</li>
      * <li>A line comes without its line terminator. Maven's standard output and standard error arrive as one
      *     stream, interleaved as Maven wrote them.</li>
      * <li>On timeout the lines already delivered stand, and the result reports the timeout as the 3-argument
@@ -208,10 +212,11 @@ public final class AppCompiler {
             if (!finished) {
                 killTree(process);
             }
-            final List<String> lines = relay.finish(OUTPUT_DRAIN_MILLIS);
+            final List<String> lines = relay.finish(finished ? OUTPUT_DRAIN_MILLIS : OUTPUT_DRAIN_AFTER_TIMEOUT_MILLIS);
             final long durationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             final int exitCode = finished ? process.exitValue() : -1;
-            result = verdict(root, service, finished, exitCode, durationMillis, lines).withUndeliveredLines(relay.undelivered());
+            result = verdict(root, service, finished, exitCode, durationMillis, quietLines(lines))
+                .withUndeliveredLines(relay.undelivered());
         }
         finally {
             if (process != null && process.isAlive()) {
@@ -239,7 +244,9 @@ public final class AppCompiler {
         private final Consumer<String> _onLine;
         private final List<String> _lines = new ArrayList<String>(); // guarded by itself
         private final java.util.concurrent.LinkedBlockingQueue<String> _queue = new java.util.concurrent.LinkedBlockingQueue<String>();
-        private final ReentrantLock _call = new ReentrantLock();
+        // FAIR: the deliverer releases and retakes it per line, and an unfair lock let it barge ahead of close() for
+        // close()'s whole wait.
+        private final ReentrantLock _call = new ReentrantLock(true);
         private volatile boolean _open = true;
         private final java.util.concurrent.atomic.AtomicInteger _offered = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger _started = new java.util.concurrent.atomic.AtomicInteger();
@@ -339,9 +346,13 @@ public final class AppCompiler {
          */
         List<String> finish(final long waitMillis) throws InterruptedException {
             boolean interrupted = false;
+            final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
             try {
                 _reader.join(waitMillis);
-                _deliverer.join(waitMillis);
+                final long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (left > 0) {
+                    _deliverer.join(left); // one budget for both: the javadoc promises waitMillis, not twice it
+                }
             }
             catch (InterruptedException e) {
                 interrupted = true;
@@ -368,19 +379,27 @@ public final class AppCompiler {
          * {@link #CALL_WAIT_MILLIS}; one still running then is left to finish on its own. Idempotent.
          */
         void close() {
-            final boolean interrupted = Thread.interrupted(); // so the bounded wait below is not skipped
-            boolean locked = false;
-            try {
-                locked = _call.tryLock(CALL_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+            if (_open) { // only the first close waits: finish() closes, and the caller's finally closes again
+                final boolean interrupted = Thread.interrupted(); // so the bounded wait below is not skipped
+                boolean locked = false;
+                try {
+                    locked = _call.tryLock(CALL_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+                }
+                catch (InterruptedException e) {
+                    locked = false;
+                }
+                _open = false;
+                if (locked) {
+                    _call.unlock();
+                    // Idle (no call can be in progress while we held the lock), so the interrupt can only wake it
+                    // from take(). A call still running is NOT interrupted: that would land in the caller's own
+                    // code (review of #62). It ends after that call, at its next line or END.
+                    _deliverer.interrupt();
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
-            catch (InterruptedException e) {
-                locked = false;
-            }
-            _open = false;
-            if (locked) {
-                _call.unlock();
-            }
-            _deliverer.interrupt();
             if (_reader.isAlive()) {
                 try {
                     _in.close(); // best effort: a read already blocked may not wake, and the reader is a daemon
@@ -389,10 +408,23 @@ public final class AppCompiler {
                     // nothing more to read from it either way
                 }
             }
-            if (interrupted) {
-                Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * What {@code -q} would have printed: Maven ran without it so the listener could see progress, but the verdict
+     * reads the output the 3-argument form reads, so a failure's output tail is the cause and not Maven's
+     * {@code [INFO]} footer (review of #62).
+     */
+    static List<String> quietLines(final List<String> lines) {
+        final List<String> quiet = new ArrayList<String>();
+        for (String line : lines) {
+            final String plain = MavenOutputParser.stripAnsi(line);
+            if (!plain.startsWith("[INFO]") && !plain.startsWith("[WARNING]")) {
+                quiet.add(line);
             }
         }
+        return quiet;
     }
 
     /** Reads Maven's output leniently: a byte that is not UTF-8 is replaced, never fatal to the verdict. */
