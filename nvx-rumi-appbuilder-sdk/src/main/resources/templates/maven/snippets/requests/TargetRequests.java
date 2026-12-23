@@ -30,8 +30,5 @@ public final class {{ClassName}} {
         return new {{ClassName}}(RequestReply.of(engine, sender));
     }
 
-    /** True for the first reply to a request; false for a repeat. Call it from the reply handler. */
-    public boolean onReply(final long requestId) {
-        return _requests.onReply(BUS, requestId);
-    }
+    // @operations: one method pair per operation; enable_request_reply_with adds the target's new operations here.
 {{Operations}}}

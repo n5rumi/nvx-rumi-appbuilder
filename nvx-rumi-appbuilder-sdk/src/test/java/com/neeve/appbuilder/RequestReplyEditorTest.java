@@ -117,7 +117,9 @@ public class RequestReplyEditorTest {
 
         String main = Files.readString(requesterSource.resolve("Main.java"));
         assertTrue(main, main.contains("onOrderFound("));
-        assertTrue(main, main.contains("OrderProcessorRequests.of(_engine, _messageSender).onReply(message.getRequestId())"));
+        assertTrue(main, main.contains("RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())"));
+        assertFalse("the generated handlers never name the target's class, which disabling deletes: " + main,
+            main.contains("OrderProcessorRequests"));
         assertTrue(main, main.contains("onRequestReplyTimeout("));
         assertTrue(MessageIntrospector.getMessage(appRoot, null, "RequestReplyTimeout", FieldEditor.ModelScope.ROE_MESSAGES) != null);
 
@@ -232,6 +234,89 @@ public class RequestReplyEditorTest {
         assertFalse(cfg.contains("REQUEST_REPLY_BUS_DESCRIPTOR"));
         assertTrue(ConfigValidator.validate(appRoot).isOk());
         ServiceRemover.removeService(appRoot, TARGET, false);
+    }
+
+    @Test
+    public void disablingIsRefusedWhileMainSendsThroughTheClassAndLeavesMainCompilableOtherwise() throws Exception {
+        enable();
+        JavaSourceEditor.addHandler(appRoot, REQUESTER, "onStartLookups", "OrderFound",
+            "OrderProcessorRequests.of(_engine, _messageSender).lookupOrder(null, 1000);",
+            List.of("com.example.demo.caller.requests.OrderProcessorRequests"), false);
+        assertRefused(() -> RequestReplyEditor.disableRequestReplyWith(appRoot, REQUESTER, TARGET, false, false), "Main.java");
+        assertTrue(Files.exists(requesterSource.resolve("requests/OrderProcessorRequests.java")));
+    }
+
+    @Test
+    public void enablingAgainAddsTheMethodsOfOperationsTheTargetGainedSince() throws Exception {
+        enable();
+        MessageEditor.addMessage(appRoot, TARGET, FieldEditor.ModelScope.ROE_MESSAGES, "CancelOrder",
+            List.of(new FieldDef("orderId", "String", Map.of())), false);
+        MessageEditor.addMessage(appRoot, TARGET, FieldEditor.ModelScope.ROE_MESSAGES, "CancelAck",
+            List.of(new FieldDef("ok", "Boolean", Map.of())), false);
+        ApiOperationEditor.addOperation(appRoot, TARGET, "cancelOrder", "CancelOrder", "CancelAck", false);
+        ChangeSet again = enable();
+        assertFalse(again.isNoop());
+        String target = Files.readString(requesterSource.resolve("requests/OrderProcessorRequests.java"));
+        assertTrue(target, target.contains("public long cancelOrder(final CancelOrder request, final long timeoutMillis)"));
+        assertTrue(target, target.contains("import com.example.demo.roe.CancelOrder;"));
+        assertEquals("the existing method is not added twice", 1, count(target, "public long lookupOrder(final LookupOrder request, final long timeoutMillis)"));
+        assertTrue(Files.readString(requesterSource.resolve("Main.java")).contains("onCancelAck("));
+        assertTrue(enable().isNoop());
+    }
+
+    @Test
+    public void aSecondTargetSharingAReplyTypeIsToldToCallOnReply() throws Exception {
+        enable();
+        TestAppFactory.addProcessor(appRoot, "archive");
+        ApiOperationEditor.addOperation(appRoot, "archive", "findOrder", "LookupOrder", "OrderFound", false);
+        ChangeSet cs = RequestReplyEditor.enableRequestReplyWith(appRoot, REQUESTER, "archive", false);
+        assertTrue(cs.getReason(), cs.getReason().contains("Main already handled OrderFound")
+            && cs.getReason().contains("RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())"));
+    }
+
+    @Test
+    public void aDeclaredClientBusWhoseAddressIsAVariableGetsItsValuePerProfile() throws Exception {
+        String cfg = Files.readString(config);
+        cfg = cfg.replace("</buses>", "<bus name=\"demo-order-processor-1_client_bus\" descriptor=\"${ORDERS_BUS}\"/></buses>");
+        cfg = cfg.replaceFirst("(<APP_BUS_DESCRIPTOR>[^<]*</APP_BUS_DESCRIPTOR>)",
+            "$1<ORDERS_BUS>solace://broker:55555&amp;vpn_name=v</ORDERS_BUS>");
+        Files.writeString(config, cfg);
+        try {
+            enable();
+            fail("a profile that does not set ORDERS_BUS must be refused");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("ORDERS_BUS"));
+        }
+        // set it in every profile that sets the application bus, and enable again
+        Files.writeString(config, Files.readString(config).replaceAll("(<APP_BUS_DESCRIPTOR>[^<]*</APP_BUS_DESCRIPTOR>)(?!<ORDERS_BUS>)",
+            "$1<ORDERS_BUS>solace://broker:55555&amp;vpn_name=v</ORDERS_BUS>"));
+        enable();
+        String after = Files.readString(config);
+        assertTrue(after, after.contains("descriptor=\"${CALLER_TO_ORDER_PROCESSOR_BUS_DESCRIPTOR}\""));
+        assertTrue(after, after.contains("<CALLER_TO_ORDER_PROCESSOR_BUS_DESCRIPTOR>solace://broker:55555&amp;vpn_name=v"
+            + "&amp;sma_metadata_version=3&amp;use_default_queue_name_as_default_client_id=true</CALLER_TO_ORDER_PROCESSOR_BUS_DESCRIPTOR>"));
+        RequestReplyEditor.disableRequestReplyWith(appRoot, REQUESTER, TARGET, true, false);
+        assertFalse(Files.readString(config).contains("CALLER_TO_ORDER_PROCESSOR_BUS_DESCRIPTOR"));
+    }
+
+    @Test
+    public void aFolderOfTheDevelopersInTheRequestsPackageBreaksNothing() throws Exception {
+        enable();
+        Files.createDirectories(requesterSource.resolve("requests/model"));
+        assertEquals(1, RequestReplyEditor.listRequestReplyTargets(appRoot, REQUESTER).size());
+        assertRefused(() -> ServiceRemover.removeService(appRoot, TARGET, false), "caller still send it requests");
+    }
+
+    @Test
+    public void aRefusedRemovalWritesNothing() throws Exception {
+        TestAppFactory.addWebservice(appRoot, "gateway");
+        ServiceClientEditor.addServiceClient(appRoot, "gateway", TARGET, false);
+        RequestReplyEditor.enableRequestReplyWith(appRoot, REQUESTER, "gateway", false);
+        Path client = AppIntrospector.resolveMainJavaFile(appRoot, "gateway").getParent().resolve("rest/OrderProcessorClient.java");
+        String before = Files.readString(config);
+        assertRefused(() -> ServiceRemover.removeService(appRoot, "gateway", false), "caller still send it requests");
+        assertTrue("the gateway's own client was not removed before the refusal", Files.exists(client));
+        assertEquals(before, Files.readString(config));
     }
 
     @Test

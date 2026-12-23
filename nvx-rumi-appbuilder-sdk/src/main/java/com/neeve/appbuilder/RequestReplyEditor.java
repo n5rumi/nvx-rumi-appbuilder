@@ -84,6 +84,8 @@ public final class RequestReplyEditor {
     private static final String GENERATED_DESCRIPTOR = "${" + DESCRIPTOR_VAR + "}";
     static final String METADATA_V3 = "sma_metadata_version=3";
     private static final String SOLACE_CLIENT_ID = "use_default_queue_name_as_default_client_id=true";
+    /** A descriptor that is one variable, {@code ${NAME}} or {@code ${NAME::default}}. */
+    private static final Pattern VARIABLE_ONLY = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_.]*)(?:::([^}]*))?\\}");
     static final String TIMEOUT_MESSAGE = "RequestReplyTimeout";
     private static final String[] TIMEOUT_FIELDS = {"bus", "targetEngine", "operation", "forRequest:Long", "timeoutMillis:Long"};
     private static final String SNIPPETS = "/templates/maven/snippets/requests/";
@@ -115,6 +117,13 @@ public final class RequestReplyEditor {
             if (!dryRun) write(plan.targetFile, render("TargetRequests.java", plan.targetTokens()));
             cs.addCreated(plan.targetFile);
             anything = true;
+        } else {
+            String updated = plan.withMissingOperations(Files.readString(plan.targetFile));
+            if (updated != null) {
+                if (!dryRun) Files.writeString(plan.targetFile, updated);
+                cs.addModified(plan.targetFile);
+                anything = true;
+            }
         }
         if (plan.configChanged) {
             if (!dryRun) ServiceClientEditor.saveConfig(plan.config, plan.configPath);
@@ -190,8 +199,10 @@ public final class RequestReplyEditor {
             if (Files.isDirectory(requestsDir)) {
                 try (Stream<Path> files = Files.list(requestsDir)) {
                     for (Path file : (Iterable<Path>) files.sorted()::iterator) {
-                        Matcher m = TARGET_LINE.matcher(Files.readString(file));
-                        if (file.getFileName().toString().endsWith("Requests.java") && m.find()) {
+                        boolean candidate = Files.isRegularFile(file)
+                            && file.getFileName().toString().endsWith("Requests.java");
+                        Matcher m = TARGET_LINE.matcher(candidate ? Files.readString(file) : "");
+                        if (m.find()) {
                             String simple = file.getFileName().toString().replace(".java", "");
                             String targetKebab = targetOf(m.group(2), requesterKebab);
                             out.add(new RequestReplyTargetDef(requesterKebab, targetKebab, m.group(1), m.group(2),
@@ -338,7 +349,29 @@ public final class RequestReplyEditor {
                 }
             }
         } else {
-            descriptor = withRequestReply(clientBus.descriptor);
+            Matcher var = VARIABLE_ONLY.matcher(clientBus.descriptor.trim());
+            if (var.matches()) {
+                // a declared bus whose address is a variable: its value is per profile, so is ours (and only a value
+                // shows whether it is Solace, which needs a client name of its own)
+                String perBus = busVar(plan.bus);
+                descriptor = "${" + perBus + "}";
+                for (Element env : ServiceClientEditor.profileEnvsWithAppBus(doc)) {
+                    Element source = ServiceClientEditor.directChild(env, var.group(1));
+                    String value = source != null ? source.getTextContent().trim() : var.group(2);
+                    if (value == null || value.isEmpty()) {
+                        throw new IllegalStateException("the client bus of " + plan.targetEngine + " takes its address"
+                            + " from " + var.group(1) + ", which a profile does not set; set it there first");
+                    }
+                    if (ServiceClientEditor.directChild(env, perBus) == null) {
+                        Element rr = doc.createElementNS(env.getNamespaceURI(), perBus);
+                        rr.setTextContent(withRequestReply(value));
+                        env.appendChild(rr);
+                        changed = true;
+                    }
+                }
+            } else {
+                descriptor = withRequestReply(clientBus.descriptor);
+            }
         }
         String requestsKey = clientBus.requestsKey == null ? plan.targetEngine : clientBus.requestsKey;
 
@@ -430,6 +463,14 @@ public final class RequestReplyEditor {
                 changed = true;
             }
         }
+        String perBus = busVar(busName);
+        for (Element env : ServiceClientEditor.profileEnvsWithAppBus(doc)) {
+            Element var = ServiceClientEditor.directChild(env, perBus);
+            if (var != null) {
+                XmlDomUtils.removeElement(var);
+                changed = true;
+            }
+        }
         if (changed && !anyGeneratedBusLeft(doc)) {
             for (Element env : ServiceClientEditor.profileEnvsWithAppBus(doc)) {
                 Element var = ServiceClientEditor.directChild(env, DESCRIPTOR_VAR);
@@ -471,12 +512,16 @@ public final class RequestReplyEditor {
             String type = handler.getMessageType();
             if (type != null) handled.add(simpleName(type));
         }
-        String calls = plan.className + ".of(_engine, _messageSender)";
-        List<String> imports = List.of(plan.servicePackage + ".requests." + plan.className);
+        // RequestReply, never the target's class: a reply type can be shared by several targets, and disabling one
+        // target deletes its class but must leave Main compiling
+        String calls = "RequestReply.of(_engine, _messageSender)";
+        List<String> imports = List.of(plan.servicePackage + ".requests.RequestReply");
         boolean changed = false;
         for (Map.Entry<String, String[]> op : plan.operations.entrySet()) {
             String reply = simpleName(op.getValue()[1]);
-            if (!handled.contains(reply)) {
+            if (handled.contains(reply)) {
+                plan.sharedReplies.add(reply);
+            } else {
                 changed |= addHandler(appRoot, plan.requesterKebab, "on" + reply, reply,
                     "if (" + calls + ".onReply(message.getRequestId())) {\n"
                     + "    // The reply to a " + op.getKey() + " request this service sent to " + plan.targetKebab
@@ -503,14 +548,16 @@ public final class RequestReplyEditor {
         return !added.getFilesModified().isEmpty();
     }
 
-    /** Files in the service's code tree, other than Main and the class itself, that name the class. */
+    /**
+     * Files in the service's code tree, other than the class itself, that name the class. Main counts: the app sends
+     * from its handlers. The generated reply handlers name only {@code RequestReply}, which disabling leaves.
+     */
     private static List<String> usersOf(Path serviceSourceDir, String className, Path classFile) throws IOException {
         List<String> users = new ArrayList<>();
         Pattern word = Pattern.compile("\\b" + Pattern.quote(className) + "\\b");
         try (Stream<Path> files = Files.walk(serviceSourceDir)) {
             for (Path f : (Iterable<Path>) files.filter(p -> p.toString().endsWith(".java"))::iterator) {
-                boolean mainOrSelf = f.equals(classFile) || f.getFileName().toString().equals("Main.java");
-                if (!mainOrSelf && word.matcher(Files.readString(f)).find()) users.add(f.getFileName().toString());
+                if (!f.equals(classFile) && word.matcher(Files.readString(f)).find()) users.add(f.getFileName().toString());
             }
         }
         return users;
@@ -536,6 +583,11 @@ public final class RequestReplyEditor {
             fields.add(new FieldDef(nameType[0], nameType.length > 1 ? nameType[1] : "String", Collections.emptyMap()));
         }
         return fields;
+    }
+
+    /** The per-profile variable holding the address of a bus to a declared client bus, e.g. CALLER_TO_ORDERS_BUS_DESCRIPTOR. */
+    static String busVar(String busName) {
+        return busName.toUpperCase(java.util.Locale.ROOT).replace('-', '_') + "_BUS_DESCRIPTOR";
     }
 
     static String busName(String requesterKebab, String targetKebab) {
@@ -593,6 +645,8 @@ public final class RequestReplyEditor {
         /** Request-reply operations: name -> {request class, reply class}. */
         final Map<String, String[]> operations = new LinkedHashMap<>();
         final List<String> oneWay = new ArrayList<>();
+        /** Reply types Main already handled: those handlers must call RequestReply.onReply themselves. */
+        final List<String> sharedReplies = new ArrayList<>();
 
         Map<String, String> supportTokens() {
             Map<String, String> t = new HashMap<>();
@@ -621,26 +675,56 @@ public final class RequestReplyEditor {
                         imported.add(type);
                     }
                 }
-                String request = simpleName(op.getValue()[0]);
-                String reply = simpleName(op.getValue()[1]);
-                methods.append("\n    /**\n     * Sends a {@code ").append(request).append("} to ").append(targetKebab)
-                    .append("'s ").append(op.getKey()).append(" operation; its {@code ").append(reply)
-                    .append("} arrives later at this service's handler for it.\n     *\n")
-                    .append("     * @return the request id: store your context under it, in this transaction\n     */\n")
-                    .append("    public long ").append(op.getKey()).append("(final ").append(request)
-                    .append(" request, final long timeoutMillis) {\n")
-                    .append("        return ").append(op.getKey()).append("(request, _requests.nextRequestId(), timeoutMillis);\n")
-                    .append("    }\n")
-                    .append("\n    /** As above with a request id of your own: a re-sent request reuses the id it was first sent with. */\n")
-                    .append("    public long ").append(op.getKey()).append("(final ").append(request)
-                    .append(" request, final long requestId, final long timeoutMillis) {\n")
-                    .append("        return _requests.send(BUS, TARGET_ENGINE, \"").append(op.getKey())
-                    .append("\", request, requestId, timeoutMillis);\n")
-                    .append("    }\n");
+                methods.append(methodsFor(op.getKey(), op.getValue()));
             }
             t.put("Imports", imports.toString().trim());
             t.put("Operations", methods.toString());
             return t;
+        }
+
+        /**
+         * The target class with a method pair added for each operation it lacks, and the imports those need; null when
+         * it lacks none. A method the developer renamed or removed is added again only if its name is free.
+         */
+        String withMissingOperations(String source) {
+            StringBuilder methods = new StringBuilder();
+            List<String> imports = new ArrayList<>();
+            for (Map.Entry<String, String[]> op : operations.entrySet()) {
+                if (!source.contains(" " + op.getKey() + "(final ")) {
+                    methods.append(methodsFor(op.getKey(), op.getValue()));
+                    for (String type : op.getValue()) {
+                        if (!source.contains("import " + type + ";") && !imports.contains(type)) imports.add(type);
+                    }
+                }
+            }
+            String out = null;
+            int end = source.lastIndexOf('}');
+            if (methods.length() > 0 && end > 0) {
+                String body = source.substring(0, end) + methods.toString().replaceFirst("^\n", "") + source.substring(end);
+                StringBuilder lines = new StringBuilder();
+                for (String type : imports) lines.append("import ").append(type).append(";\n");
+                int firstImport = body.indexOf("\nimport ");
+                out = imports.isEmpty() || firstImport < 0
+                    ? body
+                    : body.substring(0, firstImport + 1) + lines + body.substring(firstImport + 1);
+            }
+            return out;
+        }
+
+        /** The two send methods for one operation: a fresh request id, or one the caller reuses. */
+        private String methodsFor(String operation, String[] types) {
+            String request = simpleName(types[0]);
+            String reply = simpleName(types[1]);
+            return "\n    /**\n     * Sends a {@code " + request + "} to " + targetKebab + "'s " + operation + " operation; its {@code "
+                + reply + "} arrives later at this service's handler for it.\n     *\n"
+                + "     * @return the request id: store your context under it, in this transaction\n     */\n"
+                + "    public long " + operation + "(final " + request + " request, final long timeoutMillis) {\n"
+                + "        return " + operation + "(request, _requests.nextRequestId(), timeoutMillis);\n"
+                + "    }\n"
+                + "\n    /** As above with a request id of your own: a re-sent request reuses the id it was first sent with. */\n"
+                + "    public long " + operation + "(final " + request + " request, final long requestId, final long timeoutMillis) {\n"
+                + "        return _requests.send(BUS, TARGET_ENGINE, \"" + operation + "\", request, requestId, timeoutMillis);\n"
+                + "    }\n";
         }
 
         String usage() {
@@ -654,6 +738,11 @@ public final class RequestReplyEditor {
             if (operations.isEmpty()) {
                 s.append(" ").append(targetKebab).append(" has no request-reply operations yet (add_operation with a")
                     .append(" response; CLI: rumi dev operation add), so ").append(className).append(" has no methods.");
+            }
+            if (!sharedReplies.isEmpty()) {
+                s.append(" Main already handled ").append(String.join(", ", sharedReplies)).append(", so no handler was added")
+                    .append(" for it: that handler must call RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())")
+                    .append(" and act only when it returns true, or every such reply also times out.");
             }
             if (!oneWay.isEmpty()) {
                 s.append(" Operations without a response are one-way and get no method: ").append(String.join(", ", oneWay))

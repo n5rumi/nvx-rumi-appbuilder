@@ -387,7 +387,7 @@ public class Build {
           + "    RequestLog.record(\"sent \" + orderId + \" \" + requestId);\n"
           + "}", List.of("com.example.demo.caller.requests.OrderProcessorRequests"), false);
         JavaSourceEditor.updateHandler(app, "caller", "onLookupOrderReply",
-            "if (OrderProcessorRequests.of(_engine, _messageSender).onReply(message.getRequestId())) {\n"
+            "if (RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())) {\n"
           + "    RequestLog.record(\"reply \" + message.getOrderId() + \" \" + message.getRequestId() + \" \" + message.getStatus());\n"
           + "}", false);
         JavaSourceEditor.updateHandler(app, "caller", "onRequestReplyTimeout",

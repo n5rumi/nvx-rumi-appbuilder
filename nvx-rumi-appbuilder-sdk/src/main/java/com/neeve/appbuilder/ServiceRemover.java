@@ -117,6 +117,18 @@ public final class ServiceRemover {
                 + holders.stream().map(ServiceClientDef::getWebService).collect(java.util.stream.Collectors.joining(", "))
                 + " still hold a client for it (remove it with remove_service_client first; CLI: rumi dev service-client remove)");
         }
+        // RUMI-666: a service others are enabled for request-reply with cannot go while they are, or their generated
+        // requests class would name a target that is gone. Refused here, with the other refusals, before anything is
+        // written.
+        List<RequestReplyTargetDef> callers = new ArrayList<>();
+        for (RequestReplyTargetDef t : RequestReplyEditor.listRequestReplyTargets(appRoot, null)) {
+            if (t.getTarget().equals(kebab) && !t.getRequester().equals(kebab)) callers.add(t);
+        }
+        if (!callers.isEmpty()) {
+            throw new IllegalStateException("cannot remove service '" + kebab + "': "
+                + callers.stream().map(RequestReplyTargetDef::getRequester).collect(java.util.stream.Collectors.joining(", "))
+                + " still send it requests (undo that with disable_request_reply_with first; CLI: rumi dev request-reply disable)");
+        }
         boolean clientConfigTouched = false;
         // RUMI-591: once the app's last agent goes, no service has an agent to call
         final boolean lastAgent = moduleDirExists
@@ -129,17 +141,7 @@ public final class ServiceRemover {
             }
         }
 
-        // RUMI-666: a service others are enabled for request-reply with cannot go while they are, or their generated
-        // requests class would name a target that is gone. A requester's own request-reply buses go with it.
-        List<RequestReplyTargetDef> callers = new ArrayList<>();
-        for (RequestReplyTargetDef t : RequestReplyEditor.listRequestReplyTargets(appRoot, null)) {
-            if (t.getTarget().equals(kebab) && !t.getRequester().equals(kebab)) callers.add(t);
-        }
-        if (!callers.isEmpty()) {
-            throw new IllegalStateException("cannot remove service '" + kebab + "': "
-                + callers.stream().map(RequestReplyTargetDef::getRequester).collect(java.util.stream.Collectors.joining(", "))
-                + " still send it requests (undo that with disable_request_reply_with first; CLI: rumi dev request-reply disable)");
-        }
+        // RUMI-666: a requester's own request-reply buses go with it.
         if (moduleDirExists) {
             for (RequestReplyTargetDef t : RequestReplyEditor.listRequestReplyTargets(appRoot, serviceName)) {
                 ChangeSet removed = RequestReplyEditor.disableRequestReplyWith(appRoot, serviceName, t.getTarget(), true, dryRun);

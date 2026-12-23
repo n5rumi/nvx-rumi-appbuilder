@@ -518,16 +518,23 @@ What it writes, for a requester and a target:
   `sma_metadata_version=3` (`REQUEST_REPLY_BUS_DESCRIPTOR` per profile, derived from `REST_CLIENT_BUS_DESCRIPTOR`;
   on Solace also `use_default_queue_name_as_default_client_id=true`). `requests`: id 1, Guaranteed, keyed by the
   target's ENGINE name, listed `join="false"`. `responses`: id 2, Guaranteed, key `${clientId}`, joined with the
-  filter `clientId=<requester engine name>`. The target's `<engine>_client_bus` is declared when missing
+  filter `clientId=<requester engine name>`. A developer-declared client bus whose address is one `${VAR}` has the
+  variable's value read per profile into `<REQUESTER>_TO_<TARGET>_BUS_DESCRIPTOR` (only a value shows Solace). The
+  target's `<engine>_client_bus` is declared when missing
   (`ServiceClientEditor.ensureClientBus`, shared with service clients).
 - **`<service>.requests.RequestReply`** (once per requester, marker `// @request-reply-support`, never rewritten):
   request ids from the engine's clock at first use then counting up (unique across restarts; an event-sourced backup
   replays the same clock), `setRequestId` + `setRequestorIdAsRaw(<engine name>)`, `sendMessage(bus, "requests", req)`,
-  a scheduled `RequestReplyTimeout`, and `onReply`/`onTimeout` that drop a repeat.
+  a scheduled `RequestReplyTimeout`, and `onReply`/`onTimeout` that drop a repeat. Both are keyed by request id alone
+  (unique per requester, so one call covers every target), and an entry leaves when its counterpart arrives, so nothing
+  in flight is evicted under load (review of #63: a capped map keyed by bus reported answered requests as timed out).
 - **`<service>.requests.<Target>Requests`** (marker `// @request-reply target=<engine> bus=<bus>`): a method per api.xml
   operation with a response, `op(request, timeoutMillis)` and `op(request, requestId, timeoutMillis)` (a re-sent
-  request reuses its id, so an idempotent target can tell).
-- **Handlers in Main**: `on<Reply>` per operation (skipped when Main already handles that type) and
+  request reuses its id, so an idempotent target can tell). Enabling again adds the methods of operations the target
+  gained since.
+- **Handlers in Main**: `on<Reply>` per operation, calling `RequestReply.onReply` and NEVER the target's class (a reply
+  type can be shared by targets, and disabling deletes the class, which left Main uncompilable: review of #63);
+  skipped when Main already handles that type, and the reason then says that handler must call `RequestReply.onReply`;
   `onRequestReplyTimeout`; the shared ROE message `RequestReplyTimeout` (bus, targetEngine, operation,
   `forRequest`, timeoutMillis; never `requestId`, which is reserved).
 
@@ -545,8 +552,9 @@ Rules that fail silently or worse if broken (each found by the spike):
 - **Operation messages must be in ROE**: a requester builds against ROE, not the target's own model (`add_operation`
   already enforces it; the editor guards hand-edited api.xml). **A partitioned requester or target is refused.**
 - **The app keeps its context in its own state, keyed by request id, in the same transaction as the send**; the
-  generated classes keep nothing a failover needs. Removing a target is refused while a requester calls it;
-  removing a requester takes its buses (`ServiceRemover`).
+  generated classes keep nothing a failover needs. Removing a target is refused while a requester calls it, with the
+  other refusals and before anything is written; removing a requester takes its buses (`ServiceRemover`). Disabling
+  is refused while any code, Main included, names the target's class, unless forced.
 - Gate: `verify-generated-app.sh` builds a `request-reply` app in both modes; `RequestReplyTest` (own JVM) has the
   caller send three requests from one handler: two replies must come back with the ids they went out with, and the
   one the processor never answers must time out.
