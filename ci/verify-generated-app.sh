@@ -201,6 +201,7 @@ import com.neeve.appbuilder.JavaSourceEditor;
 import com.neeve.appbuilder.MessageEditor;
 import com.neeve.appbuilder.RequestReplyEditor;
 import com.neeve.appbuilder.RestEndpointEditor;
+import com.neeve.appbuilder.ServiceBuilder;
 import com.neeve.appbuilder.ServiceBuilder.ServiceHAModel;
 import com.neeve.appbuilder.ServiceClientEditor;
 import com.neeve.appbuilder.ServicePurposeEditor;
