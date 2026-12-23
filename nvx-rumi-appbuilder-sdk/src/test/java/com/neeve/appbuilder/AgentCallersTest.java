@@ -71,28 +71,32 @@ public class AgentCallersTest {
         TestAppFactory.addConnector(app, "sink");
         TestAppFactory.addAgent(app, "assistant");
         for (String service : new String[] { "orders", "gateway", "feeder", "sink" }) {
-            assertJoined(service);
+            assertJoined(service, "assistant");
         }
         // The webservice's REST code calls through the engine: it also forwards what AgentCalls.ask injects.
         assertTrue(read(main("gateway")).contains("public void onAgentRequest("));
         assertFalse(read(main("orders")).contains("public void onAgentRequest("));
-        // The agent keeps its own join (requests addressed to it, and broadcasts), not a caller's.
-        assertEquals(1, count(read(config), "<filter>agentName=assistant</filter>"));
+        // The agent answers on request-reply (its startTurn operation) and keeps only the broadcasts' join; it gets no
+        // calling helper of its own.
+        assertTrue(read(AppIntrospector.resolveApiXmlFile(app, "assistant")).contains("name=\"startTurn\""));
+        assertFalse(read(config).contains("agent-replies"));
         assertFalse(Files.exists(helper("assistant")));
     }
 
     @Test
-    public void aServiceAddedLaterJoinsAndASecondAgentChangesNothing() throws Exception {
+    public void aServiceAddedLaterIsEnabledAndASecondAgentIsEnabledForEveryone() throws Exception {
         TestAppFactory.addAgent(app, "assistant");
         TestAppFactory.addProcessor(app, "orders");
-        assertJoined("orders");
-        final String configBefore = read(config);
+        assertJoined("orders", "assistant");
         final String mainBefore = read(main("orders"));
         TestAppFactory.addAgent(app, "researcher");
-        assertEquals("one join per service, whatever the number of agents", 1,
-                     count(read(config), "<filter>requester=orders</filter>"));
-        assertEquals(mainBefore, read(main("orders")));
-        assertTrue(read(config).length() > configBefore.length());
+        assertJoined("orders", "researcher");
+        assertEquals("one replies bus and one replies filter per service, whatever the number of agents", 1,
+                     count(read(config), "<filter>clientId=demo-orders-1</filter>"));
+        assertEquals("the second agent adds no handler: AgentReply and the timeout are handled already", mainBefore, read(main("orders")));
+        // the two agents can ask each other
+        assertTrue(read(config).contains("name=\"assistant-to-researcher\""));
+        assertTrue(read(config).contains("name=\"researcher-to-assistant\""));
     }
 
     @Test
@@ -101,13 +105,15 @@ public class AgentCallersTest {
         TestAppFactory.addAgent(app, "assistant");
         TestAppFactory.addAgent(app, "researcher");
         ServiceRemover.removeService(app, "assistant", false);
-        assertJoined("orders");
+        assertFalse("removing an agent disables its callers", read(config).contains("orders-to-assistant"));
+        assertJoined("orders", "researcher");
         ServiceRemover.removeService(app, "researcher", false);
-        assertFalse("no agent left, so no join", read(config).contains("<filter>requester=orders</filter>"));
+        assertFalse("no agent left, so nothing to call", read(config).contains("orders-to-"));
+        assertFalse(read(config).contains("orders-replies"));
         assertTrue("the calling code is the developer's now, and still compiles", Files.exists(helper("orders")));
-        // An agent added again rejoins, without writing a second set of handlers.
+        // An agent added again is enabled again, without writing a second set of handlers.
         TestAppFactory.addAgent(app, "assistant");
-        assertJoined("orders");
+        assertJoined("orders", "assistant");
     }
 
     @Test
@@ -126,25 +132,18 @@ public class AgentCallersTest {
     }
 
     @Test
-    public void aHandWrittenJoinAndHandlerAreKeptAndCompleted() throws Exception {
+    public void aHandWrittenReplyHandlerIsKept() throws Exception {
         TestAppFactory.addAgent(app, "assistant");
         TestAppFactory.addProcessor(app, "orders");
-        // As someone wiring it by hand might have: a reply handler under another name, and a join that only receives.
+        // As someone writing it by hand might have: the reply handler under another name.
         ServiceRemover.removeService(app, "assistant", false);
         Files.writeString(main("orders"), read(main("orders")).replace("public void onAgentReply(", "public void handleReply("),
-                          StandardCharsets.UTF_8);
-        Files.writeString(config, read(config).replace("<channel join=\"true\" name=\"agent-replies\">",
-                          "<channel name=\"agent-replies\" join=\"true\">"), StandardCharsets.UTF_8);
-        final String handWritten = "<bus name=\"demo-agents\"><channels><channel join=\"true\" name=\"agent-replies\">"
-                                   + "<filter>requester=orders</filter></channel></channels></bus>";
-        Files.writeString(config, read(config).replace("<bus name=\"demo-orders\"/>", "<bus name=\"demo-orders\"/>" + handWritten),
                           StandardCharsets.UTF_8);
         TestAppFactory.addAgent(app, "assistant");
         final String main = read(main("orders"));
         assertTrue(main.contains("public void handleReply("));
         assertFalse("no second handler for AgentReply", main.contains("public void onAgentReply("));
-        assertEquals("the hand-written join is kept, not duplicated", 1, count(read(config), "<filter>requester=orders</filter>"));
-        assertTrue("and can now send", read(config).contains("<channel join=\"false\" name=\"agents\"/>"));
+        assertJoined("orders", "assistant", false);
     }
 
     @Test
@@ -180,9 +179,9 @@ public class AgentCallersTest {
         }
         assertFalse("the agent's own files are not the others'", others.getFilesModified().stream().anyMatch(p -> p.toString().contains("assistant")));
 
-        // A service added after the agent changes only itself; a second agent changes no one.
+        // A service added after the agent changes only itself; a second agent changes every service, which can then call it.
         assertTrue(new ServiceBuilder().createService(params("feeder", ServiceBuilder.ServiceType.DRIVER)).getOtherServicesChanged().isNoop());
-        assertTrue(new ServiceBuilder().createService(params("researcher", ServiceBuilder.ServiceType.AGENT)).getOtherServicesChanged().isNoop());
+        assertFalse(new ServiceBuilder().createService(params("researcher", ServiceBuilder.ServiceType.AGENT)).getOtherServicesChanged().isNoop());
     }
 
     private ServiceBuilder.ServiceParams params(String name, ServiceBuilder.ServiceType type) throws Exception {
@@ -190,24 +189,31 @@ public class AgentCallersTest {
             type == ServiceBuilder.ServiceType.DRIVER ? null : ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 1);
     }
 
-    private void assertJoined(String service) throws Exception {
+    private void assertJoined(String service, String agent) throws Exception {
+        assertJoined(service, agent, true);
+    }
+
+    /** {@code service} is enabled for request-reply with {@code agent} (RUMI-642), and has the calling helper. */
+    private void assertJoined(String service, String agent, boolean generatedReplyHandler) throws Exception {
         final String xml = read(config);
-        assertEquals(service + " joins agent-replies addressed to it, once", 1, count(xml, "<filter>requester=" + service + "</filter>"));
-        // It must LIST the agents channel to send on it (an app may use only the channels it lists), unjoined.
-        assertTrue(service + " lists the agents channel unjoined",
-                   Pattern.compile("<channel join=\"false\" name=\"agents\"/>\\s*<channel join=\"true\" name=\"agent-replies\">\\s*<filter>requester="
-                                   + Pattern.quote(service) + "</filter>").matcher(xml).find());
+        assertTrue(service + " has its bus to " + agent, xml.contains("name=\"" + service + "-to-" + agent + "\""));
+        assertTrue(service + "'s requests go to the agent's ENGINE", xml.contains("<key>demo-" + agent + "-1</key>"));
+        assertEquals(service + " joins its replies once", 1, count(xml, "<filter>clientId=demo-" + service + "-1</filter>"));
         final String helper = read(helper(service));
         assertTrue(helper.contains(AgentCallers.MARKER));
         assertTrue(helper.contains("public static final String REQUESTER = \"" + service + "\";"));
+        assertTrue(helper.contains("sendMessage(REQUESTER + \"-to-\" + agent, \"requests\", message)"));
         assertFalse("no token left unrendered", helper.contains("{{"));
         final String main = read(main(service));
-        for (String handler : new String[] { "onAgentNotification(", "onAgentReply(", "onAgentCallTimeout(" }) {
+        for (String handler : generatedReplyHandler
+                ? new String[] { "onAgentNotification(", "onAgentReply(", "onAgentCallTimeout(" }
+                : new String[] { "onAgentNotification(", "onAgentCallTimeout(" }) {
             assertEquals(service + " has one " + handler, 1, count(main, "public void " + handler));
         }
         assertTrue(main.contains("import com.example.demo." + TokenUtils.toPackagePath(service) + ".agents.AgentCalls;"));
         // A bare driver or connector Main had no handler, so nothing imported the annotation the handlers use.
         assertTrue(service + " imports EventHandler", main.contains("import com.neeve.aep.annotations.EventHandler;"));
+        assertTrue(service + "'s buses connect on their own on loopback", main.contains(RequestReplyEditor.BUSES_MARKER));
     }
 
     private Path main(String service) throws Exception {
