@@ -234,6 +234,11 @@ class Engines:
 ENGINES = Engines()
 
 
+def as_json(payload):
+    """The message's fields as JSON text: a model often passes an object for a parameter named json (review of #64)."""
+    return payload if isinstance(payload, str) and payload.strip() else json.dumps(payload or {})
+
+
 def engine_tools(session_id, turn_id):
     """The turn's engine tools, as an in-process MCP server for the Agent SDK."""
     from claude_agent_sdk import create_sdk_mcp_server, tool
@@ -251,13 +256,13 @@ def engine_tools(session_id, turn_id):
     @tool("ask_engine", "Send an engine a message that has a reply, and wait for the reply. message is its name; json is "
                         "its fields as a JSON object (userId is filled in for you).", {"engine": str, "message": str, "json": str})
     async def ask_engine(args):
-        ok, text = await ENGINES.ask(session_id, turn_id, args["engine"], args["message"], args.get("json") or "{}")
+        ok, text = await ENGINES.ask(session_id, turn_id, args["engine"], args["message"], as_json(args.get("json")))
         return {"content": [{"type": "text", "text": text}], "is_error": not ok}
 
     @tool("send_engine", "Send an engine a message that has no reply (one way). message is its name; json is its fields "
                          "as a JSON object (userId is filled in for you).", {"engine": str, "message": str, "json": str})
     async def send_engine(args):
-        ok, text = await ENGINES.send(session_id, turn_id, args["engine"], args["message"], args.get("json") or "{}")
+        ok, text = await ENGINES.send(session_id, turn_id, args["engine"], args["message"], as_json(args.get("json")))
         return {"content": [{"type": "text", "text": text}], "is_error": not ok}
 
     return create_sdk_mcp_server("engines", tools=[list_engines, describe_engine, ask_engine, send_engine])

@@ -24,6 +24,7 @@ package com.neeve.appbuilder;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -173,6 +174,45 @@ public class AgentCallersTest {
         assertFalse("an old agent cannot be called with request-reply", read(config).contains("name=\"orders-to-assistant\""));
         assertFalse(Files.exists(main("orders").getParent().resolve("agents/AgentCalls.java")));
         assertTrue(builder.getOtherServicesChanged().getReason(), builder.getOtherServicesChanged().getReason().contains("earlier App Builder"));
+    }
+
+    @Test
+    public void aPairingRequestReplyRefusesStopsTheAgentBeforeAnyServiceIsChanged() throws Exception {
+        TestAppFactory.addProcessor(app, "orders");
+        TestAppFactory.addProcessor(app, "payments");
+        // payments has its own requests/RequestReply.java, which App Builder will not overwrite
+        final Path own = main("payments").getParent().resolve("requests/RequestReply.java");
+        Files.createDirectories(own.getParent());
+        Files.writeString(own, "package x;\nclass RequestReply {}\n", StandardCharsets.UTF_8);
+        final String ordersMain = read(main("orders"));
+        final String paymentsMain = read(main("payments"));
+        final String before = read(config);
+        try {
+            TestAppFactory.addAgent(app, "assistant");
+            fail("payments cannot be enabled");
+        }
+        catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("RequestReply.java"));
+        }
+        assertEquals("no service was changed", ordersMain, read(main("orders")));
+        assertEquals(paymentsMain, read(main("payments")));
+        assertFalse(read(config).contains("-to-assistant"));
+        assertFalse(Files.exists(main("orders").getParent().resolve("agents/AgentCalls.java")));
+    }
+
+    @Test
+    public void anAgentsOwnRequestsStillReachRequestReply() throws Exception {
+        TestAppFactory.addAgent(app, "assistant");
+        TestAppFactory.addProcessor(app, "orders");
+        MessageEditor.addMessage(app, "orders", FieldEditor.ModelScope.ROE_MESSAGES, "Lookup",
+            java.util.List.of(new com.neeve.appbuilder.model.FieldDef("id", "String", java.util.Map.of())), false);
+        MessageEditor.addMessage(app, "orders", FieldEditor.ModelScope.ROE_MESSAGES, "Found",
+            java.util.List.of(new com.neeve.appbuilder.model.FieldDef("ok", "Boolean", java.util.Map.of())), false);
+        ApiOperationEditor.addOperation(app, "orders", "lookup", "Lookup", "Found", false);
+        RequestReplyEditor.enableRequestReplyWith(app, "assistant", "orders", false);
+        final String main = read(main("assistant"));
+        assertTrue("an engine ask's reply goes to the turn, any other to RequestReply: " + main,
+                   main.contains("if (!answerEngineReply(message, repository) && RequestReply.of(_engine, _messageSender).onReply(message.getRequestId()))"));
     }
 
     @Test

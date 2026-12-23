@@ -674,17 +674,21 @@ public final class RequestReplyEditor {
         List<String> imports = List.of(plan.servicePackage + ".requests.RequestReply");
         boolean changed = false;
         // an agent's engine asks (RUMI-642) are answered by its generated Main, which records the reply with the turn
-        boolean agent = AppIntrospector.resolveServiceType(appRoot, plan.requesterKebab) == ServiceBuilder.ServiceType.AGENT;
+        // An agent's Main with answerEngineReply (RUMI-642) takes the replies to its turns' ask_engine first; any other
+        // reply is to a request the agent's own code sent (enable_request_reply_with serves agents too), so it goes on to
+        // RequestReply as in any service (review of #64). An agent generated earlier has no answerEngineReply.
+        boolean agent = AppIntrospector.resolveServiceType(appRoot, plan.requesterKebab) == ServiceBuilder.ServiceType.AGENT
+            && Files.readString(AppIntrospector.resolveMainJavaFile(appRoot, plan.requesterKebab)).contains("boolean answerEngineReply(");
         for (String[] handler : plan.replyHandlers) {
             changed |= addHandler(appRoot, plan.requesterKebab, handler[0], handler[1],
-                agent
-                ? "// The reply to an ask_engine of one of this agent's turns: recorded with the turn and passed to the tool call.\n"
-                  + "answerEngineReply(message, repository);"
-                : "if (" + calls + ".onReply(message.getRequestId())) {\n"
+                (agent
+                 ? "// A reply to an ask_engine of one of this agent's turns is recorded with the turn and passed to the tool call.\n"
+                   + "if (!answerEngineReply(message, repository) && " + calls + ".onReply(message.getRequestId())) {\n"
+                 : "if (" + calls + ".onReply(message.getRequestId())) {\n")
                   + "    // The reply to a " + handler[2] + " request this service sent to " + plan.targetKebab
                   + ": find the context you\n"
                   + "    // stored for it by message.getRequestId(), act on it, and remove it.\n"
-                  + "}", agent ? List.of() : imports, dryRun, cs);
+                  + "}", imports, dryRun, cs);
         }
         if (plan.timeoutHandler != null) {
             changed |= addHandler(appRoot, plan.requesterKebab, plan.timeoutHandler, plan.roeNamespace + "." + TIMEOUT_MESSAGE,

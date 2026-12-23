@@ -44,7 +44,8 @@ import java.util.Set;
  *
  * <p>Setting it writes three things, so that nothing an agent is told can drift from the code:
  * <ol>
- *   <li>{@code src/main/resources/agent/engines.txt} in the agent's module, one line per engine:
+ *   <li>{@code src/main/resources/agent/<agent>/engines.txt} in the agent's module (under the agent's own name: several
+ *       agents can share one classloader, in-process and in tests), one line per engine:
  *       {@code engine: MessageA, MessageB};
  *   <li>request-reply between the agent and each allowed engine ({@link RequestReplyEditor}), enabled for one newly
  *       allowed and disabled for one no longer allowed;
@@ -60,7 +61,10 @@ import java.util.Set;
 public final class EngineAccessEditor {
     private EngineAccessEditor() {}
 
-    static final String LIST_FILE = "src/main/resources/agent/engines.txt";
+    /** The agent's list, under its own name: agents' jars can share one classloader (review of #64). */
+    static String listFile(String agentKebab) {
+        return "src/main/resources/agent/" + agentKebab + "/engines.txt";
+    }
     static final String POM_BEGIN = "<!-- @agent-engines-begin: written by App Builder (RUMI-642); set_allowed_engines rewrites it -->";
     static final String POM_END = "<!-- @agent-engines-end -->";
 
@@ -93,7 +97,7 @@ public final class EngineAccessEditor {
                 RequestReplyEditor.enableRequestReplyWith(appRoot, agentKebab, engine, true);
             }
             Path module = AppIntrospector.resolveServiceModuleDir(appRoot, agent);
-            Path list = module.resolve(LIST_FILE);
+            Path list = module.resolve(listFile(agentKebab));
             if (!dryRun) {
                 Files.createDirectories(list.getParent());
                 Files.writeString(list, render(appRoot, wanted), StandardCharsets.UTF_8);
@@ -101,7 +105,7 @@ public final class EngineAccessEditor {
             cs.addModified(list);
             Path pom = module.resolve("pom.xml");
             String pomText = Files.readString(pom, StandardCharsets.UTF_8);
-            String updated = withCopySteps(pomText, appRoot, module, wanted.keySet());
+            String updated = withCopySteps(pomText, appRoot, module, agentKebab, wanted.keySet());
             if (!updated.equals(pomText)) {
                 if (!dryRun) Files.writeString(pom, updated, StandardCharsets.UTF_8);
                 cs.addModified(pom);
@@ -128,7 +132,7 @@ public final class EngineAccessEditor {
 
     /** The engines {@code agent} may call, with their messages; empty when none. */
     public static Map<String, List<String>> getAllowedEngines(Path appRoot, String agent) throws IOException {
-        Path list = AppIntrospector.resolveServiceModuleDir(appRoot, agent).resolve(LIST_FILE);
+        Path list = AppIntrospector.resolveServiceModuleDir(appRoot, agent).resolve(listFile(TokenUtils.toKebabCase(agent)));
         Map<String, List<String>> out = new LinkedHashMap<>();
         if (Files.exists(list)) {
             for (String line : Files.readAllLines(list, StandardCharsets.UTF_8)) {
@@ -228,7 +232,7 @@ public final class EngineAccessEditor {
     }
 
     /** The pom with the copy steps for {@code engines} between the markers, replacing any there. */
-    static String withCopySteps(String pom, Path appRoot, Path agentModule, Set<String> engines) throws IOException {
+    static String withCopySteps(String pom, Path appRoot, Path agentModule, String agentKebab, Set<String> engines) throws IOException {
         String without = pom;
         int b = pom.indexOf(POM_BEGIN);
         int e = pom.indexOf(POM_END);
@@ -246,13 +250,13 @@ public final class EngineAccessEditor {
                 .append("                <groupId>org.apache.maven.plugins</groupId>\n")
                 .append("                <artifactId>maven-resources-plugin</artifactId>\n")
                 .append("                <executions>\n");
-            steps.append(copy("agent-engines-roe", rel(agentModule, roe.getParent()), "messages.xml", "agent/engines/roe"));
+            steps.append(copy("agent-engines-roe", rel(agentModule, roe.getParent()), "messages.xml", "agent/" + agentKebab + "/engines/roe"));
             for (String engine : engines) {
                 Path engineModule = AppIntrospector.resolveServiceModuleDir(appRoot, engine);
                 steps.append(copy("agent-engine-" + engine + "-purpose", rel(agentModule, engineModule.resolve("src/main")),
-                    "purpose.txt", "agent/engines/" + engine));
+                    "purpose.txt", "agent/" + agentKebab + "/engines/" + engine));
                 steps.append(copy("agent-engine-" + engine + "-api", rel(agentModule,
-                    AppIntrospector.resolveApiXmlFile(appRoot, engine).getParent()), "api.xml", "agent/engines/" + engine));
+                    AppIntrospector.resolveApiXmlFile(appRoot, engine).getParent()), "api.xml", "agent/" + agentKebab + "/engines/" + engine));
             }
             steps.append("                </executions>\n")
                 .append("            </plugin>\n")

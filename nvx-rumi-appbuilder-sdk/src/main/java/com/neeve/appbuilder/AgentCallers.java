@@ -124,6 +124,21 @@ final class AgentCallers {
     static List<String> joinAll(Path appRoot, String agent, boolean dryRun, ChangeSet.Builder changes) throws IOException {
         String agentKebab = TokenUtils.toKebabCase(agent);
         List<String> skipped = new ArrayList<String>();
+        // every pairing RequestReplyEditor could refuse is planned first, so a refusal comes before any other service
+        // is changed (review of #64)
+        for (String service : ServiceIntrospector.listServiceNames(appRoot)) {
+            if (!service.equals(agentKebab)) {
+                if (isAgent(appRoot, service)) {
+                    if (notCallable(appRoot, service) == null) {
+                        RequestReplyEditor.enableRequestReplyWith(appRoot, service, agentKebab, true);
+                        RequestReplyEditor.enableRequestReplyWith(appRoot, agentKebab, service, true);
+                    }
+                }
+                else if (cannotCall(appRoot, service) == null) {
+                    RequestReplyEditor.enableRequestReplyWith(appRoot, service, agentKebab, true);
+                }
+            }
+        }
         for (String service : ServiceIntrospector.listServiceNames(appRoot)) {
             if (!service.equals(agentKebab)) {
                 if (isAgent(appRoot, service)) {
@@ -198,6 +213,10 @@ final class AgentCallers {
 
     private static void joinAgents(Path appRoot, String service, List<String> agents, boolean dryRun, ChangeSet.Builder changes)
         throws IOException {
+        // planned before the helper and handlers are written, so a refusal leaves this service untouched
+        for (String other : agents) {
+            RequestReplyEditor.enableRequestReplyWith(appRoot, service, other, true);
+        }
         final ApplicationBuilder.AppParams app = AppIntrospector.loadAppParams(appRoot);
         final Map<String, String> tokens = app.getTokenMap();
         final String kebab = TokenUtils.toKebabCase(service);

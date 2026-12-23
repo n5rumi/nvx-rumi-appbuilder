@@ -845,11 +845,11 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   takes it from there, never from the model.
 - **Engines (RUMI-642):** an engine is a service with no agent in it.
   - **What an agent may call:** `set_allowed_engines` (`EngineAccessEditor`, REST `PUT /v1/services/{agent}/allowed-engines`)
-    writes the agent's `src/main/resources/agent/engines.txt` (`engine: MsgA, MsgB`). Each message must be in ROE and
+    writes the agent's `src/main/resources/agent/<agent>/engines.txt` (`engine: Request -> Reply, OneWay`; under the agent's own name, since agents can share a classloader). Each message must be in ROE and
     taken by the engine: an api.xml operation's request, or a handler's message. The same call enables request-reply
     agent→engine and writes copy steps into the agent's pom, between `@agent-engines` markers.
   - **No drift:** at every build those steps copy each engine's `src/main/purpose.txt` and api.xml, and the ROE
-    `messages.xml`, into `agent/engines/`.
+    `messages.xml`, into `agent/<agent>/engines/`.
   - **Purpose:** each service's purpose (`ServicePurposeEditor`, `add_service purpose` / `set_service_purpose`; Girish's
     option b) is the only hand-written part. It is at most 500 characters, one paragraph, refused if it looks like a
     secret, never stored cut. The rest comes from the models.

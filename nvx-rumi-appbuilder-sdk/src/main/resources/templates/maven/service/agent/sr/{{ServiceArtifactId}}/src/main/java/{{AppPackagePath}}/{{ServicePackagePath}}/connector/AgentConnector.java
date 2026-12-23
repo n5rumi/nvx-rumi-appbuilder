@@ -435,7 +435,7 @@ public class AgentConnector implements Connector {
             ask.setAskId(event.path("askId").asText());
             ask.setEngine(event.path("engine").asText());
             ask.setMessageName(event.path("message").asText());
-            ask.setJson(event.path("json").asText("{}"));
+            ask.setJson(event.path("json").isTextual() ? event.path("json").asText() : event.path("json").isMissingNode() ? "{}" : event.path("json").toString());
             ask.setAckId(event.path("ackId").asLong());
             callback.processInbound(ask, 0L, 0L, 0L, null);
         }
@@ -445,7 +445,7 @@ public class AgentConnector implements Connector {
             send.setTurnId(event.path("turnId").asText());
             send.setEngine(event.path("engine").asText());
             send.setMessageName(event.path("message").asText());
-            send.setJson(event.path("json").asText("{}"));
+            send.setJson(event.path("json").isTextual() ? event.path("json").asText() : event.path("json").isMissingNode() ? "{}" : event.path("json").toString());
             send.setAckId(event.path("ackId").asLong());
             callback.processInbound(send, 0L, 0L, 0L, null);
         }

@@ -55,9 +55,10 @@ import {{AppPackageName}}.roe.AgentStop;
  * service with hand-written business logic is. Design: docs/design/agent-service.md in App Builder.
  *
  * <ul>
- * <li><b>Addressed by name.</b> {@code AgentRequest} and {@code AgentStop} arrive on the {@code agents}
- *     channel, keyed by the target agent's name; this service joins it filtered on {@link #AGENT_NAME}.
- *     Notifications and the final reply go to the requester on {@code agent-replies}, keyed by requester.</li>
+ * <li><b>Called with request-reply (RUMI-642).</b> {@code AgentRequest} arrives as a request of the {@code startTurn}
+ *     operation, on the caller's {@code <caller>-to-<agent>} bus (App Builder enables every service for it). Each
+ *     notification is an intermediate reply and the {@code AgentReply} the last, sent with {@code sendReply} to the
+ *     requestor id and request number recorded with the turn, so they reach the caller's replies bus.</li>
  * <li><b>Handlers never wait on the model.</b> A request becomes an {@code AgentTurn} sent to the custom
  *     connector, which owns the agent process; each event the process produces comes back as an
  *     {@code AgentProcessEvent} and is published as an {@code AgentNotification}, or as the final
@@ -164,6 +165,11 @@ public class Main {
      */
     private void recoverOnNewProcess(final Repository repository) {
         repository.setProcessFailed(false);
+        // what the old process asked or sent engines: a re-driven turn repeating one of them gets its reply, or re-sends
+        // it with the same request number, instead of asking twice (each is matched once)
+        for (EngineAsk engineAsk : repository.getEngineAsks().values()) {
+            engineAsk.setCarried(true);
+        }
         pushTranscripts(repository);
         // The old process's tool calls are gone with it, so their asks have no one to answer: stop them.
         for (String askId : new ArrayList<String>(repository.getAsks().keySet())) {
@@ -564,6 +570,8 @@ public class Main {
     @EventHandler
     public void onAgentListEngines(final AgentListEngines list, final Repository repository) {
         final ArrayNode engines = JSON.createArrayNode();
+        int bytes = 2;
+        int unlisted = 0;
         for (java.util.Map.Entry<String, List<String>> allowed : allowedEngines().entrySet()) {
             final String engine = allowed.getKey();
             final java.util.Map<String, String> operations = operationsOf(engine);
@@ -583,9 +591,20 @@ public class Main {
                     m.put("tool", "send_engine");
                 }
             }
-            engines.add(entry);
+            // whole entries only, so what the process reads is still JSON (review of #64)
+            final int size = entry.toString().getBytes(StandardCharsets.UTF_8).length + 1;
+            if (bytes + size <= MAX_ENGINE_TEXT_BYTES - 200) {
+                engines.add(entry);
+                bytes += size;
+            }
+            else {
+                unlisted++;
+            }
         }
-        acknowledge(list.getSessionId(), list.getAckId(), clipUtf8(engines.toString(), MAX_ENGINE_TEXT_BYTES));
+        if (unlisted > 0) {
+            engines.addObject().put("unlisted", unlisted + " more engine(s) do not fit in one message; describe_engine works for any of them");
+        }
+        acknowledge(list.getSessionId(), list.getAckId(), engines.toString());
     }
 
     /** describe_engine: an allowed engine's api.xml, and the ROE definitions (documentation included) of its messages. */
@@ -640,6 +659,9 @@ public class Main {
         else {
             final String hash = payloadHash(ask.getMessageName(), ask.getJson());
             final EngineAsk earlier = engineAskFor(repository, ask.getSessionId(), ask.getTurnId(), ask.getMessageName(), hash, false);
+            if (earlier != null) {
+                earlier.setCarried(false);
+            }
             if (earlier != null && earlier.getReplied()) {
                 // a re-driven turn asking again: the engine already answered, so it is not asked twice
                 answer(ask.getAskId(), "reply", "ok", earlier.getReply());
@@ -672,7 +694,7 @@ public class Main {
         acknowledge(ask.getSessionId(), ask.getAckId());
     }
 
-    /** send_engine: a one-way message to an allowed engine, sent at most once per turn for the same message and payload. */
+    /** send_engine: a one-way message to an allowed engine; a re-driven turn repeating one its previous process sent does not send it again. */
     @EventHandler
     public void onAgentSendEngine(final AgentSendEngine send, final Repository repository) {
         final AgentSession session = repository.getSessions().get(send.getSessionId());
@@ -691,8 +713,11 @@ public class Main {
         }
         else {
             final String hash = payloadHash(send.getMessageName(), send.getJson());
-            if (engineAskFor(repository, send.getSessionId(), send.getTurnId(), send.getMessageName(), hash, true) != null) {
-                result = "sent (already, earlier in this turn)";
+            final EngineAsk earlier = engineAskFor(repository, send.getSessionId(), send.getTurnId(), send.getMessageName(), hash, true);
+            if (earlier != null) {
+                // a re-driven turn repeating what its previous process sent: not sent twice
+                earlier.setCarried(false);
+                result = "sent (already, before the agent restarted)";
             }
             else {
                 final long number = nextRequestNumber();
@@ -721,14 +746,16 @@ public class Main {
      * An engine's reply to an ask of this agent's. The reply handlers App Builder generates in this Main when an engine is
      * allowed (one per reply type) call this: the reply is recorded with the turn and passed to the waiting tool call.
      */
-    void answerEngineReply(final com.neeve.rog.IRogMessage reply, final Repository repository) {
+    boolean answerEngineReply(final com.neeve.rog.IRogMessage reply, final Repository repository) {
         final EngineAsk ask = repository.getEngineAsks().get(reply.getRequestId());
-        if (ask != null && !ask.getOneWay() && !ask.getReplied()) {
+        final boolean mine = ask != null && !ask.getOneWay();
+        if (mine && !ask.getReplied()) {
             final String json = clipUtf8(reply.serializeToJson(), MAX_ENGINE_TEXT_BYTES);
             ask.setReplied(true);
             ask.setReply(json);
             answer(ask.getAskId(), "reply", "ok", json);
         }
+        return mine;
     }
 
     /**
@@ -784,7 +811,7 @@ public class Main {
         EngineAsk found = null;
         for (EngineAsk ask : repository.getEngineAsks().values()) {
             if (ask.getSessionId().equals(sessionId) && ask.getTurnId().equals(turnId) && ask.getMessageName().equals(message)
-                && hash.equals(ask.getPayloadHash()) && ask.getOneWay() == oneWay) {
+                && hash.equals(ask.getPayloadHash()) && ask.getOneWay() == oneWay && ask.getCarried()) {
                 found = ask;
             }
         }
@@ -825,7 +852,7 @@ public class Main {
     /** The engines this agent may call (agent/engines.txt, written by App Builder's set_allowed_engines). */
     private static java.util.Map<String, List<String>> allowedEngines() {
         final java.util.Map<String, List<String>> out = new java.util.LinkedHashMap<String, List<String>>();
-        final String text = resource("/agent/engines.txt");
+        final String text = resource("/agent/" + AGENT_NAME + "/engines.txt");
         if (text != null) {
             for (String line : text.split("\n")) {
                 final String l = line.trim();
@@ -887,7 +914,7 @@ public class Main {
     }
 
     private static String engineResource(final String engine, final String file) {
-        return resource("/agent/engines/" + engine + "/" + file);
+        return resource("/agent/" + AGENT_NAME + "/engines/" + engine + "/" + file);
     }
 
     private static String resource(final String path) {
@@ -928,7 +955,9 @@ public class Main {
     /** Request ids unique across restarts and failovers: the engine's clock at the first request, then counting up. */
     private synchronized long nextRequestNumber() {
         if (_requestsIssued == 0) {
-            _requestBase = _engine.getEngineTime() * 1000L;
+            // bit 62 set: apart from the ids RequestReply gives requests this agent's own code makes (same clock scheme,
+            // far below 2^62), so a reply is never taken for an engine ask it is not (review of #64)
+            _requestBase = (_engine.getEngineTime() * 1000L) | (1L << 62);
         }
         _requestsIssued++;
         return _requestBase + _requestsIssued;

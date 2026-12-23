@@ -286,12 +286,14 @@ public final class AgentCalls {
      * the handler.
      */
     private void sendToAgent(final String agent, final com.neeve.rog.IRogMessage message, final boolean request) {
+        // outside the catch: a call from the wrong place fails at once, naming the fix (review of #64)
+        final AepMessageSender sender = sender();
         try {
             if (request) {
                 message.setRequestId(nextRequestNumber());
                 message.setRequestorIdAsRaw(com.neeve.lang.XString.create(_engine.getName()));
             }
-            sender().sendMessage(REQUESTER + "-to-" + agent, "requests", message);
+            sender.sendMessage(REQUESTER + "-to-" + agent, "requests", message);
         }
         catch (RuntimeException noAgent) {
             com.neeve.trace.Tracer.get("agent-calls").log("could not send to agent '" + agent + "', which this service"
@@ -319,8 +321,8 @@ public final class AgentCalls {
     }
 
     private static String timeoutText(final String agent, final long timeoutMillis) {
-        return "no reply from agent '" + agent + "' within " + timeoutMillis / 1000 + " s: it may not exist, or this "
-               + "service may not have been on its bus yet";
+        return "no reply from agent '" + agent + "' within " + timeoutMillis / 1000 + " s: it may not exist, this service"
+               + " may not be enabled to call it (request-reply), or it is busy or stopped";
     }
 
     private static String text(final String value) {

@@ -1095,7 +1095,7 @@ the app's shared ROE model:
   the turn makes, to another agent or to a service, carries it.
 
 - `sessionId` must be a UUID: it IS the conversation. Reuse it to continue; a new one starts afresh.
-- `turnId` and `requester` are required. Replies are keyed by `requester`, so name yourself consistently.
+- `turnId` and `requester` are required. Replies come back to the calling service by request-reply and are matched by session and turn; `requester` names who asked, for the agent's records.
 - One turn per session at a time; the agent also caps turns in flight (4 by default). Either way: `busy`.
 - `AgentReply.status`: `ok`; `error` (the turn failed, or the agent process is down and no turn started: see
   the service's log, retrying will not help); `stopped`; `busy`; `invalid` (sessionId not a UUID, or no

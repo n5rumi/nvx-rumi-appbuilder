@@ -66,7 +66,7 @@ public class EngineAccessEditorTest {
     @Test
     public void theListMarksRequestsWiringMessagesAreRefusedAndTheUserMustBeALong() throws Exception {
         EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("orders", List.of("LookupOrder")), false);
-        String list = Files.readString(agentModule.resolve(EngineAccessEditor.LIST_FILE));
+        String list = Files.readString(agentModule.resolve(EngineAccessEditor.listFile("assistant")));
         assertTrue("a request names its reply, so the agent never sends it one way: " + list, list.contains("orders: LookupOrder -> OrderFound"));
         try {
             EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("orders", List.of("AgentReply")), false);
@@ -100,7 +100,7 @@ public class EngineAccessEditorTest {
         } catch (IllegalArgumentException expected) {
             assertTrue(expected.getMessage(), expected.getMessage().contains("partitions"));
         }
-        assertFalse(Files.exists(agentModule.resolve(EngineAccessEditor.LIST_FILE)));
+        assertFalse(Files.exists(agentModule.resolve(EngineAccessEditor.listFile("assistant"))));
         assertEquals(pom, Files.readString(agentModule.resolve("pom.xml")));
     }
 
@@ -112,9 +112,9 @@ public class EngineAccessEditorTest {
         assertEquals(Map.of("orders", List.of("LookupOrder")), EngineAccessEditor.getAllowedEngines(appRoot, "assistant"));
         String pom = Files.readString(agentModule.resolve("pom.xml"));
         assertTrue(pom, pom.contains(EngineAccessEditor.POM_BEGIN));
-        assertTrue(pom, pom.contains("<outputDirectory>${project.build.outputDirectory}/agent/engines/orders</outputDirectory>"));
+        assertTrue(pom, pom.contains("<outputDirectory>${project.build.outputDirectory}/agent/assistant/engines/orders</outputDirectory>"));
         assertTrue(pom, pom.contains("<include>purpose.txt</include>") && pom.contains("<include>api.xml</include>"));
-        assertTrue(pom, pom.contains("agent/engines/roe"));
+        assertTrue(pom, pom.contains("agent/assistant/engines/roe"));
         String cfg = Files.readString(ConnectorSupport.configPath(appRoot, AppIntrospector.loadAppParams(appRoot).getTokenMap()));
         assertTrue("the agent can ask the engine", cfg.contains("name=\"assistant-to-orders\""));
         assertTrue(EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("orders", List.of("LookupOrder")), false).isNoop());
