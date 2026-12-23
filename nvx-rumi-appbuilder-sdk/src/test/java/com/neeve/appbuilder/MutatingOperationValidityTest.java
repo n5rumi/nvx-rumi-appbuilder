@@ -235,6 +235,30 @@ public class MutatingOperationValidityTest {
         ProjectValidity.assertProjectValid(appRoot);
     }
 
+    // --- credentials (RUMI-644) -----------------------------------------------
+
+    private static final String CRM = "{\"id\":\"crm\",\"kind\":\"rest\",\"url\":\"https://api.crm.example\",\"auth\":{\"type\":\"bearer\"}}";
+
+    @Test
+    public void addingACredentialServiceAndAConnectorLeavesTheProjectValid() throws Exception {
+        TestAppFactory.addCredentialService(appRoot, "vault");
+        valid(CredentialConnectorEditor.addCredentialConnector(appRoot, CRM, false));
+        ProjectValidity.assertProjectValid(appRoot);
+    }
+
+    @Test
+    public void usingCredentialsLeavesTheProjectValid() throws Exception {
+        TestAppFactory.addCredentialService(appRoot, "vault");
+        TestAppFactory.addProcessor(appRoot, "orders");
+        CredentialConnectorEditor.addCredentialConnector(appRoot, CRM, false);
+        valid(CredentialUseEditor.useCredentials(appRoot, "orders", List.of("crm"), false));
+        ProjectValidity.assertProjectValid(appRoot);
+        valid(CredentialUseEditor.stopUsingCredentials(appRoot, "orders", List.of("crm"), false));
+        ProjectValidity.assertProjectValid(appRoot);
+        valid(CredentialConnectorEditor.removeCredentialConnector(appRoot, "crm", false));
+        ProjectValidity.assertProjectValid(appRoot);
+    }
+
     // --- a service's purpose (RUMI-642) ---------------------------------------
 
     @Test

@@ -38,7 +38,12 @@ public class ServiceBuilder {
         PROCESSOR("processor", true),
         WEBSERVICE("webservice", true),
         /** An AI agent (Claude Agent SDK) driven by Rumi messages (RUMI-554/557). State-replicated only. */
-        AGENT("agent", true);
+        AGENT("agent", true),
+        /**
+         * Sources, stores and publishes each user's connector credentials (RUMI-644). State-replicated, one partition, one
+         * per app. Its config is the processor's plus the credentials bus; its scripts are the processor's.
+         */
+        CREDENTIAL("credential", true);
 
         private final String name;
         private final boolean clusterable;
@@ -54,6 +59,11 @@ public class ServiceBuilder {
 
         public boolean isClusterable() {
             return clusterable;
+        }
+
+        /** The scripts template this type uses: a credential service launches as a processor does. */
+        public String scriptsTemplateName() {
+            return this == CREDENTIAL ? PROCESSOR.name : name;
         }
 
         public static ServiceType fromString(String value) {
@@ -170,6 +180,14 @@ public class ServiceBuilder {
                 // Every partition would join the agents channel on the same name and answer every request:
                 // two model turns, two replies, one workspace.
                 throw new IllegalArgumentException("an 'agent' service has exactly one partition (it may be clustered for HA).");
+            }
+            if (this.serviceType == ServiceType.CREDENTIAL && this.serviceHAModel != ServiceHAModel.STATE_REPLICATION) {
+                // its credentials are state; event sourcing would replay its provider calls instead
+                throw new IllegalArgumentException("the 'credential' service type supports only the STATE_REPLICATION HA model.");
+            }
+            if (this.serviceType == ServiceType.CREDENTIAL && numPartitions != 1) {
+                // every partition would publish every user's credentials, and the API is called on one engine
+                throw new IllegalArgumentException("a 'credential' service has exactly one partition (it may be clustered for HA).");
             }
             this.clustered = clustered;
             if (!this.serviceType.isClusterable() && this.clustered) {
@@ -536,6 +554,66 @@ public class ServiceBuilder {
     }
 
     /** Each file once (every handler re-records its Main.java, every join config.xml); a noop when there are none. */
+    /**
+     * RUMI-644: the credential service's API, in the shared ROE model, so the services that call it and use its
+     * credentials build against it. A user is a long id. No message here but CredentialUpdate carries a secret, and that
+     * one goes only to the services subscribed to its connector.
+     */
+    static final String[][] CREDENTIAL_MESSAGES = {
+        { "CredentialSet", "userId:Long", "connector", "fieldsJson" },
+        { "CredentialDelete", "userId:Long", "connector" },
+        { "CredentialStatusRequest", "userId:Long", "connector" },
+        { "CredentialStatus", "userId:Long", "connector", "authType", "status", "expiresAt:Long", "scopes", "label", "lastError" },
+        { "CredentialStatusList", "userId:Long", "statusesJson" },
+        { "CredentialConnectStart", "userId:Long", "connector", "redirectUri" },
+        { "CredentialConnectUrl", "userId:Long", "connector", "authorizeUrl", "lastError" },
+        { "CredentialConnectFinish", "userId:Long", "connector", "code", "oauthState", "providerError" },
+        { "CredentialUpdate", "userId:Long", "connector", "kind", "url", "headers", "ageLimitMillis:Long", "expiresAt:Long", "revoked:Boolean" },
+    };
+
+    /** The credential service's operations: name, request, reply. */
+    static final String[][] CREDENTIAL_OPERATIONS = {
+        { "setCredential", "CredentialSet", "CredentialStatus" },
+        { "deleteCredential", "CredentialDelete", "CredentialStatus" },
+        { "getCredentialStatus", "CredentialStatusRequest", "CredentialStatusList" },
+        { "startConnect", "CredentialConnectStart", "CredentialConnectUrl" },
+        { "finishConnect", "CredentialConnectFinish", "CredentialStatus" },
+    };
+
+    /** Before anything is written: one credential service per app, and the app's ROE must not hold other messages of its names. */
+    static void requireCredentialServiceAddable(Path appRoot, String serviceName) throws IOException {
+        for (String service : ServiceIntrospector.listServiceNames(appRoot)) {
+            if (!service.equals(TokenUtils.toKebabCase(serviceName))
+                && AppIntrospector.resolveServiceType(appRoot, service) == ServiceType.CREDENTIAL) {
+                throw new IllegalArgumentException("the app already has a credential service, '" + service + "': an app has one,"
+                    + " which holds every connector's credentials");
+            }
+        }
+        for (String[] message : CREDENTIAL_MESSAGES) {
+            final com.neeve.appbuilder.model.MessageDef existing =
+                MessageIntrospector.getMessage(appRoot, null, message[0], FieldEditor.ModelScope.ROE_MESSAGES);
+            if (existing != null) {
+                throw new IllegalArgumentException("the ROE model already has a message " + message[0] + ", which the credential"
+                    + " service's API uses; rename or remove it first");
+            }
+        }
+    }
+
+    static void addCredentialApi(Path appRoot, String serviceName) throws IOException {
+        final Map<String, String> none = java.util.Collections.emptyMap();
+        for (String[] message : CREDENTIAL_MESSAGES) {
+            final List<FieldDef> fields = new ArrayList<FieldDef>();
+            for (int i = 1; i < message.length; i++) {
+                final String[] nameType = message[i].split(":");
+                fields.add(new FieldDef(nameType[0], nameType.length > 1 ? nameType[1] : "String", none));
+            }
+            MessageEditor.addMessage(appRoot, serviceName, FieldEditor.ModelScope.ROE_MESSAGES, message[0], fields, false);
+        }
+        for (String[] op : CREDENTIAL_OPERATIONS) {
+            ApiOperationEditor.addOperation(appRoot, serviceName, op[0], op[1], op[2], false);
+        }
+    }
+
     static ChangeSet otherServicesChangedFrom(ChangeSet joined, String reason) {
         return otherServicesChangedFrom(joined, reason, List.of());
     }
@@ -632,6 +710,9 @@ public class ServiceBuilder {
             requireSharedAgentMessagesCompatible(appRoot);
             AgentCallers.requireJoinable(appRoot, params.getServiceName());
         }
+        if (params.getServiceType() == ServiceType.CREDENTIAL) {
+            requireCredentialServiceAddable(appRoot, params.getServiceName());
+        }
 
         // extract template to a temp directory
         Path templateDir;
@@ -673,7 +754,8 @@ public class ServiceBuilder {
 
         // a webservice or agent declares Jackson with no version of its own: the parent manages it (RUMI-581).
         // After the ledger, which must come first.
-        if (params.getServiceType() == ServiceType.WEBSERVICE || params.getServiceType() == ServiceType.AGENT) {
+        if (params.getServiceType() == ServiceType.WEBSERVICE || params.getServiceType() == ServiceType.AGENT
+            || params.getServiceType() == ServiceType.CREDENTIAL) {
             ensureParentManagesJackson(appRoot.resolve("pom.xml"));
         }
 
@@ -681,6 +763,11 @@ public class ServiceBuilder {
         // operation, so a webservice can show calling it through a client
         if (sampleEcho) {
             addSampleEchoOperation(appRoot, params.getServiceName());
+        }
+
+        // the credential service's API: shared messages and its operations (RUMI-644)
+        if (params.getServiceType() == ServiceType.CREDENTIAL) {
+            addCredentialApi(appRoot, params.getServiceName());
         }
 
         // an agent service talks through the shared agent messages (RUMI-556/557)

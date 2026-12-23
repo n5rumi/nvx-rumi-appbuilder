@@ -39,7 +39,7 @@ public class ScriptInjector {
         // extract script templates
         String templateRoot = String.format("templates/%s/scripts/%s",
                 tokens.get(TokenUtils.toToken("BuildTool")),
-                params.getServiceType().getName());
+                params.getServiceType().scriptsTemplateName());
         Path scriptTemplatesDir = TemplateProcessor.extractTemplateDirectory("rumi-service-script-template", templateRoot, true);
 
         // inject if template path was found

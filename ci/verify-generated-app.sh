@@ -192,6 +192,8 @@ import com.neeve.appbuilder.AgentEditor;
 import com.neeve.appbuilder.ApiOperationEditor;
 import com.neeve.appbuilder.AppIntrospector;
 import com.neeve.appbuilder.ConnectorEditor;
+import com.neeve.appbuilder.CredentialConnectorEditor;
+import com.neeve.appbuilder.CredentialUseEditor;
 import com.neeve.appbuilder.EngineAccessEditor;
 import com.neeve.appbuilder.EntityEditor;
 import com.neeve.appbuilder.FieldEditor;
@@ -336,6 +338,48 @@ public class Build {
           + "    return Response.serverError().build();\n"
           + "}",
             List.of("com.example.demo.gateway.agents.AgentCalls"), false);
+
+        // RUMI-644: a credential service, one connector (a bearer token), and the gateway both calling its API (through a
+        // client) and using the connector's credentials. CredentialTest stores user 42's token, sees it reach the
+        // gateway's in-memory cache as a header, reads a status that holds no secret, deletes it, and sees it dropped.
+        new ServiceBuilder().createService(new ServiceBuilder.ServiceParams(app.toString(), "vault",
+            ServiceBuilder.ServiceType.CREDENTIAL, ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 1));
+        CredentialConnectorEditor.addCredentialConnector(app,
+            "{\"id\":\"crm\",\"name\":\"CRM\",\"kind\":\"rest\",\"url\":\"http://localhost:1/crm\",\"auth\":{\"type\":\"bearer\"}}", false);
+        ServiceClientEditor.addServiceClient(app, "gateway", "vault", false);
+        CredentialUseEditor.useCredentials(app, "gateway", List.of("crm"), false);
+        RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/credentials",
+            "try {\n"
+          + "    final com.example.demo.roe.CredentialSet set = com.example.demo.roe.CredentialSet.create();\n"
+          + "    set.setUserId(42L);\n"
+          + "    set.setConnector(\"crm\");\n"
+          + "    set.setFieldsJson(\"{\\\"token\\\":\\\"t-42\\\"}\");\n"
+          + "    final com.example.demo.roe.CredentialStatus stored = VaultClient.get().setCredential(set);\n"
+          + "    Credentials.Connection held = null;\n"
+          + "    for (int i = 0; i < 100 && held == null; i++) {\n"
+          + "        held = Credentials.get(42L, \"crm\");\n"
+          + "        if (held == null) Thread.sleep(100);\n"
+          + "    }\n"
+          + "    final com.example.demo.roe.CredentialStatusRequest ask = com.example.demo.roe.CredentialStatusRequest.create();\n"
+          + "    ask.setUserId(42L);\n"
+          + "    final String statuses = VaultClient.get().getCredentialStatus(ask).getStatusesJson();\n"
+          + "    final com.example.demo.roe.CredentialDelete delete = com.example.demo.roe.CredentialDelete.create();\n"
+          + "    delete.setUserId(42L);\n"
+          + "    delete.setConnector(\"crm\");\n"
+          + "    VaultClient.get().deleteCredential(delete);\n"
+          + "    boolean dropped = false;\n"
+          + "    for (int i = 0; i < 100 && !dropped; i++) {\n"
+          + "        dropped = Credentials.get(42L, \"crm\") == null;\n"
+          + "        if (!dropped) Thread.sleep(100);\n"
+          + "    }\n"
+          + "    return Response.ok(stored.getStatus()\n"
+          + "        + \" header=\" + (held != null && \"Bearer t-42\".equals(held.headers.get(\"Authorization\")))\n"
+          + "        + \" statusHasNoSecret=\" + (statuses.contains(\"\\\"connected\\\"\") && !statuses.contains(\"t-42\"))\n"
+          + "        + \" dropped=\" + dropped).build();\n"
+          + "} catch (Exception e) {\n"
+          + "    return Response.serverError().entity(e.toString()).build();\n"
+          + "}",
+            List.of("com.example.demo.gateway.rest.VaultClient", "com.example.demo.gateway.credentials.Credentials"), false);
 
         // RUMI-459: with samples, the two request-reply kinds the README shows,
         // added exactly as it says: the gateway's own echo by injection, and the
@@ -716,7 +760,7 @@ verify_mode() {
     # With samples, SampleEchoTest also calls the processor's sample echo
     # through its client (RUMI-459); it needs a JVM of its own for the same reason.
     # AgentServiceTest (RUMI-557) too: it runs two clustered agents and sets system properties.
-    local own_jvm=(RestEndpointTest AgentServiceTest AgentCallerTest)
+    local own_jvm=(RestEndpointTest AgentServiceTest AgentCallerTest CredentialTest)
     [[ "${include_samples}" == "true" ]] && own_jvm+=(SampleEchoTest)
     local t2
     for t2 in "${own_jvm[@]}"; do
