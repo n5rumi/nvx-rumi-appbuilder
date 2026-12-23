@@ -481,6 +481,26 @@ async def test_service_client_tools_route_to_the_service_clients_resource(mcp) -
 
 
 @respx.mock
+async def test_request_reply_tools_route_to_the_requesters_targets(mcp) -> None:
+    listed = respx.get(f"{BASE}/v1/services/caller/request-reply-targets").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    enable = respx.post(f"{BASE}/v1/services/caller/request-reply-targets").mock(
+        return_value=httpx.Response(200, json={"applied": True})
+    )
+    disable = respx.delete(f"{BASE}/v1/services/caller/request-reply-targets/order-processor").mock(
+        return_value=httpx.Response(200, json={"applied": True})
+    )
+    await _call(mcp, "list_request_reply_targets", app_root="/ws/t", service="caller")
+    await _call(mcp, "enable_request_reply_with", app_root="/ws/t", service="caller", target="order-processor")
+    await _call(mcp, "disable_request_reply_with", app_root="/ws/t", service="caller",
+                target="order-processor", force=True)
+    assert listed.called
+    assert json.loads(enable.calls.last.request.content) == {"target": "order-processor"}
+    assert "force=true" in _query(disable.calls.last.request)
+
+
+@respx.mock
 async def test_list_service_clients_routes_by_webservice_by_service_or_both(mcp) -> None:
     held = respx.get(f"{BASE}/v1/services/gateway/service-clients").mock(
         return_value=httpx.Response(200, json=[])

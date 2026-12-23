@@ -137,7 +137,7 @@ async def test_mutating_tools_use_a_mutating_http_method(mcp) -> None:
     # apply_model (RUMI-412) - so each would have been skipped by this guard.
     # A new verb needs adding here; the list cannot derive itself.
     prefixes = ("add_", "apply_", "create_", "update_", "remove_", "delete_", "rename_", "deprecate_",
-                "compile_")
+                "compile_", "enable_", "disable_")
     wrong: list[str] = []
     for tool in await _registered_tools(mcp):
         if not tool.name.startswith(prefixes):

@@ -80,12 +80,12 @@ import java.util.stream.Stream;
 public final class ServiceClientEditor {
     private ServiceClientEditor() {}
 
-    private static final String CLIENT_BUS_SUFFIX = "_client_bus";
-    private static final String APP_BUS_VAR = "APP_BUS_DESCRIPTOR";
+    static final String CLIENT_BUS_SUFFIX = "_client_bus";
+    static final String APP_BUS_VAR = "APP_BUS_DESCRIPTOR";
     // a name of its own, so a developer's CLIENT_BUS_DESCRIPTOR is never mistaken for ours
-    private static final String CLIENT_BUS_VAR = "REST_CLIENT_BUS_DESCRIPTOR";
+    static final String CLIENT_BUS_VAR = "REST_CLIENT_BUS_DESCRIPTOR";
     static final String CLIENT_MARKER = "// @rest-endpoint-client";
-    private static final String GENERATED_BUS_DESCRIPTOR = "${" + CLIENT_BUS_VAR + "}";
+    static final String GENERATED_BUS_DESCRIPTOR = "${" + CLIENT_BUS_VAR + "}";
     private static final String DEPENDENCY_MARKER = "<!-- the service called by the generated REST endpoints, for its generated client -->";
 
     /**
@@ -187,8 +187,11 @@ public final class ServiceClientEditor {
         boolean configChanged = false;
         if (engine != null) {
             configChanged |= removeClientConfig(doc, engine, layout.clientName());
+            // the client bus is shared with request-reply (RUMI-666): it stays while any requester sends through it
             boolean heldElsewhere = ServiceClientIntrospector.listClientsOf(appRoot, targetKebab).stream()
-                .anyMatch(c -> !c.getWebService().equals(layout.webKebab));
+                .anyMatch(c -> !c.getWebService().equals(layout.webKebab))
+                || RequestReplyEditor.listRequestReplyTargets(appRoot, null).stream()
+                    .anyMatch(t -> t.getTarget().equals(targetKebab));
             if (!heldElsewhere) configChanged |= removeClientBus(doc, engine);
         }
         if (configChanged) {
@@ -340,7 +343,7 @@ public final class ServiceClientEditor {
 
     // --- config.xml -----------------------------------------------------
 
-    private static Document loadConfig(Path configPath) throws IOException {
+    static Document loadConfig(Path configPath) throws IOException {
         if (!Files.exists(configPath)) throw new IOException("config.xml not found at " + configPath);
         try {
             return XmlDomUtils.parseXmlDocument(configPath);
@@ -349,7 +352,7 @@ public final class ServiceClientEditor {
         }
     }
 
-    private static void saveConfig(Document doc, Path configPath) throws IOException {
+    static void saveConfig(Document doc, Path configPath) throws IOException {
         try {
             XmlDomUtils.saveXmlDocument(doc, configPath);
         } catch (Exception e) {
@@ -364,44 +367,12 @@ public final class ServiceClientEditor {
      * @return true if anything changed.
      */
     private static boolean wireClientBus(Document doc, Layout layout, String targetFullName) {
-        Element root = doc.getDocumentElement();
-        boolean changed = false;
+        ClientBus clientBus = ensureClientBus(doc, layout.tokens, targetFullName);
+        boolean changed = clientBus.changed;
+        String descriptor = clientBus.descriptor;
+        String requestsKey = clientBus.requestsKey;
 
-        Element buses = XmlDomUtils.getOrCreateChild(root, "buses");
-        String busName = targetFullName + CLIENT_BUS_SUFFIX;
-        Element bus = childNamed(buses, "bus", busName);
-        boolean generatedBus = bus == null || GENERATED_BUS_DESCRIPTOR.equals(bus.getAttribute("descriptor"));
-        if (bus == null) {
-            bus = doc.createElementNS(root.getNamespaceURI(), "bus");
-            bus.setAttribute("name", busName);
-            bus.setAttribute("descriptor", GENERATED_BUS_DESCRIPTOR);
-            buses.appendChild(bus);
-            changed = true;
-        }
-        // A client bus the developer declared is used exactly as declared: the
-        // client connects with the bus's own descriptor and, if the bus pins its
-        // requests channel key, sends with that key. Anything else would put the
-        // client on a different bus or key from the engine, and nothing reports it.
-        String descriptor = generatedBus ? GENERATED_BUS_DESCRIPTOR : bus.getAttribute("descriptor");
-        String requestsKey = generatedBus ? null : pinnedRequestsKey(bus);
-
-        List<Element> envs = profileEnvsWithAppBus(doc);
-        if (envs.isEmpty()) {
-            throw new IllegalStateException("no profile in config.xml sets " + APP_BUS_VAR
-                + ", so there is nothing to derive the client bus descriptor from");
-        }
-        String appToken = layout.tokens.get(TokenUtils.toToken("AppTokenName"));
-        for (Element env : envs) {
-            if (generatedBus && directChild(env, CLIENT_BUS_VAR) == null) {
-                Element appBus = directChild(env, APP_BUS_VAR);
-                String appDescriptor = appBus.getTextContent().trim();
-                Element clientBus = doc.createElementNS(env.getNamespaceURI(), CLIENT_BUS_VAR);
-                // a loopback namespace takes one binding per engine, so client buses get one of their own
-                clientBus.setTextContent(appDescriptor.startsWith("loopback://")
-                    ? "loopback://" + appToken + "-client" : appDescriptor);
-                env.insertBefore(clientBus, appBus.getNextSibling());
-                changed = true;
-            }
+        for (Element env : profileEnvsWithAppBus(doc)) {
             Element client = XmlDomUtils.getOrCreateChild(
                 XmlDomUtils.getOrCreateChild(XmlDomUtils.getOrCreateChild(env, targetFullName), "client"),
                 layout.clientName());
@@ -419,6 +390,65 @@ public final class ServiceClientEditor {
             }
         }
         return changed;
+    }
+
+    /** The client bus of an engine, as {@link #ensureClientBus} found or made it. */
+    static final class ClientBus {
+        final String descriptor;
+        final String requestsKey;
+        final boolean generated;
+        final boolean changed;
+
+        ClientBus(String descriptor, String requestsKey, boolean generated, boolean changed) {
+            this.descriptor = descriptor;
+            this.requestsKey = requestsKey;
+            this.generated = generated;
+            this.changed = changed;
+        }
+    }
+
+    /**
+     * Declare {@code engine}'s client bus ({@code <engine>_client_bus}) unless the config has it, and give every
+     * profile that sets the application bus a client bus descriptor. The engine joins that bus by itself, and it is
+     * what request-reply with the engine goes through, from a webservice's client or from another service
+     * (RUMI-666). A client bus the developer declared is used exactly as declared: its own descriptor and any
+     * requests key it pins. Anything else would put the caller on a different bus or key from the engine, and
+     * nothing reports it.
+     */
+    static ClientBus ensureClientBus(Document doc, Map<String, String> tokens, String engine) {
+        Element root = doc.getDocumentElement();
+        boolean changed = false;
+        Element buses = XmlDomUtils.getOrCreateChild(root, "buses");
+        String busName = engine + CLIENT_BUS_SUFFIX;
+        Element bus = childNamed(buses, "bus", busName);
+        boolean generatedBus = bus == null || GENERATED_BUS_DESCRIPTOR.equals(bus.getAttribute("descriptor"));
+        if (bus == null) {
+            bus = doc.createElementNS(root.getNamespaceURI(), "bus");
+            bus.setAttribute("name", busName);
+            bus.setAttribute("descriptor", GENERATED_BUS_DESCRIPTOR);
+            buses.appendChild(bus);
+            changed = true;
+        }
+        List<Element> envs = profileEnvsWithAppBus(doc);
+        if (envs.isEmpty()) {
+            throw new IllegalStateException("no profile in config.xml sets " + APP_BUS_VAR
+                + ", so there is nothing to derive the client bus descriptor from");
+        }
+        String appToken = tokens.get(TokenUtils.toToken("AppTokenName"));
+        for (Element env : envs) {
+            if (generatedBus && directChild(env, CLIENT_BUS_VAR) == null) {
+                Element appBus = directChild(env, APP_BUS_VAR);
+                String appDescriptor = appBus.getTextContent().trim();
+                Element clientBus = doc.createElementNS(env.getNamespaceURI(), CLIENT_BUS_VAR);
+                // a loopback namespace takes one binding per engine, so client buses get one of their own
+                clientBus.setTextContent(appDescriptor.startsWith("loopback://")
+                    ? "loopback://" + appToken + "-client" : appDescriptor);
+                env.insertBefore(clientBus, appBus.getNextSibling());
+                changed = true;
+            }
+        }
+        return new ClientBus(generatedBus ? GENERATED_BUS_DESCRIPTOR : bus.getAttribute("descriptor"),
+                             generatedBus ? null : pinnedRequestsKey(bus), generatedBus, changed);
     }
 
     private static boolean removeClientConfig(Document doc, String targetFullName, String clientName) {
@@ -493,7 +523,7 @@ public final class ServiceClientEditor {
     }
 
     /** The key a declared client bus pins on its requests channel, or null. */
-    private static String pinnedRequestsKey(Element bus) {
+    static String pinnedRequestsKey(Element bus) {
         Element channels = directChild(bus, "channels");
         if (channels == null) return null;
         for (Element channel : elementChildren(channels)) {
@@ -506,7 +536,7 @@ public final class ServiceClientEditor {
         return null;
     }
 
-    private static List<Element> profileEnvsWithAppBus(Document doc) {
+    static List<Element> profileEnvsWithAppBus(Document doc) {
         List<Element> out = new ArrayList<>();
         Element profiles = XmlDomUtils.getElementByPath(doc.getDocumentElement(), Collections.singletonList("profiles"));
         if (profiles == null) return out;
@@ -517,7 +547,7 @@ public final class ServiceClientEditor {
         return out;
     }
 
-    private static Element childNamed(Element parent, String localName, String nameAttribute) {
+    static Element childNamed(Element parent, String localName, String nameAttribute) {
         for (Element e : elementChildren(parent)) {
             if (localName.equals(e.getLocalName()) && nameAttribute.equals(e.getAttribute("name"))) return e;
         }
@@ -532,7 +562,7 @@ public final class ServiceClientEditor {
         return !elementChildren(parent).isEmpty();
     }
 
-    private static List<Element> elementChildren(Element parent) {
+    static List<Element> elementChildren(Element parent) {
         List<Element> out = new ArrayList<>();
         NodeList kids = parent.getChildNodes();
         for (int i = 0; i < kids.getLength(); i++) {
