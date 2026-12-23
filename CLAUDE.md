@@ -579,6 +579,49 @@ Rules that fail silently or worse if broken (each found by the spike):
   engine holds four connections to one loopback namespace. Each reply must come back exactly once with the id its
   request went out with, and the one the processor never answers must time out.
 
+## The credential service (RUMI-644)
+
+A service type, `credential` (one per app; state-replicated, one partition), that SOURCES each user's connector
+credentials, stores them, and publishes them to the services that use them. Design and Girish's decisions:
+**`docs/design/credential-service.md`**. App Builder does only this; the app's login, users, roles and admin page are
+Sutra's (SUT-431), and so is carrying the user on the app's own messages.
+
+- **Connectors** (an external API or MCP server, NOT App Builder's `connector` service type): `add_credential_connector`
+  (`CredentialConnectorEditor`, REST `PUT /v1/credential-connectors/{id}`) writes the credential service's
+  `src/main/resources/credentials/<service>/connectors.json`, checked whole before anything is written. It never holds a
+  secret: an OAuth app's own client id and secret are NAMED (`clientIdEnv`/`clientSecretEnv`) and read from the service's
+  settings or environment when the app loads. Auth types: header, bearer, basic, none, oauth_client_credentials (Q2
+  recipe, SVS token style), oauth_user (PKCE), oauth_dcr (MCP discovery + registration).
+- **The API** is api.xml operations on the credential service, messages in ROE (`ServiceBuilder.CREDENTIAL_MESSAGES`):
+  `setCredential`, `deleteCredential`, `getCredentialStatus`, `startConnect`, `finishConnect`. A user is a long id. No
+  reply carries a secret. A request that needs a provider call is answered from a later transaction.
+- **Provider calls never run on the engine thread**: one worker thread per service, results injected as the private
+  `CredentialCallResult`, applied only to the credential VERSION they were made for. Ported from N5 Cloud accounts'
+  connector code (port map in team memory): `ProviderHttps` is accounts' `PublicHttps` (https only, every resolved
+  address public, connect to the checked address with SNI and hostname verification, no redirects, 256 KB, 30 s);
+  `OAuthClient` the token calls; `McpSignIn` discovery and registration. `CREDENTIAL_ALLOW_LOCAL` (test profile only) lets
+  http on loopback through for stubs.
+- **Soft state** (Girish): every credential is published on `credentials-<connector>` (BestEffort) on the
+  `<app>-credentials` bus every 30 s, at once on a change, as a revocation on a delete or a failed renewal, with an age
+  limit (3 intervals, never past the token's expiry). Headers travel as `Name: value` lines (values printable ASCII), so
+  a subscriber needs no JSON library. Tokens are renewed 5 min before expiry.
+- **Users of credentials**: `enable_credentials` (`CredentialUseEditor.useCredentials`) joins a service to each
+  connector's channel and writes `<service>.credentials.Credentials` (marker `// @credentials-cache`, in memory only) and
+  `onCredentialUpdate`. `Credentials.get(userId, connector)` is null until the next publish after a start or failover.
+- **Agents**: `set_agent_connections` (`AgentConnectionsEditor`, REST `PUT /v1/services/{agent}/connections`) writes
+  `agent/<agent>/connectors.txt` (REST: HTTP methods; MCP: tools or `*`) and enables the credentials. `AgentTurn` carries
+  the turn's `userId`; the agent's CONNECTOR adds that user's connections to the turn line it writes to the process, from
+  the in-memory cache, so **no Rumi message, and so no agent transaction log, carries a secret**. In the process an MCP
+  connection is an MCP server with the allowed tools, a REST one a `call_<connector>` tool limited to the allowed methods
+  and to paths under its own URL, with redirects never followed. Stub prompt: `connections:` (names only).
+- ⚠️ **On disk, secrets are in the credential service's store, transaction log and retained outbound messages**,
+  protected by disk encryption until the app key (RUMI-649). Never logged: errors carry a provider's error CODE and HTTP
+  status, never a body.
+- ⚠️ **Several services' jars share one classloader in-process**, so every per-service resource is under the service's
+  own name (`credentials/<service>/`, `agent/<agent>/`).
+- Gate: `CredentialTest` (own JVM): user 42's bearer token set through the gateway's client, held by the gateway as a
+  header, never in the status read, given to the assistant's turn by header NAME only, and dropped on delete.
+
 ## The REST service listens on loopback (RUMI-532)
 
 - **`127.0.0.1` by default**, for both the HTTP port (`rumi.appbuilder.rest.host`, env
@@ -637,10 +680,10 @@ Verified over the wire, not read off the source:
 
 | Primitive | Count | Notes |
 |---|---|---|
-| Tools | **69** | all 69 annotated |
-| — read-only | 31 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
-| — write, idempotent | 24 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
-| — destructive | 13 | `remove_`/`delete_`/`disable_` |
+| Tools | **77** | all 77 annotated |
+| — read-only | 34 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
+| — write, idempotent | 27 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
+| — destructive | 15 | `remove_`/`delete_`/`disable_` |
 | — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
 | Resources | **3** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593), `rumi-dev://guide/request-reply` (RUMI-643) |
 | Prompts | **0** | RUMI-524 |
