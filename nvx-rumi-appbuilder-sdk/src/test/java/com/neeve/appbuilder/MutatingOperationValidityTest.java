@@ -220,6 +220,15 @@ public class MutatingOperationValidityTest {
         ProjectValidity.assertProjectValid(appRoot);
     }
 
+    // --- a service's purpose (RUMI-642) ---------------------------------------
+
+    @Test
+    public void settingAServicesPurposeLeavesTheProjectValid() throws Exception {
+        TestAppFactory.addProcessor(appRoot, "order-processor");
+        valid(ServicePurposeEditor.setPurpose(appRoot, "order-processor", "Takes orders.", false));
+        ProjectValidity.assertProjectValid(appRoot);
+    }
+
     // --- async request-reply between services (RUMI-666) ------------------
 
     @Test
