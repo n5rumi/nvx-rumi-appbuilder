@@ -659,13 +659,18 @@ public final class RequestReplyEditor {
         String calls = "RequestReply.of(_engine, _messageSender)";
         List<String> imports = List.of(plan.servicePackage + ".requests.RequestReply");
         boolean changed = false;
+        // an agent's engine asks (RUMI-642) are answered by its generated Main, which records the reply with the turn
+        boolean agent = AppIntrospector.resolveServiceType(appRoot, plan.requesterKebab) == ServiceBuilder.ServiceType.AGENT;
         for (String[] handler : plan.replyHandlers) {
             changed |= addHandler(appRoot, plan.requesterKebab, handler[0], handler[1],
-                "if (" + calls + ".onReply(message.getRequestId())) {\n"
-                + "    // The reply to a " + handler[2] + " request this service sent to " + plan.targetKebab
-                + ": find the context you\n"
-                + "    // stored for it by message.getRequestId(), act on it, and remove it.\n"
-                + "}", imports, dryRun, cs);
+                agent
+                ? "// The reply to an ask_engine of one of this agent's turns: recorded with the turn and passed to the tool call.\n"
+                  + "answerEngineReply(message, repository);"
+                : "if (" + calls + ".onReply(message.getRequestId())) {\n"
+                  + "    // The reply to a " + handler[2] + " request this service sent to " + plan.targetKebab
+                  + ": find the context you\n"
+                  + "    // stored for it by message.getRequestId(), act on it, and remove it.\n"
+                  + "}", agent ? List.of() : imports, dryRun, cs);
         }
         if (plan.timeoutHandler != null) {
             changed |= addHandler(appRoot, plan.requesterKebab, plan.timeoutHandler, plan.roeNamespace + "." + TIMEOUT_MESSAGE,

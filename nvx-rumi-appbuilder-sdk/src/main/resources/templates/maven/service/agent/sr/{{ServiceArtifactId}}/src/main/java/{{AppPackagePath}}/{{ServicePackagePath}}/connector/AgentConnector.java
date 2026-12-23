@@ -32,7 +32,11 @@ import com.neeve.sma.SmaPermanentException;
 import com.neeve.sma.spi.connector.Connector;
 import com.neeve.trace.Tracer;
 
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentAskEngine;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentAskPeer;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentDescribeEngine;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentListEngines;
+import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentSendEngine;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentListPeers;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentPeerAnswer;
 import {{AppPackageName}}.{{ServicePackageName}}.messages.AgentProcessEvent;
@@ -409,6 +413,41 @@ public class AgentConnector implements Connector {
             ask.setPrompt(event.path("prompt").asText(""));
             ask.setAckId(event.path("ackId").asLong());
             callback.processInbound(ask, 0L, 0L, 0L, null);
+        }
+        // RUMI-642: a turn's engine tools
+        else if ("engines".equals(event.path("op").asText())) {
+            final AgentListEngines list = AgentListEngines.create();
+            list.setSessionId(event.path("sessionId").asText());
+            list.setAckId(event.path("ackId").asLong());
+            callback.processInbound(list, 0L, 0L, 0L, null);
+        }
+        else if ("engine".equals(event.path("op").asText())) {
+            final AgentDescribeEngine describe = AgentDescribeEngine.create();
+            describe.setSessionId(event.path("sessionId").asText());
+            describe.setEngine(event.path("engine").asText());
+            describe.setAckId(event.path("ackId").asLong());
+            callback.processInbound(describe, 0L, 0L, 0L, null);
+        }
+        else if ("engine_ask".equals(event.path("op").asText())) {
+            final AgentAskEngine ask = AgentAskEngine.create();
+            ask.setSessionId(event.path("sessionId").asText());
+            ask.setTurnId(event.path("turnId").asText());
+            ask.setAskId(event.path("askId").asText());
+            ask.setEngine(event.path("engine").asText());
+            ask.setMessageName(event.path("message").asText());
+            ask.setJson(event.path("json").asText("{}"));
+            ask.setAckId(event.path("ackId").asLong());
+            callback.processInbound(ask, 0L, 0L, 0L, null);
+        }
+        else if ("engine_send".equals(event.path("op").asText())) {
+            final AgentSendEngine send = AgentSendEngine.create();
+            send.setSessionId(event.path("sessionId").asText());
+            send.setTurnId(event.path("turnId").asText());
+            send.setEngine(event.path("engine").asText());
+            send.setMessageName(event.path("message").asText());
+            send.setJson(event.path("json").asText("{}"));
+            send.setAckId(event.path("ackId").asLong());
+            callback.processInbound(send, 0L, 0L, 0L, null);
         }
         else {
             final String sessionId = event.path("sessionId").asText();

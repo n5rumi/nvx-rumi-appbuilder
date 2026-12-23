@@ -192,6 +192,7 @@ import com.neeve.appbuilder.AgentEditor;
 import com.neeve.appbuilder.ApiOperationEditor;
 import com.neeve.appbuilder.AppIntrospector;
 import com.neeve.appbuilder.ConnectorEditor;
+import com.neeve.appbuilder.EngineAccessEditor;
 import com.neeve.appbuilder.EntityEditor;
 import com.neeve.appbuilder.FieldEditor;
 import com.neeve.appbuilder.JavaSourceEditor;
@@ -200,6 +201,7 @@ import com.neeve.appbuilder.RequestReplyEditor;
 import com.neeve.appbuilder.RestEndpointEditor;
 import com.neeve.appbuilder.ServiceBuilder.ServiceHAModel;
 import com.neeve.appbuilder.ServiceClientEditor;
+import com.neeve.appbuilder.ServicePurposeEditor;
 import com.neeve.appbuilder.model.FieldDef;
 import com.neeve.appbuilder.test.TestAppFactory;
 import java.nio.charset.StandardCharsets;
@@ -311,6 +313,24 @@ public class Build {
           + "    final AgentCalls.Event none = calls.ask(\"nobody\", java.util.UUID.randomUUID().toString(), \"hello\", 2000);\n"
           + "    return Response.ok(big.getKind() + \" \" + big.getText().length() + \" \" + big.isComplete()\n"
           + "                       + \" | \" + none.getKind()).build();\n"
+          + "} catch (InterruptedException interrupted) {\n"
+          + "    Thread.currentThread().interrupt();\n"
+          + "    return Response.serverError().build();\n"
+          + "}",
+            List.of("com.example.demo.gateway.agents.AgentCalls"), false);
+
+        // RUMI-642: the assistant may ask the processor's lookupOrder (an engine: a service with no agent in it). Its
+        // build copies the processor's purpose and api.xml; a turn's ask_engine sends the request over request-reply,
+        // with the turn's user filled in, and the processor's sendReply comes back to the tool call. AgentCallerTest asks
+        // it through the gateway, with the stub's "engine:" prompt standing in for the model.
+        ServicePurposeEditor.setPurpose(app, "order-processor", "Looks up orders by id.", false);
+        EngineAccessEditor.setAllowedEngines(app, "assistant", Map.of("order-processor", List.of("LookupOrderRequest")), false);
+        RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/agent-engine",
+            "final AgentCalls calls = AgentCalls.of(_engineProvider.getEngine());\n"
+          + "try {\n"
+          + "    final AgentCalls.Event asked = calls.ask(\"assistant\", java.util.UUID.randomUUID().toString(),\n"
+          + "        \"engine:order-processor:LookupOrderRequest:{\\\"orderId\\\":\\\"o7\\\",\\\"verbose\\\":true}\", 42L, 30000);\n"
+          + "    return Response.ok(asked.getKind() + \" \" + asked.getText()).build();\n"
           + "} catch (InterruptedException interrupted) {\n"
           + "    Thread.currentThread().interrupt();\n"
           + "    return Response.serverError().build();\n"

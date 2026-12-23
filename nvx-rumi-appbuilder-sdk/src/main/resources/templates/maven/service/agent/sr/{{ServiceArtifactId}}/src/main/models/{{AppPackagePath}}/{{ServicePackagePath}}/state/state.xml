@@ -17,6 +17,9 @@
             <!-- True once the connector has given up on the agent process (it kept dying): requests are refused until
                  a new agent process starts, on this member or on a new primary. -->
             <field name="processFailed" type="Boolean" id="5"/>
+            <!-- RUMI-642: what this agent's turns asked or sent engines, keyed by request number, with any reply. Kept for
+                 the turn's life, so a turn re-driven after a failover reuses a reply instead of asking again. -->
+            <field name="engineAsks" type="EngineAsks" id="6"/>
         </entity>
         <!-- One per conversation. The session id IS the Agent SDK's session id. -->
         <entity name="AgentSession" id="2">
@@ -61,6 +64,20 @@
             <field name="peer" type="String" id="4"/>
             <field name="peerSessionId" type="String" id="5"/>
         </entity>
+        <!-- RUMI-642: one ask or one-way send to an engine, by a turn's ask_engine or send_engine tool. A re-driven turn's
+             same ask (same message and payload) gets the recorded reply, or is re-sent with the same request number. -->
+        <entity name="EngineAsk" id="10">
+            <field name="askId" type="String" id="1"/>
+            <field name="sessionId" type="String" id="2"/>
+            <field name="turnId" type="String" id="3"/>
+            <field name="engine" type="String" id="4"/>
+            <field name="messageName" type="String" id="5"/>
+            <field name="payloadHash" type="String" id="6"/>
+            <field name="oneWay" type="Boolean" id="7"/>
+            <field name="replied" type="Boolean" id="8"/>
+            <field name="reply" type="String" id="9"/>
+            <field name="requestNumber" type="Long" id="10"/>
+        </entity>
         <!-- One piece of one transcript entry (a JSON line of the Agent SDK's transcript). An entry longer than
              one Rumi string spans several parts: each but its last has more = true. -->
         <entity name="TranscriptPart" id="6">
@@ -78,5 +95,6 @@
              share one id space. -->
         <collection name="AgentTranscript" is="LongMap" contains="TranscriptPart" id="7"/>
         <collection name="AgentAsks" is="StringMap" contains="AgentAsk" id="9"/>
+        <collection name="EngineAsks" is="LongMap" contains="EngineAsk" id="11"/>
     </collections>
 </model>
