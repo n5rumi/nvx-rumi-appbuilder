@@ -504,6 +504,53 @@ Rules that fail silently if broken:
   kills the gate's own process tree. It used to send one SIGTERM and exit, leaving the runner JVM, and
   the Maven process under it, running after a failed gate.
 
+## Async request-reply between services (RUMI-666)
+
+`enable_request_reply_with` (`RequestReplyEditor`, REST `POST /v1/services/{svc}/request-reply-targets`) prepares ANY
+service, an agent included, to send requests to another service and get the replies **without blocking**, with Rumi's
+own request-reply. It is the service-to-service counterpart of `add_service_client` (a webservice's BLOCKING client
+for its HTTP threads), and a separate operation on purpose: it adds no client (Girish, 2026-12-23). Undo with
+`disable_request_reply_with`; `list_request_reply_targets` lists a requester's targets. The mechanism was proven on
+4.0.669 before it was built (RUMI-642's spike, details on that ticket).
+
+What it writes, for a requester and a target:
+- **A bus `<requester>-to-<target>`**, named so it reads in the Rumi Monitor, at the target's client bus address plus
+  `sma_metadata_version=3` (`REQUEST_REPLY_BUS_DESCRIPTOR` per profile, derived from `REST_CLIENT_BUS_DESCRIPTOR`;
+  on Solace also `use_default_queue_name_as_default_client_id=true`). `requests`: id 1, Guaranteed, keyed by the
+  target's ENGINE name, listed `join="false"`. `responses`: id 2, Guaranteed, key `${clientId}`, joined with the
+  filter `clientId=<requester engine name>`. The target's `<engine>_client_bus` is declared when missing
+  (`ServiceClientEditor.ensureClientBus`, shared with service clients).
+- **`<service>.requests.RequestReply`** (once per requester, marker `// @request-reply-support`, never rewritten):
+  request ids from the engine's clock at first use then counting up (unique across restarts; an event-sourced backup
+  replays the same clock), `setRequestId` + `setRequestorIdAsRaw(<engine name>)`, `sendMessage(bus, "requests", req)`,
+  a scheduled `RequestReplyTimeout`, and `onReply`/`onTimeout` that drop a repeat.
+- **`<service>.requests.<Target>Requests`** (marker `// @request-reply target=<engine> bus=<bus>`): a method per api.xml
+  operation with a response, `op(request, timeoutMillis)` and `op(request, requestId, timeoutMillis)` (a re-sent
+  request reuses its id, so an idempotent target can tell).
+- **Handlers in Main**: `on<Reply>` per operation (skipped when Main already handles that type) and
+  `onRequestReplyTimeout`; the shared ROE message `RequestReplyTimeout` (bus, targetEngine, operation,
+  `forRequest`, timeoutMillis; never `requestId`, which is reserved).
+
+Rules that fail silently or worse if broken (each found by the spike):
+- ⚠️ **Without metadata version 3 the TARGET engine stops** at its first `sendReply` ("not a request message"), and on
+  Solace the queued request keeps stopping it on every start. A poison-message bug in core; Girish decides whether to file.
+- ⚠️ **Keyed with the bare service name, a request reaches no one and nothing is logged** on either side (RUMI-458's
+  warning lives only in the client library). So every request has a timeout, and its WARNING names the bus, the key
+  and the engine expected; the gate requires that line.
+- ⚠️ **Send with `sendMessage(bus, "requests", msg)`, never `sendMessageThroughBus`**, which uses the bus's default,
+  type-routed channel.
+- **The requester's client id is its ENGINE name**, stable across failover: a reply to the old primary's request matches
+  the new primary's filter. A Guaranteed responses channel holds replies while the requester is down, on loopback too
+  (Girish). The new primary then re-sends its in-doubt requests and stops on RUMI-584 (open).
+- **Operation messages must be in ROE**: a requester builds against ROE, not the target's own model (`add_operation`
+  already enforces it; the editor guards hand-edited api.xml). **A partitioned requester or target is refused.**
+- **The app keeps its context in its own state, keyed by request id, in the same transaction as the send**; the
+  generated classes keep nothing a failover needs. Removing a target is refused while a requester calls it;
+  removing a requester takes its buses (`ServiceRemover`).
+- Gate: `verify-generated-app.sh` builds a `request-reply` app in both modes; `RequestReplyTest` (own JVM) has the
+  caller send three requests from one handler: two replies must come back with the ids they went out with, and the
+  one the processor never answers must time out.
+
 ## The REST service listens on loopback (RUMI-532)
 
 - **`127.0.0.1` by default**, for both the HTTP port (`rumi.appbuilder.rest.host`, env
@@ -562,10 +609,10 @@ Verified over the wire, not read off the source:
 
 | Primitive | Count | Notes |
 |---|---|---|
-| Tools | **62** | all 62 annotated |
-| — read-only | 28 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
-| — write, idempotent | 21 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_` |
-| — destructive | 12 | `remove_`/`delete_` |
+| Tools | **65** | all 65 annotated |
+| — read-only | 29 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
+| — write, idempotent | 22 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
+| — destructive | 13 | `remove_`/`delete_`/`disable_` |
 | — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
 | Resources | **2** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593) |
 | Prompts | **0** | RUMI-524 |

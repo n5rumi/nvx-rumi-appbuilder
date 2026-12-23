@@ -190,11 +190,13 @@ info "Preparing the scaffolding driver"
 cat > "${WORK_DIR}/Build.java" <<'EOF'
 import com.neeve.appbuilder.AgentEditor;
 import com.neeve.appbuilder.ApiOperationEditor;
+import com.neeve.appbuilder.AppIntrospector;
 import com.neeve.appbuilder.ConnectorEditor;
 import com.neeve.appbuilder.EntityEditor;
 import com.neeve.appbuilder.FieldEditor;
 import com.neeve.appbuilder.JavaSourceEditor;
 import com.neeve.appbuilder.MessageEditor;
+import com.neeve.appbuilder.RequestReplyEditor;
 import com.neeve.appbuilder.RestEndpointEditor;
 import com.neeve.appbuilder.ServiceBuilder.ServiceHAModel;
 import com.neeve.appbuilder.ServiceClientEditor;
@@ -211,7 +213,7 @@ import java.util.Map;
  * Scaffolds the system the release is verified against. Uses only builder
  * operations, so what runs is what a user would get.
  *
- * <p>args: <parentDir> <rumiVersion> <includeSamples> [webservice-only | event-sourcing]. The services are added
+ * <p>args: <parentDir> <rumiVersion> <includeSamples> [webservice-only | event-sourcing | request-reply]. The services are added
  * with no per-service sample setting on purpose: the mode is recorded in the
  * app's .rumi and inherited, and that inheritance is itself part of what this
  * gate proves.
@@ -241,6 +243,13 @@ public class Build {
         // RUMI-597: an event-sourced app. EventSourcingTest runs the ledger as a primary and a backup.
         if (args.length > 3 && args[3].equals("event-sourcing")) {
             buildEventSourced(app, includeSamples);
+            System.out.println(app);
+            return;
+        }
+
+        // RUMI-666: one service sending requests to another without blocking, through enable_request_reply_with.
+        if (args.length > 3 && args[3].equals("request-reply")) {
+            buildRequestReply(app);
             System.out.println(app);
             return;
         }
@@ -341,6 +350,61 @@ public class Build {
      * webservice calls it through its client. With samples, the webservice also exposes both sample echoes: its own,
      * by injection, and the processor's, through the client; each counts in plain Java state.
      */
+    /**
+     * RUMI-666: the caller sends lookupOrder requests to the processor from a handler, through the class
+     * enable_request_reply_with generated; the processor answers with sendReply, except for "silent", which it never
+     * answers so that the request times out. The generated reply and timeout handlers are filled in with
+     * update_handler, as a developer would, and record what they see in a class of the app's own that
+     * RequestReplyTest reads.
+     */
+    static void buildRequestReply(Path app) throws Exception {
+        TestAppFactory.addProcessor(app, "order-processor");
+        TestAppFactory.addProcessor(app, "caller");
+        MessageEditor.addMessage(app, "order-processor", FieldEditor.ModelScope.ROE_MESSAGES,
+            "LookupOrderRequest", List.of(new FieldDef("orderId", "String", Map.of())), false);
+        MessageEditor.addMessage(app, "order-processor", FieldEditor.ModelScope.ROE_MESSAGES,
+            "LookupOrderReply", List.of(new FieldDef("orderId", "String", Map.of()),
+                                        new FieldDef("status", "String", Map.of())), false);
+        ApiOperationEditor.addOperation(app, "order-processor", "lookupOrder",
+            "LookupOrderRequest", "LookupOrderReply", false);
+        JavaSourceEditor.addHandler(app, "order-processor", "onLookupOrderRequest", "LookupOrderRequest",
+            "if (!\"silent\".equals(message.getOrderId())) {\n"
+          + "    final com.example.demo.roe.LookupOrderReply reply = com.example.demo.roe.LookupOrderReply.create();\n"
+          + "    reply.setOrderId(message.getOrderId());\n"
+          + "    reply.setStatus(\"FOUND\");\n"
+          + "    _messageSender.sendReply(message, reply);\n"
+          + "}", false);
+        MessageEditor.addMessage(app, "caller", FieldEditor.ModelScope.ROE_MESSAGES,
+            "StartLookups", List.of(new FieldDef("orderIds", "String", Map.of())), false);
+
+        RequestReplyEditor.enableRequestReplyWith(app, "caller", "order-processor", false);
+
+        JavaSourceEditor.addHandler(app, "caller", "onStartLookups", "StartLookups",
+            "for (final String orderId : message.getOrderIds().split(\",\")) {\n"
+          + "    final com.example.demo.roe.LookupOrderRequest request = com.example.demo.roe.LookupOrderRequest.create();\n"
+          + "    request.setOrderId(orderId);\n"
+          + "    final long requestId = OrderProcessorRequests.of(_engine, _messageSender).lookupOrder(request, 3000);\n"
+          + "    RequestLog.record(\"sent \" + orderId + \" \" + requestId);\n"
+          + "}", List.of("com.example.demo.caller.requests.OrderProcessorRequests"), false);
+        JavaSourceEditor.updateHandler(app, "caller", "onLookupOrderReply",
+            "if (OrderProcessorRequests.of(_engine, _messageSender).onReply(message.getRequestId())) {\n"
+          + "    RequestLog.record(\"reply \" + message.getOrderId() + \" \" + message.getRequestId() + \" \" + message.getStatus());\n"
+          + "}", false);
+        JavaSourceEditor.updateHandler(app, "caller", "onRequestReplyTimeout",
+            "if (RequestReply.of(_engine, _messageSender).onTimeout(message)) {\n"
+          + "    RequestLog.record(\"timeout \" + message.getForRequest() + \" \" + message.getOperation());\n"
+          + "}", false);
+        Files.writeString(AppIntrospector.resolveMainJavaFile(app, "caller").getParent().resolve("RequestLog.java"),
+            "package com.example.demo.caller;\n\n"
+          + "/** What the caller's handlers saw, for RequestReplyTest. */\n"
+          + "public final class RequestLog {\n"
+          + "    public static final java.util.List<String> EVENTS = new java.util.concurrent.CopyOnWriteArrayList<String>();\n\n"
+          + "    public static void record(final String event) {\n"
+          + "        EVENTS.add(event);\n"
+          + "    }\n"
+          + "}\n");
+    }
+
     static void buildEventSourced(Path app, boolean includeSamples) throws Exception {
         TestAppFactory.addProcessor(app, "ledger", ServiceHAModel.EVENT_SOURCING, true, 1);
         TestAppFactory.addWebservice(app, "gateway", ServiceHAModel.EVENT_SOURCING, false);
@@ -961,6 +1025,53 @@ for mode in ${MODES:-samples bare}; do
     case "${mode}" in
         samples) verify_event_sourcing samples true ;;
         bare)    verify_event_sourcing bare    false ;;
+    esac
+done
+
+# ---- RUMI-666: async request-reply between two services, in both modes -------
+# enable_request_reply_with writes a bus, a generated class and handlers that must all agree with what Rumi's own
+# request-reply needs: metadata version 3 (without it the TARGET engine stops at its first sendReply), requests keyed
+# by the target's ENGINE name (the bare name reaches no one and logs nothing) and replies filtered to the requester.
+# RequestReplyTest injects a trigger into the caller, whose handler sends three requests without blocking; two
+# replies must arrive at the generated reply handler with the request ids they were sent with, and the request the
+# processor never answers must time out. Its own JVM (RUMI-460).
+verify_request_reply() {
+    local label="request-reply-$1"
+    local include_samples="$2"
+    local out_dir="${WORK_DIR}/out-${label}"
+    info "[${label}] Scaffolding two services with request-reply between them"
+    mkdir -p "${out_dir}"
+    local app
+    app="$("${JAVA_HOME}/bin/java" -cp "${CP}:${WORK_DIR}" Build \
+        "${out_dir}" "${RUMI_VERSION}" "${include_samples}" request-reply | tail -1)"
+    [[ -d "${app}" ]] || fail "[${label}] Scaffolding did not produce an app at '${app}'"
+    local test_dir="${app}/test-demo-system/src/test/java/com/example/demo"
+    mkdir -p "${test_dir}"
+    cp "${EXAMPLES}/RequestReplyTest.java" "${test_dir}/" || fail "[${label}] Could not stage RequestReplyTest"
+    info "[${label}] Building and running the request-reply exchange"
+    if ! (cd "${app}" && "${MVN}" test -Dtest=RequestReplyTest -Dsurefire.failIfNoSpecifiedTests=false \
+            2>&1 | tee "${out_dir}/RequestReplyTest.log"); then
+        report_test_failure "${app}" "${label}" "${out_dir}/RequestReplyTest.log"
+        echo >&2
+        echo "!! [${label}] RequestReplyTest failed: see ${out_dir}/RequestReplyTest.log" >&2
+        echo "!! Inspect the app at: ${app}" >&2
+        exit 1
+    fi
+    grep -qE "Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0, .* in com\.example\.demo\.RequestReplyTest[[:space:]]*\$" \
+            <(strip_ansi "${out_dir}/RequestReplyTest.log") \
+        || { report_test_failure "${app}" "${label}" "${out_dir}/RequestReplyTest.log"
+             fail "[${label}] RequestReplyTest did not run and pass; see ${out_dir}/RequestReplyTest.log"; }
+    # the timeout's WARNING says where the request went, so a mis-keyed request is never silent
+    grep -qF "channel 'requests', key 'demo-order-processor-1'" <(strip_ansi "${out_dir}/RequestReplyTest.log") \
+        || { report_test_failure "${app}" "${label}" "${out_dir}/RequestReplyTest.log"
+             fail "[${label}] The timed-out request logged no WARNING naming its bus and key (RUMI-666)"; }
+    info "[${label}] Requests sent without blocking, replies and a timeout came back"
+}
+
+for mode in ${MODES:-samples bare}; do
+    case "${mode}" in
+        samples) verify_request_reply samples true ;;
+        bare)    verify_request_reply bare    false ;;
     esac
 done
 
