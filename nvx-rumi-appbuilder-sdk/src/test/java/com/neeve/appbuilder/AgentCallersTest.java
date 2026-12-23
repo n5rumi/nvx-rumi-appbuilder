@@ -156,9 +156,19 @@ public class AgentCallersTest {
         assertFalse("the partitioned service is not enabled", read(config).contains("name=\"ledger-to-assistant\""));
         assertFalse(Files.exists(main("ledger").getParent().resolve("agents/AgentCalls.java")));
         assertTrue(builder.getOtherServicesChanged().getReason(), builder.getOtherServicesChanged().getReason().contains("several partitions"));
-        // and a partitioned service added later is created, calling no agent
-        TestAppFactory.addProcessor(app, "journal", ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 2);
+        // and a partitioned service added later is created, calling no agent, and the report says why
+        final ServiceBuilder journal = new ServiceBuilder().createService(params("journal", ServiceBuilder.ServiceType.PROCESSOR, 2));
         assertFalse(read(config).contains("name=\"journal-to-assistant\""));
+        assertTrue(journal.getOtherServicesChanged().isNoop());
+        assertTrue(journal.getOtherServicesChanged().getReason(), journal.getOtherServicesChanged().getReason().contains("several partitions"));
+    }
+
+    @Test
+    public void anAgentWhoseOnlyOtherServicesArePartitionedSaysSoThoughNothingChanged() throws Exception {
+        TestAppFactory.addProcessor(app, "ledger", ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 2);
+        final ServiceBuilder builder = new ServiceBuilder().createService(params("assistant", ServiceBuilder.ServiceType.AGENT));
+        assertTrue(builder.getOtherServicesChanged().isNoop());
+        assertTrue(builder.getOtherServicesChanged().getReason(), builder.getOtherServicesChanged().getReason().contains("Left out: service 'ledger'"));
     }
 
     @Test
@@ -265,8 +275,12 @@ public class AgentCallersTest {
     }
 
     private ServiceBuilder.ServiceParams params(String name, ServiceBuilder.ServiceType type) throws Exception {
+        return params(name, type, 1);
+    }
+
+    private ServiceBuilder.ServiceParams params(String name, ServiceBuilder.ServiceType type, int partitions) throws Exception {
         return new ServiceBuilder.ServiceParams(app.toString(), name, type,
-            type == ServiceBuilder.ServiceType.DRIVER ? null : ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 1);
+            type == ServiceBuilder.ServiceType.DRIVER ? null : ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, partitions);
     }
 
     private void assertJoined(String service, String agent) throws Exception {

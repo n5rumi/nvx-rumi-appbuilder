@@ -637,12 +637,12 @@ Verified over the wire, not read off the source:
 
 | Primitive | Count | Notes |
 |---|---|---|
-| Tools | **65** | all 65 annotated |
-| — read-only | 29 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
-| — write, idempotent | 22 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
+| Tools | **69** | all 69 annotated |
+| — read-only | 31 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
+| — write, idempotent | 24 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
 | — destructive | 13 | `remove_`/`delete_`/`disable_` |
 | — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
-| Resources | **2** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593) |
+| Resources | **3** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593), `rumi-dev://guide/request-reply` (RUMI-643) |
 | Prompts | **0** | RUMI-524 |
 
 - **Annotations are derived from the tool NAME**, in `_annotations_for`, not
@@ -675,6 +675,10 @@ Verified over the wire, not read off the source:
   "what it does not cover" section is why the agent stopped hunting for a
   static-asset tool and wrote the page itself. A guide that lists only
   capabilities sends the model looking for commands that do not exist.
+- **`rumi-dev://guide/request-reply` (RUMI-643)** is the one place that says which of the six request-reply kinds to
+  use (own engine, webservice client, `enable_request_reply_with`, calling an agent, `ask_engine`, `ask_peer`). The
+  tools that start request-reply point to it. `test_request_reply_guide.py` fails if it names a tool that does not
+  exist, or a generated method the snippets do not have; keep both true when either side changes.
 - **Serve a browser page from a JAX-RS resource at `@Path("/")`**, leaving the
   scaffolded `HttpServer.java` byte-identical. The guide's own advice to add a
   static-content registration is worse: rewriting `HttpServer` is how the
@@ -862,8 +866,9 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
     an agent requester. It is recorded with the turn and passed to the tool call as a peer answer.
   - **Re-drive:** a re-driven turn's same ask (same message and payload hash) gets the recorded reply, or is re-sent
     with the same request number. `send_engine` goes out at most once per turn.
-  - **Timeouts and caps:** timeouts are ask_peer's. Replies and descriptions are capped at 30 000 characters (one Rumi
-    string).
+  - **Timeouts and caps:** timeouts are ask_peer's. Replies and descriptions are capped at 30 000 BYTES of UTF-8
+    (`clipUtf8`, never inside a character; a Rumi string holds 32767 bytes, and 30 000 characters of non-Latin text is
+    far more). `list_engines` drops whole entries instead, so what the process reads stays JSON.
   - ⚠️ **`message` is a RESERVED field name**: use `messageName`.
   - The gate's `AgentCallerTest` asks the assistant to run `engine:order-processor:LookupOrderRequest:{...}` for user 42.
 - **Peers (RUMI-560):** `list_peers` / `ask_peer` are in-process SDK MCP tools. An ask is an ordinary
@@ -901,7 +906,7 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   null" (the gate caught it). **What the joins change is REPORTED (RUMI-594):**
   `ServiceBuilder.getOtherServicesChanged()` (the most recent `createService` call; absolute paths; a noop when nothing
   else changed), REST `add_service`'s `otherServicesChanged` (the service's fields stay at the top level through
-  `@JsonUnwrapped`; absent when null; a service that cannot be read back is an error, never `{}`), passed through by the
+  `@JsonUnwrapped`; absent for a noop, UNLESS its reason names what was `Left out:` (RUMI-642, review of #65); a service that cannot be read back is an error, never `{}`), passed through by the
   Dev MCP. ⚠️ The CLI does NOT print it yet: `rumi dev service add` discards the builder; n5-rumi-cli-developer
   adds it at the 1.0.33 pin. Only adding an agent
   changes OTHER services; a service added later changes only itself. ⚠️ A webservice sends THROUGH THE ENGINE (`ask` injects; `onAgentRequest` forwards) never from

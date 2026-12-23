@@ -537,15 +537,26 @@ public class ServiceBuilder {
 
     /** Each file once (every handler re-records its Main.java, every join config.xml); a noop when there are none. */
     static ChangeSet otherServicesChangedFrom(ChangeSet joined, String reason) {
+        return otherServicesChangedFrom(joined, reason, List.of());
+    }
+
+    /**
+     * As above, naming what was left out (RUMI-642: partitioned services, agents from an earlier App Builder). The
+     * reason says so even when nothing else changed, so a caller printing it learns why (n5-rumi-cli-developer).
+     * ⚠️ The literal {@code "Left out:"} is a contract: {@code rumi dev service add} prints the reason whenever it
+     * contains it, noop or not (RUMI-669). Do not reword it.
+     */
+    static ChangeSet otherServicesChangedFrom(ChangeSet joined, String reason, List<String> leftOut) {
+        final String left = leftOut.isEmpty() ? "" : ". Left out: " + String.join("; ", leftOut);
         final java.util.LinkedHashSet<Path> created = new java.util.LinkedHashSet<Path>(joined.getFilesCreated());
         final java.util.LinkedHashSet<Path> modified = new java.util.LinkedHashSet<Path>();
         for (Path p : joined.getFilesModified()) {
             if (!created.contains(p)) modified.add(p);
         }
         return created.isEmpty() && modified.isEmpty()
-            ? ChangeSet.noop("no other service was changed")
+            ? ChangeSet.noop("no other service was changed" + left)
             : ChangeSet.builder().filesCreated(new ArrayList<Path>(created)).filesModified(new ArrayList<Path>(modified))
-                .reason(reason).applied(true).build();
+                .reason(reason + left).applied(true).build();
     }
 
     static void addSharedAgentMessages(Path appRoot, String serviceName) throws IOException {
@@ -690,8 +701,7 @@ public class ServiceBuilder {
             for (Path f : all.getFilesModified()) if (!f.toAbsolutePath().normalize().startsWith(ownModule)) others.addModified(f);
             otherServicesChanged = otherServicesChangedFrom(others.build(), "every service in the app was enabled for request-reply with "
                 + params.getServiceName() + " so it can call it (RUMI-642): handlers and generated classes in each service, an"
-                + " agents/AgentCalls.java for each that is not an agent, config.xml"
-                + (skipped.isEmpty() ? "" : ". Left out: " + String.join("; ", skipped)));
+                + " agents/AgentCalls.java for each that is not an agent, config.xml", skipped);
         }
         else if (AgentCallers.appHasAgent(appRoot, null)) {
             // the shared messages first: an app whose agent predates AgentCallTimeout lacks it, and the generated
@@ -700,8 +710,7 @@ public class ServiceBuilder {
             // only the new service's own files and its own template in config.xml: nothing of another service changes
             final List<String> skipped = AgentCallers.join(appRoot, params.getServiceName(), false, joins);
             if (!skipped.isEmpty()) {
-                otherServicesChanged = ChangeSet.noop("no other service was changed. This service calls no agent it cannot reach: "
-                                                      + String.join("; ", skipped));
+                otherServicesChanged = otherServicesChangedFrom(ChangeSet.builder().build(), "", skipped);
             }
         }
 

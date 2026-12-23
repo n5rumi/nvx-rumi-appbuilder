@@ -114,7 +114,10 @@ public class Services extends AbstractResource {
             // would serialise as {} with a 200, and the caller would take the failure for success (review of #53).
             throw new IllegalStateException("service '" + req.getName() + "' was created but cannot be read back from " + root);
         }
-        return new AddServiceResult(service, others.isNoop() ? null : others);
+        // A noop is omitted, unless it names services left out (RUMI-642: partitioned ones, agents from an earlier App
+        // Builder): then nothing else changed, and the caller must still learn why (review of #65).
+        boolean leftOut = others.getReason() != null && others.getReason().contains("Left out:");
+        return new AddServiceResult(service, others.isNoop() && !leftOut ? null : others);
     }
 
     @GET

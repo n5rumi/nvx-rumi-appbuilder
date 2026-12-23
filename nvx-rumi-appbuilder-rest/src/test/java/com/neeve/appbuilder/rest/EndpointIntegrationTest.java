@@ -116,6 +116,18 @@ public class EndpointIntegrationTest {
     }
 
     @Test
+    public void addingAnAgentSaysWhichServicesWereLeftOutThoughNothingElseChanged() throws Exception {
+        // RUMI-642: a partitioned service cannot call agents yet; the add changes nothing else, and still says why
+        HttpResponse<String> ledger = post("/v1/services?app_root=" + enc(appRoot),
+            "{\"name\":\"ledger\",\"type\":\"processor\",\"clustered\":false,\"partitions\":2}");
+        assertEquals(ledger.body(), 200, ledger.statusCode());
+        HttpResponse<String> agent = post("/v1/services?app_root=" + enc(appRoot), "{\"name\":\"assistant\",\"type\":\"agent\"}");
+        assertEquals(agent.body(), 200, agent.statusCode());
+        assertTrue("the left-out reason reaches the caller: " + agent.body(),
+                   agent.body().contains("\"otherServicesChanged\"") && agent.body().contains("Left out: service 'ledger'"));
+    }
+
+    @Test
     public void addingTheFirstAgentReportsTheOtherServicesItChanged() throws Exception {
         // RUMI-594: a processor added first has nothing else to report; the agent added after joins it to the agents'
         // bus, and the add's response says which of the processor's files that changed.
