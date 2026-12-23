@@ -40,6 +40,7 @@ public final class AddServiceRequest {
     private final boolean clustered;
     private final Integer partitions;
     private final Boolean includeSamples;
+    private final String purpose;
 
     @JsonCreator
     public AddServiceRequest(@JsonProperty("name") String name,
@@ -47,13 +48,15 @@ public final class AddServiceRequest {
                              @JsonProperty("haModel") String haModel,
                              @JsonProperty("clustered") boolean clustered,
                              @JsonProperty("partitions") Integer partitions,
-                             @JsonProperty("includeSamples") Boolean includeSamples) {
+                             @JsonProperty("includeSamples") Boolean includeSamples,
+                             @JsonProperty("purpose") String purpose) {
         this.name = name;
         this.type = type;
         this.haModel = haModel;
         this.clustered = clustered;
         this.partitions = partitions;
         this.includeSamples = includeSamples;
+        this.purpose = purpose;
     }
 
     public ServiceBuilder.ServiceParams toSdk(String appRoot) throws java.io.IOException {
@@ -73,6 +76,9 @@ public final class AddServiceRequest {
     }
 
     public String getName() { return name; }
+
+    /** RUMI-642: what the service is for, a sentence or two; shown to agents allowed to call it. Optional. */
+    public String getPurpose() { return purpose; }
     public String getType() { return type; }
     public String getHaModel() { return haModel; }
     public boolean isClustered() { return clustered; }

@@ -60,19 +60,7 @@ public final class ServicePurposeEditor {
         if (!Files.isDirectory(module)) {
             throw new IllegalArgumentException("service '" + service + "' not found under " + appRoot);
         }
-        String text = purpose == null ? "" : purpose.trim();
-        if (text.length() > MAX_LENGTH) {
-            throw new IllegalArgumentException("a purpose is at most " + MAX_LENGTH + " characters (this one has "
-                + text.length() + "): say what the service is for in a sentence or two; what it does with each message"
-                + " comes from its api.xml and the ROE documentation, which agents read too");
-        }
-        if (text.contains("\n\n")) {
-            throw new IllegalArgumentException("a purpose is one paragraph: say what the service is for in a sentence or two");
-        }
-        if (SECRET.matcher(text).find()) {
-            throw new IllegalArgumentException("the purpose looks like it holds a secret (a key, a token or a password);"
-                + " it is shown to agents as written, so it must never hold one");
-        }
+        String text = check(purpose);
         Path file = module.resolve(FILE);
         String current = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8).trim() : "";
         ChangeSet result;
@@ -92,6 +80,27 @@ public final class ServicePurposeEditor {
                 + " and the ROE documentation of their messages.").applied(!dryRun).build();
         }
         return result;
+    }
+
+    /**
+     * The purpose as it would be stored (trimmed; empty for none), or a refusal: too long, more than one paragraph, or
+     * looking like it holds a secret. For callers that must refuse before anything is written (add_service).
+     */
+    public static String check(String purpose) {
+        String text = purpose == null ? "" : purpose.trim();
+        if (text.length() > MAX_LENGTH) {
+            throw new IllegalArgumentException("a purpose is at most " + MAX_LENGTH + " characters (this one has "
+                + text.length() + "): say what the service is for in a sentence or two; what it does with each message"
+                + " comes from its api.xml and the ROE documentation, which agents read too");
+        }
+        if (text.contains("\n\n")) {
+            throw new IllegalArgumentException("a purpose is one paragraph: say what the service is for in a sentence or two");
+        }
+        if (SECRET.matcher(text).find()) {
+            throw new IllegalArgumentException("the purpose looks like it holds a secret (a key, a token or a password);"
+                + " it is shown to agents as written, so it must never hold one");
+        }
+        return text;
     }
 
     /** {@code service}'s purpose, or null when it has none. */

@@ -45,6 +45,8 @@ EXPECTED_TOOLS: set[str] = {
     "add_service_client",
     "remove_service_client",
     "list_request_reply_targets",
+    "get_service_purpose",
+    "set_service_purpose",
     "enable_request_reply_with",
     "disable_request_reply_with",
     "remove_connector",

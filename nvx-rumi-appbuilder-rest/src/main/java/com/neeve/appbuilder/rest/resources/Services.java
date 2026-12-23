@@ -100,7 +100,12 @@ public class Services extends AbstractResource {
             throw new IllegalArgumentException("service type is required (processor|driver|connector|webservice|agent)");
         }
         ServiceBuilder.ServiceParams params = req.toSdk(root.toString());
+        // RUMI-642: refused before anything is written, like every other check of the request
+        String purpose = com.neeve.appbuilder.ServicePurposeEditor.check(req.getPurpose());
         ServiceBuilder builder = new ServiceBuilder().createService(params);
+        if (!purpose.isEmpty()) {
+            com.neeve.appbuilder.ServicePurposeEditor.setPurpose(root, req.getName(), purpose, false);
+        }
         ChangeSet others = builder.getOtherServicesChanged();
         // RUMI-594: in an app with an agent, adding the first agent changes every other service: say so.
         ServiceInfo service = ServiceIntrospector.getService(root, req.getName());
@@ -110,6 +115,31 @@ public class Services extends AbstractResource {
             throw new IllegalStateException("service '" + req.getName() + "' was created but cannot be read back from " + root);
         }
         return new AddServiceResult(service, others.isNoop() ? null : others);
+    }
+
+    @GET
+    @Path("/{name}/purpose")
+    @Operation(summary = "Get a service's purpose",
+               description = "What the service is for, a sentence or two (RUMI-642). Agents allowed to call it are shown it, with its "
+                           + "api.xml operations and the ROE documentation of their messages. Absent when it has none.")
+    public com.neeve.appbuilder.rest.dto.ServicePurpose getPurpose(@QueryParam("app_root") String appRoot,
+                                                                     @PathParam("name") String name) throws IOException {
+        return new com.neeve.appbuilder.rest.dto.ServicePurpose(
+            com.neeve.appbuilder.ServicePurposeEditor.getPurpose(requireAbsoluteAppRoot(appRoot), name));
+    }
+
+    @PUT
+    @Path("/{name}/purpose")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Set a service's purpose",
+               description = "Any service type. At most 500 characters, one paragraph, and never a secret: refused whole otherwise, "
+                           + "never stored cut. Empty or null clears it. Supports dry_run.")
+    public ChangeSet setPurpose(@QueryParam("app_root") String appRoot,
+                                @PathParam("name") String name,
+                                @QueryParam("dry_run") @DefaultValue("false") boolean dryRun,
+                                com.neeve.appbuilder.rest.dto.ServicePurpose req) throws IOException {
+        return com.neeve.appbuilder.ServicePurposeEditor.setPurpose(requireAbsoluteAppRoot(appRoot), name,
+            req == null ? null : req.getPurpose(), dryRun);
     }
 
     @GET

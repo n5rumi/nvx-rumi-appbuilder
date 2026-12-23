@@ -86,4 +86,4 @@ async def test_the_guide_says_what_it_does_not_cover(mcp) -> None:
     body = await _body(mcp)
     assert "## What it does not cover" in body
     assert "RUMI-584" in body
-    assert "joins the agents' bus automatically" in body, "RUMI-591: callers are wired for them; say so"
+    assert "enabled for request-reply with every agent" in body, "RUMI-591/642: callers are wired for them; say so"
