@@ -283,23 +283,29 @@ and `ask_engine`/`send_engine`. They follow the agent design's rules and the Pay
 Configuring it also lists those messages' channels in the agent's `<messaging>` (send only) and joins the reply
 channel. Rumi rule: a service sends only on channels it lists, and receives only on channels it joins.
 
-*The message convention.* Engine messages are the app's own messages, so this is Sutra's pattern; the agent runtime
-relies on these field names:
-| Field | Type | On | Set by |
-|---|---|---|---|
-| `corrId` | String | request and reply | the runtime, as a stable id: turn id plus the ask's position in the turn. The engine echoes it in the reply, and ignores a `corrId` it has already handled if the message changes state |
-| `requester` | String | request | the runtime: the agent's name. The engine sends its reply keyed by it |
-| `userId` | long | request | the runtime, from the turn's record (RUMI-644) |
+*Request-reply is Rumi's own* (Girish, 2026-12-22).
+- Every request-reply pair is declared as an `<operation>` in the engine's api.xml, and the engine answers with
+  `_messageSender.sendReply(request, response)`.
+- The agent stamps the message metadata, `requestId` (its own number, allocated and recorded per ask) and
+  `requestorId` (its client id), with SMA metadata version 3. It sends through a request-reply bus for that engine:
+  `requests` keyed by the engine's name, and `responses` joined and filtered to its own client id. This is what
+  `com.neeve.client.AbstractClient` and `AepEngine.configureClientBusDescriptor` do for an external client.
+- Allowing an engine writes that bus into the agent's config, as the webservice service client does today.
+- No correlation field is added to the app's messages.
+- `userId` (long) is a normal message field, by Sutra's convention. The runtime fills it from the turn when the
+  message has one.
+- Idempotency: a re-driven turn reuses its recorded `requestId` for the same ask, and an engine that changes state
+  ignores a (`requestorId`, `requestId`) pair it has already handled.
 
-The agent fills these three fields itself, and the model never sets them. A reply reaches the asking agent on the
-`engine-replies` channel of the app's agents bus, keyed by `requester`. The agent joins it with a `requester=<its name>`
-filter.
+*What the agent knows about engines:* open (Girish). Either Sutra supplies a manifest per service, or App Builder
+offers a purpose on every service, of any type, and builds the rest from the api.xml operations, the handlers'
+one-way messages and the ROE documentation.
 
 *Correlation, in the agent service's state.*
-- An `EngineAsk` (`corrId`, turn, engine, message, reply type, deadline, recorded reply) is kept with the turn.
-- A reply finds its ask by `corrId`, is recorded, and is passed down the connector to the waiting tool call.
+- An `EngineAsk` (`requestId`, turn, engine, message, reply type, deadline, recorded reply) is kept with the turn.
+- A reply finds its ask by `requestId`, is recorded, and is passed down the connector to the waiting tool call.
 - A matching ask in a re-driven turn gets the recorded reply without sending.
-- A stopped or ended turn removes its asks, and a reply for an unknown `corrId` is dropped.
+- A stopped or ended turn removes its asks, and a reply for an unknown `requestId` is dropped.
 
 ## Configuration (RUMI-561)
 
