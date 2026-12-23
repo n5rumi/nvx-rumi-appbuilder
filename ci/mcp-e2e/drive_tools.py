@@ -211,6 +211,19 @@ async def main():
         check("RUMI-594: adding the first agent reports the other services it joined",
               "proc/agents/AgentCalls.java" in changed and "web/agents/AgentCalls.java" in changed
               and "config.xml" in changed, json.dumps(added)[:400])
+        # RUMI-642: a purpose for a service, and the engines an agent may call, over the wire
+        await call(mcp, "set_service_purpose", app_root=root, service="proc", purpose="Places and answers orders.")
+        purpose = await call(mcp, "get_service_purpose", app_root=root, service="proc")
+        check("set_service_purpose / get_service_purpose", purpose.get("purpose") == "Places and answers orders.", str(purpose))
+        await call(mcp, "set_allowed_engines", app_root=root, agent="helper", engines={"proc": ["Ping"]})
+        allowed = await call(mcp, "get_allowed_engines", app_root=root, agent="helper")
+        check("set_allowed_engines / get_allowed_engines", allowed.get("engines") == {"proc": ["Ping"]}, str(allowed))
+        try:
+            await call(mcp, "set_allowed_engines", app_root=root, agent="helper", engines={"proc": ["Pong"]})
+            refused = False
+        except Exception:
+            refused = True
+        check("a message the engine does not take is refused", refused)
         cfg = await call(mcp, "get_agent_config", app_root=root, name="helper")
         check("add_service type=agent scaffolds an agent", cfg.get("model") == "claude-opus-5-5", str(cfg)[:200])
         res = await call(mcp, "update_agent_config", app_root=root, name="helper", model="claude-haiku-5-5",

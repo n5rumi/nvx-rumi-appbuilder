@@ -77,21 +77,23 @@ public class AgentServiceScaffoldTest {
                      1, count(config, "<bus descriptor=\"${AGENT_BUS_DESCRIPTOR::${APP_BUS_DESCRIPTOR}}\" name=\"demo-agents\">"));
         assertEquals(1, count(config, "name=\"demo-assistant-agent\">"));
         assertEquals(1, count(config, "name=\"demo-researcher-agent\">"));
-        assertTrue(config.contains("<key>AGENTS/${agentName}</key>"));
-        assertTrue(config.contains("<key>AGENT-REPLIES/${requester}</key>"));
+        // RUMI-642: requests and answers are request-reply; the shared bus carries only the broadcasts
+        assertFalse(config.contains("<key>AGENTS/${agentName}</key>"));
+        assertFalse(config.contains("<key>AGENT-REPLIES/${requester}</key>"));
+        assertTrue(config.contains("<key>AGENT-BROADCAST</key>"));
     }
 
     @Test
-    public void eachAgentJoinsFilteredOnItsOwnName() {
-        for (String agent : new String[] { "assistant", "researcher" }) {
-            assertEquals(agent + " joins agents on its own name", 1, count(config, "<filter>agentName=" + agent + "</filter>"));
-            assertEquals(agent + " joins agent-replies on its own name", 1, count(config, "<filter>requester=" + agent + "</filter>"));
-        }
-        // Three agent channels joined per agent, every one with join="true": without it there is no
-        // subscription, and no error either.
-        final long joins = Pattern.compile("<channel(?=[^>]*\\bjoin=\"true\")(?=[^>]*\\bname=\"agent(?:s|-replies|-broadcast)\")[^>]*/?>")
+    public void eachAgentJoinsTheBroadcastsAndTheTwoCanAskEachOther() {
+        // Only the broadcasts are joined on the shared bus, with join="true": without it there is no subscription, and
+        // no error either. Asks between agents are request-reply (RUMI-642), enabled both ways.
+        final long joins = Pattern.compile("<channel(?=[^>]*\\bjoin=\"true\")(?=[^>]*\\bname=\"agent-broadcast\")[^>]*/?>")
                                   .matcher(config).results().count();
-        assertEquals("every agent channel join carries join=\"true\"", 6, joins);
+        assertEquals("each agent joins the broadcasts", 2, joins);
+        assertTrue(config.contains("name=\"assistant-to-researcher\""));
+        assertTrue(config.contains("name=\"researcher-to-assistant\""));
+        assertTrue(config.contains("<filter>clientId=demo-assistant-1</filter>"));
+        assertTrue(config.contains("<filter>clientId=demo-researcher-1</filter>"));
     }
 
     @Test
@@ -111,6 +113,23 @@ public class AgentServiceScaffoldTest {
             assertEquals(message + " once, though two agents were added", 1, count(roe, "name=\"" + message + "\""));
         }
         assertTrue("turnId, never the reserved requestId", roe.contains("name=\"turnId\"") && !roe.contains("name=\"requestId\""));
+    }
+
+    @Test
+    public void aTurnRecordsItsUserAndPassesItToItsPeerAsks() throws Exception {
+        // RUMI-642: the user a turn acts for comes in the AgentRequest, is recorded with the turn before it starts, and
+        // every ask the turn makes carries it from state, never from the model
+        assertTrue(roe, java.util.regex.Pattern.compile("name=\"AgentRequest\">(?:(?!</message>).)*name=\"userId\" type=\"Long\"",
+            java.util.regex.Pattern.DOTALL).matcher(roe).find());
+        final String main = read("test-demo-assistant/src/main/java/com/example/demo/assistant/Main.java");
+        assertTrue(main.contains("session.setActiveUserId(request.getUserId());"));
+        assertTrue(main.contains("request.setUserId(asking.getActiveUserId());"));
+        assertTrue(read("test-demo-assistant/src/main/models/com/example/demo/assistant/state/state.xml")
+            .contains("name=\"activeUserId\" type=\"Long\""));
+        // and it answers through request-reply, from the ids stored with the turn
+        assertTrue(main.contains("_messageSender.sendReply(session.getActiveRequestorId(), session.getActiveRequestNumber(), message);"));
+        assertTrue(read("test-demo-assistant/src/main/models/com/example/demo/assistant/api.xml")
+            .contains("<operation name=\"startTurn\" inMessage=\"AgentRequest\" outMessage=\"AgentReply\"/>"));
     }
 
     @Test

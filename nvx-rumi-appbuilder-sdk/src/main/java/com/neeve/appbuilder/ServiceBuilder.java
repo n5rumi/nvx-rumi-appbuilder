@@ -495,8 +495,9 @@ public class ServiceBuilder {
      * (docs/design/agent-service.md). Adding one that exists is a no-op, so the second agent service adds
      * nothing. {@code turnId}, never {@code requestId}: that is a reserved field name.
      */
-    private static final String[][] SHARED_AGENT_MESSAGES = {
-        { "AgentRequest", "agentName", "sessionId", "turnId", "requester", "prompt" },
+    static final String[][] SHARED_AGENT_MESSAGES = {
+        // RUMI-642: userId, the user the turn acts for (a long; 0 for none), recorded with the turn
+        { "AgentRequest", "agentName", "sessionId", "turnId", "requester", "prompt", "userId:Long" },
         { "AgentNotification", "agentName", "requester", "sessionId", "turnId", "seq:Integer", "kind", "payload" },
         { "AgentReply", "agentName", "requester", "sessionId", "turnId", "status", "text" },
         { "AgentStop", "agentName", "requester", "sessionId", "turnId" },
@@ -510,6 +511,9 @@ public class ServiceBuilder {
      * has, say, an AgentReply without {@code status} would get an agent that does not compile, reported only at the
      * next build. An existing message must have every field the agent uses.
      */
+    /** Fields added to a shared message after it first shipped: added to an app's existing message, never refused. */
+    private static final java.util.Set<String> ADDED_SINCE = java.util.Set.of("AgentRequest.userId");
+
     static void requireSharedAgentMessagesCompatible(Path appRoot) throws IOException {
         for (String[] message : SHARED_AGENT_MESSAGES) {
             final com.neeve.appbuilder.model.MessageDef existing =
@@ -521,7 +525,7 @@ public class ServiceBuilder {
                 }
                 for (int i = 1; i < message.length; i++) {
                     final String field = message[i].split(":")[0];
-                    if (!has.contains(field)) {
+                    if (!has.contains(field) && !ADDED_SINCE.contains(message[0] + "." + field)) {
                         throw new IllegalArgumentException("the ROE model already has a message " + message[0]
                             + " without the field '" + field + "' that agent services use; rename or remove that message,"
                             + " or add the field, before adding an agent service");
@@ -547,6 +551,23 @@ public class ServiceBuilder {
     static void addSharedAgentMessages(Path appRoot, String serviceName) throws IOException {
         final Map<String, String> none = java.util.Collections.emptyMap();
         for (String[] message : SHARED_AGENT_MESSAGES) {
+            // a message an earlier release added gets the fields added since (userId, RUMI-642): adding fields to a
+            // message is compatible, and the AgentCalls written now uses them (review of #64)
+            final com.neeve.appbuilder.model.MessageDef existing =
+                MessageIntrospector.getMessage(appRoot, null, message[0], FieldEditor.ModelScope.ROE_MESSAGES);
+            if (existing != null) {
+                final java.util.Set<String> has = new java.util.HashSet<String>();
+                for (FieldDef f : existing.getFields()) {
+                    has.add(f.getName());
+                }
+                for (int i = 1; i < message.length; i++) {
+                    final String[] nameType = message[i].split(":");
+                    if (ADDED_SINCE.contains(message[0] + "." + nameType[0]) && !has.contains(nameType[0])) {
+                        FieldEditor.addField(appRoot, serviceName, FieldEditor.ModelScope.ROE_MESSAGES, message[0], nameType[0],
+                                             nameType.length > 1 ? nameType[1] : "String", none, false);
+                    }
+                }
+            }
             final List<FieldDef> fields = new ArrayList<FieldDef>();
             for (int i = 1; i < message.length; i++) {
                 final String[] nameType = message[i].split(":");
@@ -660,16 +681,28 @@ public class ServiceBuilder {
         // and a service added to an app that has one joins on creation
         final ChangeSet.Builder joins = ChangeSet.builder();
         if (params.getServiceType() == ServiceType.AGENT) {
-            AgentCallers.joinAll(appRoot, false, joins);
-            otherServicesChanged = otherServicesChangedFrom(joins.build(), "every service in the app joined the agents' bus so it can call "
-                + params.getServiceName() + ": handlers added to each Main.java, an agents/AgentCalls.java for each, config.xml");
+            final List<String> skipped = AgentCallers.joinAll(appRoot, params.getServiceName(), false, joins);
+            // the new agent's own files (its peer asks are enabled too) are not the OTHER services'
+            final Path ownModule = AppIntrospector.resolveServiceModuleDir(appRoot, params.getServiceName()).toAbsolutePath().normalize();
+            final ChangeSet all = joins.build();
+            final ChangeSet.Builder others = ChangeSet.builder();
+            for (Path f : all.getFilesCreated()) if (!f.toAbsolutePath().normalize().startsWith(ownModule)) others.addCreated(f);
+            for (Path f : all.getFilesModified()) if (!f.toAbsolutePath().normalize().startsWith(ownModule)) others.addModified(f);
+            otherServicesChanged = otherServicesChangedFrom(others.build(), "every service in the app was enabled for request-reply with "
+                + params.getServiceName() + " so it can call it (RUMI-642): handlers and generated classes in each service, an"
+                + " agents/AgentCalls.java for each that is not an agent, config.xml"
+                + (skipped.isEmpty() ? "" : ". Left out: " + String.join("; ", skipped)));
         }
         else if (AgentCallers.appHasAgent(appRoot, null)) {
             // the shared messages first: an app whose agent predates AgentCallTimeout lacks it, and the generated
             // AgentCalls uses it (review of #52); adding them is a no-op for those already there
             addSharedAgentMessages(appRoot, params.getServiceName());
             // only the new service's own files and its own template in config.xml: nothing of another service changes
-            AgentCallers.join(appRoot, params.getServiceName(), false, joins);
+            final List<String> skipped = AgentCallers.join(appRoot, params.getServiceName(), false, joins);
+            if (!skipped.isEmpty()) {
+                otherServicesChanged = ChangeSet.noop("no other service was changed. This service calls no agent it cannot reach: "
+                                                      + String.join("; ", skipped));
+            }
         }
 
         // done

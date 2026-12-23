@@ -290,6 +290,20 @@ public final class RequestReplyEditor {
         return plan;
     }
 
+    /** True when {@code service} runs as several partitions, which request-reply does not support yet. */
+    static boolean isPartitioned(Path appRoot, String service) throws IOException {
+        Map<String, String> tokens = AppIntrospector.loadAppParams(appRoot).getTokenMap();
+        Document config = ServiceClientEditor.loadConfig(ConnectorSupport.configPath(appRoot, tokens));
+        boolean partitioned;
+        try {
+            ServiceClientEditor.engineName(config, tokens, TokenUtils.toKebabCase(service));
+            partitioned = false;
+        } catch (IllegalArgumentException several) {
+            partitioned = true;
+        }
+        return partitioned;
+    }
+
     /** The one engine serving {@code kebab}: a partitioned service has several, and a requester or target has one. */
     private static String singleEngine(Document config, Map<String, String> tokens, String kebab, String role) {
         String engine;
@@ -659,13 +673,22 @@ public final class RequestReplyEditor {
         String calls = "RequestReply.of(_engine, _messageSender)";
         List<String> imports = List.of(plan.servicePackage + ".requests.RequestReply");
         boolean changed = false;
+        // an agent's engine asks (RUMI-642) are answered by its generated Main, which records the reply with the turn
+        // An agent's Main with answerEngineReply (RUMI-642) takes the replies to its turns' ask_engine first; any other
+        // reply is to a request the agent's own code sent (enable_request_reply_with serves agents too), so it goes on to
+        // RequestReply as in any service (review of #64). An agent generated earlier has no answerEngineReply.
+        boolean agent = AppIntrospector.resolveServiceType(appRoot, plan.requesterKebab) == ServiceBuilder.ServiceType.AGENT
+            && Files.readString(AppIntrospector.resolveMainJavaFile(appRoot, plan.requesterKebab)).contains("boolean answerEngineReply(");
         for (String[] handler : plan.replyHandlers) {
             changed |= addHandler(appRoot, plan.requesterKebab, handler[0], handler[1],
-                "if (" + calls + ".onReply(message.getRequestId())) {\n"
-                + "    // The reply to a " + handler[2] + " request this service sent to " + plan.targetKebab
-                + ": find the context you\n"
-                + "    // stored for it by message.getRequestId(), act on it, and remove it.\n"
-                + "}", imports, dryRun, cs);
+                (agent
+                 ? "// A reply to an ask_engine of one of this agent's turns is recorded with the turn and passed to the tool call.\n"
+                   + "if (!answerEngineReply(message, repository) && " + calls + ".onReply(message.getRequestId())) {\n"
+                 : "if (" + calls + ".onReply(message.getRequestId())) {\n")
+                  + "    // The reply to a " + handler[2] + " request this service sent to " + plan.targetKebab
+                  + ": find the context you\n"
+                  + "    // stored for it by message.getRequestId(), act on it, and remove it.\n"
+                  + "}", imports, dryRun, cs);
         }
         if (plan.timeoutHandler != null) {
             changed |= addHandler(appRoot, plan.requesterKebab, plan.timeoutHandler, plan.roeNamespace + "." + TIMEOUT_MESSAGE,

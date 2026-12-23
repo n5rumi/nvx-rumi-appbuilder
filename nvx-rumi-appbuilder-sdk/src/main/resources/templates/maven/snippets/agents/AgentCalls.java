@@ -24,8 +24,9 @@ import {{AppPackageName}}.roe.AgentRequest;
 import {{AppPackageName}}.roe.AgentStop;
 
 /**
- * Calls the app's agent services from this service (RUMI-591). Every service in an app that has an agent joins the
- * {@code {{AppTokenName}}-agents} bus with replies addressed to {@link #REQUESTER}; this class does the rest.
+ * Calls the app's agent services from this service (RUMI-591). Calling an agent is Rumi request-reply (RUMI-642): App
+ * Builder enables every service for request-reply with every agent, so requests go out on {@code <service>-to-<agent>}
+ * and the agent's notifications and reply come back on {@code <service>-replies}; this class does the rest.
  *
  * <ul>
  * <li><b>Send on the engine thread</b>, from a handler: {@link #send}. The request goes out with the handler's
@@ -44,6 +45,7 @@ import {{AppPackageName}}.roe.AgentStop;
 public final class AgentCalls {
     /** This service's name as a requester: agents address their notifications and replies to it. */
     public static final String REQUESTER = "{{RequesterName}}";
+    /** The agents' discovery bus, for their broadcasts; calls go over request-reply (RUMI-642). */
     static final String AGENTS_BUS = "{{AppTokenName}}-agents";
 
     private static final Map<AepEngine, AgentCalls> BY_ENGINE = new WeakHashMap<AepEngine, AgentCalls>();
@@ -95,7 +97,17 @@ public final class AgentCalls {
      * {@link #onTimeout} reports the call if no reply comes within timeoutMillis.
      */
     public void send(final String agent, final String sessionId, final String turnId, final String prompt, final long timeoutMillis) {
+        send(agent, sessionId, turnId, prompt, 0L, timeoutMillis);
+    }
+
+    /**
+     * As above, for the user {@code userId} (RUMI-642): the agent records the user with the turn and every ask the turn
+     * makes, to a peer or an engine, carries it. Pass the id of the user the work is for; 0 means none.
+     */
+    public void send(final String agent, final String sessionId, final String turnId, final String prompt, final long userId,
+                     final long timeoutMillis) {
         final AgentRequest request = AgentRequest.create();
+        request.setUserId(userId);
         request.setAgentName(agent);
         request.setSessionId(sessionId);
         request.setTurnId(turnId);
@@ -111,7 +123,7 @@ public final class AgentCalls {
         stop.setSessionId(sessionId);
         stop.setTurnId(turnId);
         stop.setRequester(REQUESTER);
-        sender().sendMessage(AGENTS_BUS, "agents", stop);
+        sendToAgent(agent, stop, false);
     }
 
     /**
@@ -120,6 +132,12 @@ public final class AgentCalls {
      * in a transaction like any other; the generated {@code onAgentRequest} handler in {@code Main} does that.
      */
     public Event ask(final String agent, final String sessionId, final String prompt, final long timeoutMillis) throws InterruptedException {
+        return ask(agent, sessionId, prompt, 0L, timeoutMillis);
+    }
+
+    /** As above, for the user {@code userId} (see {@link #send(String, String, String, String, long, long)}). */
+    public Event ask(final String agent, final String sessionId, final String prompt, final long userId, final long timeoutMillis)
+            throws InterruptedException {
         final String turnId = UUID.randomUUID().toString();
         final String key = key(sessionId, turnId);
         final CompletableFuture<Event> answer = new CompletableFuture<Event>();
@@ -133,6 +151,7 @@ public final class AgentCalls {
             request.setTurnId(turnId);
             request.setRequester(REQUESTER);
             request.setPrompt(prompt);
+            request.setUserId(userId);
             _engine.injectMessage(request);
             event = answer.get(timeoutMillis, TimeUnit.MILLISECONDS);
         }
@@ -151,7 +170,7 @@ public final class AgentCalls {
 
     /**
      * For the generated {@code onAgentRequest} handler: a request {@link #ask} injected, sent on to the agent from the
-     * engine thread. A request this service did not inject (it never joins the agents' own channel) is ignored.
+     * engine thread. A request this service did not inject is ignored.
      */
     public void forward(final AgentRequest injected) {
         // Sent only while its caller still waits: one that has given up (the engine was slow to get here) is dropped,
@@ -163,6 +182,7 @@ public final class AgentCalls {
             request.setTurnId(injected.getTurnId());
             request.setRequester(REQUESTER);
             request.setPrompt(injected.getPrompt());
+            request.setUserId(injected.getUserId());
             final Long timeout = _askTimeouts.get(key(injected.getSessionId(), injected.getTurnId()));
             sendRequest(request, timeout != null ? timeout.longValue() : 600_000L);
         }
@@ -236,7 +256,7 @@ public final class AgentCalls {
         timeout.setSessionId(request.getSessionId());
         timeout.setTurnId(request.getTurnId());
         timeout.setTimeoutMillis(timeoutMillis);
-        sender().sendMessage(AGENTS_BUS, "agents", request);
+        sendToAgent(request.getAgentName(), request, true);
         _engine.scheduleMessage(timeout, (int)Math.min(Integer.MAX_VALUE, Math.max(1L, timeoutMillis)));
     }
 
@@ -258,6 +278,41 @@ public final class AgentCalls {
         return turn;
     }
 
+    /**
+     * To an agent, through this service's request-reply bus to it ({@code <service>-to-<agent>}, which App Builder
+     * enables for every service and every agent, RUMI-642): a request stamped with a request id and this engine's name
+     * as requestor id, so the agent's notifications and reply come back on this service's replies bus; a stop as a
+     * one-way message. No such bus means no agent of that name: the call then ends at its timeout, and nothing escapes
+     * the handler.
+     */
+    private void sendToAgent(final String agent, final com.neeve.rog.IRogMessage message, final boolean request) {
+        // outside the catch: a call from the wrong place fails at once, naming the fix (review of #64)
+        final AepMessageSender sender = sender();
+        try {
+            if (request) {
+                message.setRequestId(nextRequestNumber());
+                message.setRequestorIdAsRaw(com.neeve.lang.XString.create(_engine.getName()));
+            }
+            sender.sendMessage(REQUESTER + "-to-" + agent, "requests", message);
+        }
+        catch (RuntimeException noAgent) {
+            com.neeve.trace.Tracer.get("agent-calls").log("could not send to agent '" + agent + "', which this service"
+                + " is not enabled to call [" + noAgent + "]", com.neeve.trace.Tracer.Level.WARNING);
+        }
+    }
+
+    private long _requestBase;
+    private long _requestsIssued;
+
+    /** Request ids unique across restarts and failovers: the engine's clock at the first request, then counting up. */
+    private synchronized long nextRequestNumber() {
+        if (_requestsIssued == 0) {
+            _requestBase = _engine.getEngineTime() * 1000L;
+        }
+        _requestsIssued++;
+        return _requestBase + _requestsIssued;
+    }
+
     private AepMessageSender sender() {
         if (_sender == null) {
             throw new IllegalStateException("AgentCalls has no message sender: call AgentCalls.of(_engine, _messageSender) from a handler");
@@ -266,8 +321,8 @@ public final class AgentCalls {
     }
 
     private static String timeoutText(final String agent, final long timeoutMillis) {
-        return "no reply from agent '" + agent + "' within " + timeoutMillis / 1000 + " s: it may not exist, or this "
-               + "service may not have been on its bus yet";
+        return "no reply from agent '" + agent + "' within " + timeoutMillis / 1000 + " s: it may not exist, this service"
+               + " may not be enabled to call it (request-reply), or it is busy or stopped";
     }
 
     private static String text(final String value) {

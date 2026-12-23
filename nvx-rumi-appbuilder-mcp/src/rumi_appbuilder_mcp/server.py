@@ -235,6 +235,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
         clustered: bool = False,
         partitions: int = 1,
         include_samples: bool | None = None,
+        purpose: str | None = None,
     ) -> dict[str, Any]:
         """Scaffold a new service. Type is processor|driver|connector|webservice|agent. ha_model is STATE_REPLICATION or EVENT_SOURCING. ha_model and clustered/partitions apply to the clusterable types (processor, webservice, agent).
 
@@ -253,10 +254,15 @@ def build_server(base_url: str | None = None) -> FastMCP:
         included). Its agents can list and ask each other for help. Set its model, turns, tools, purpose and
         system prompt with update_agent_config.
 
-        In an app that has an agent, every service can call agents: adding the app's first agent joins every
-        other service to the agents' bus and gives each generated calling code (see the rumi-dev://guide/agents
+        In an app that has an agent, every service can call agents: adding an agent enables every other service
+        for request-reply with it and gives each generated calling code (see the rumi-dev://guide/agents
         resource). The result's otherServicesChanged lists those edits to other services, and is absent when
         none were made.
+
+        purpose: what the service is for, in a sentence or two (at most 500 characters, one paragraph, never a
+        secret). Agents allowed to call the service are shown it beside what its api.xml and the ROE documentation
+        say, so write what it is FOR; what it does with each message belongs in the ROE documentation. Change it
+        later with set_service_purpose.
 
         Whether the service carries worked example code follows the app: create_app records that choice
         and every service added later inherits it, so leave include_samples unset. An app made by
@@ -278,6 +284,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
                 "haModel": ha_model,
                 "clustered": clustered,
                 "partitions": partitions,
+                "purpose": purpose,
                 "includeSamples": include_samples,
             },
         )
@@ -494,6 +501,36 @@ def build_server(base_url: str | None = None) -> FastMCP:
     def get_service_client(app_root: str, webservice: str, service: str) -> dict[str, Any]:
         """Return a webservice's client for one service: its class and its methods, one per operation of that service's api.xml."""
         return rest.get(f"/v1/services/{webservice}/service-clients/{service}", {"app_root": app_root})
+
+    @tool()
+    def get_allowed_engines(app_root: str, agent: str) -> dict[str, Any]:
+        """Return the engines an agent may call: engine name to the messages it may send it."""
+        return rest.get(f"/v1/services/{agent}/allowed-engines", {"app_root": app_root})
+
+    @tool()
+    def set_allowed_engines(
+        app_root: str, agent: str, engines: dict[str, list[str]], dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Set exactly which engines (services with no agent in them) an agent may call, and which messages it may send each: {"orders": ["LookupOrder", "CancelOrder"]}. Each message must be in ROE and taken by the engine: the request of one of its api.xml operations (the agent asks it with ask_engine and gets the reply) or a message one of its handlers takes (sent one way with send_engine). Enables request-reply with each engine; at every build the agent gets each engine's purpose and api.xml. An empty map allows none. Give every engine a purpose (set_service_purpose) and document its messages in ROE: that is what the agent reads."""
+        return rest.put(
+            f"/v1/services/{agent}/allowed-engines",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+            json={"engines": engines},
+        )
+
+    @tool()
+    def get_service_purpose(app_root: str, service: str) -> dict[str, Any]:
+        """Return a service's purpose: what it is for, in a sentence or two. Absent when it has none."""
+        return rest.get(f"/v1/services/{service}/purpose", {"app_root": app_root})
+
+    @tool()
+    def set_service_purpose(app_root: str, service: str, purpose: str | None, dry_run: bool = False) -> dict[str, Any]:
+        """Set what a service is for, in a sentence or two, for any service type (empty clears it). Agents allowed to call the service are shown it beside its api.xml operations and the ROE documentation of their messages. Refused whole, never stored cut: at most 500 characters, one paragraph, and never a secret."""
+        return rest.put(
+            f"/v1/services/{service}/purpose",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+            json={"purpose": purpose},
+        )
 
     @tool()
     def add_service_client(
@@ -1042,17 +1079,23 @@ give it work with messages, and get its progress and answer back as messages.
 
 ## Calling an agent
 
-Requests and replies are messages in the app's shared ROE model, on the `<app>-agents` bus:
+Calling an agent is Rumi request-reply: each agent's api.xml declares `startTurn` (AgentRequest answered by
+AgentReply), and App Builder enables every service for request-reply with every agent, so a request goes out on the
+caller's `<service>-to-<agent>` bus and the answers come back on its `<service>-replies` bus. The messages are in
+the app's shared ROE model:
 
-| Message | Fields | Channel, keyed by |
+| Message | Fields | Sent as |
 |---|---|---|
-| `AgentRequest` | agentName, sessionId, turnId, requester, prompt | `agents`, agentName |
-| `AgentStop` | agentName, requester, sessionId, turnId | `agents`, agentName |
-| `AgentNotification` | agentName, requester, sessionId, turnId, seq, kind, payload | `agent-replies`, requester |
-| `AgentReply` | agentName, requester, sessionId, turnId, status, text | `agent-replies`, requester |
+| `AgentRequest` | agentName, sessionId, turnId, requester, prompt, userId | the request |
+| `AgentStop` | agentName, requester, sessionId, turnId | a one-way message to the agent |
+| `AgentNotification` | agentName, requester, sessionId, turnId, seq, kind, payload | an intermediate reply |
+| `AgentReply` | agentName, requester, sessionId, turnId, status, text | the final reply |
+
+- `userId` is the user the turn acts for (a long; 0 for none). The agent records it with the turn, and every ask
+  the turn makes, to another agent or to a service, carries it.
 
 - `sessionId` must be a UUID: it IS the conversation. Reuse it to continue; a new one starts afresh.
-- `turnId` and `requester` are required. Replies are keyed by `requester`, so name yourself consistently.
+- `turnId` and `requester` are required. Replies come back to the calling service by request-reply and are matched by session and turn; `requester` names who asked, for the agent's records.
 - One turn per session at a time; the agent also caps turns in flight (4 by default). Either way: `busy`.
 - `AgentReply.status`: `ok`; `error` (the turn failed, or the agent process is down and no turn started: see
   the service's log, retrying will not help); `stopped`; `busy`; `invalid` (sessionId not a UUID, or no
@@ -1068,19 +1111,21 @@ Requests and replies are messages in the app's shared ROE model, on the `<app>-a
    followed by the event itself, which holds only the LAST piece. A run of `part`s belongs to the next event that
    is not a `part` (a notification, or the `AgentReply`): join that run in `seq` order, then that event's
    payload (or the reply's text). Never join every `part` of the turn.
-2. **No agent, no reply.** A request to a name no agent holds, or sent before the caller joined the bus, gets
-   nothing back. Always wait for the reply with a timeout.
+2. **No agent, no reply.** A request to a name no agent holds gets nothing back. Always wait for the reply with a
+   timeout.
 
 ## Calling an agent from a processor, webservice, driver or connector
 
-Nothing to wire: in an app that has an agent, every service joins the agents' bus automatically (adding the first
-agent joins the services already there; a service added later joins when it is created). Each gets a generated
+Nothing to wire: in an app that has an agent, every service is enabled for request-reply with every agent
+automatically (adding an agent enables the services already there; a service added later is enabled when it is
+created). Each gets a generated
 `<service>.agents.AgentCalls` helper and `onAgentNotification` / `onAgentReply` / `onAgentCallTimeout` handlers in its
 `Main` that pass the messages to it:
 
-- From a handler: `AgentCalls.of(_engine, _messageSender).send(agent, sessionId, turnId, prompt, timeoutMillis)`;
+- From a handler: `AgentCalls.of(_engine, _messageSender).send(agent, sessionId, turnId, prompt, userId, timeoutMillis)`
+  (or without `userId`, for none);
   act on the completed reply in the generated `onAgentReply` (and a timeout in `onAgentCallTimeout`).
-- From a webservice's REST code: `AgentCalls.of(_engineProvider.getEngine()).ask(agent, sessionId, prompt,
+- From a webservice's REST code: `AgentCalls.of(_engineProvider.getEngine()).ask(agent, sessionId, prompt, userId,
   timeoutMillis)` returns the whole answer, or status `timeout`. It goes through the engine (never send from the
   REST thread); the generated `onAgentRequest` handler sends it.
 - The helper joins each run of `part`s for you, and reports a reply whose start a failover lost as

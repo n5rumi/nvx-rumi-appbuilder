@@ -30,11 +30,18 @@ public class AgentCallerTest extends AbstractTest {
         final Object assistant = startApp(com.example.demo.assistant.Main.class, "demo-assistant-1", "demo-assistant-1-1", (Properties)env.clone());
         final com.neeve.aep.AepEngine a = engineOf(assistant);
         waitFor("the assistant is primary", a::isPrimary, 20_000);
+        startApp(com.example.demo.order.processor.Main.class, "demo-order-processor-1", "demo-order-processor-1-1", (Properties)env.clone());
         startApp(com.example.demo.gateway.Main.class, "demo-gateway-1", "demo-gateway-1-1", (Properties)env.clone());
         Thread.sleep(3_000);
 
         final String answer = get("http://localhost:18083/agent-calls");
         assertEquals("the long answer came back whole, and the call to no agent timed out", "ok 40000 true | timeout", answer);
+
+        // RUMI-642: the agent asks an engine. The gateway calls the assistant, whose turn asks the processor's lookupOrder
+        // with ask_engine; the processor answers with sendReply, and its LookupOrderReply comes back through the agent.
+        final String engine = get("http://localhost:18083/agent-engine");
+        assertTrue("the engine's reply reached the agent's tool call and came back: " + engine,
+                   engine.startsWith("ok engine order-processor (ok):") && engine.contains("FOUND (verbose)") && engine.contains("o7"));
     }
 
     private static String get(final String url) throws Exception {

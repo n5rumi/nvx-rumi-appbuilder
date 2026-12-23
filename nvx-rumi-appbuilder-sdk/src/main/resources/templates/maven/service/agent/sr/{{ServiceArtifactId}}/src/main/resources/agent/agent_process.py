@@ -203,6 +203,71 @@ class Peers:
 PEERS = Peers()
 
 
+class Engines:
+    """RUMI-642: the app's engines (services with no agent in them) this agent's configuration allows it to call."""
+
+    async def list(self, session_id):
+        return json.loads(await ACKS.send({"op": "engines", "sessionId": session_id}) or "[]")
+
+    async def describe(self, session_id, engine):
+        return await ACKS.send({"op": "engine", "sessionId": session_id, "engine": engine}) or ""
+
+    async def ask(self, session_id, turn_id, engine, message, payload):
+        """The engine's reply as (ok, text): its reply message as JSON, or why the ask failed."""
+        ask_id = str(uuid.uuid4())
+        state = {"notes": [], "parts": [], "done": asyncio.get_running_loop().create_future()}
+        PEERS._asks[ask_id] = state  # the service answers an engine ask the way it answers a peer ask
+        try:
+            await ACKS.send({"op": "engine_ask", "sessionId": session_id, "turnId": turn_id, "askId": ask_id,
+                             "engine": engine, "message": message, "json": payload})
+            status, text = await state["done"]
+        finally:
+            PEERS._asks.pop(ask_id, None)
+        return status == "ok", text if status == "ok" else "the request to %s failed (%s): %s" % (engine, status, text)
+
+    async def send(self, session_id, turn_id, engine, message, payload):
+        text = await ACKS.send({"op": "engine_send", "sessionId": session_id, "turnId": turn_id,
+                                "engine": engine, "message": message, "json": payload}) or ""
+        return not text.startswith("error"), text
+
+
+ENGINES = Engines()
+
+
+def as_json(payload):
+    """The message's fields as JSON text: a model often passes an object for a parameter named json (review of #64)."""
+    return payload if isinstance(payload, str) and payload.strip() else json.dumps(payload or {})
+
+
+def engine_tools(session_id, turn_id):
+    """The turn's engine tools, as an in-process MCP server for the Agent SDK."""
+    from claude_agent_sdk import create_sdk_mcp_server, tool
+
+    @tool("list_engines", "List the app's services (engines) you may call, each with its purpose and the messages you may "
+                          "send it: ask_engine for a message that has a reply, send_engine for one that does not.", {})
+    async def list_engines(args):
+        return {"content": [{"type": "text", "text": json.dumps(await ENGINES.list(session_id))}]}
+
+    @tool("describe_engine", "Describe one engine from list_engines: what each message you may send it means, its "
+                             "fields and their documentation, and its reply.", {"engine": str})
+    async def describe_engine(args):
+        return {"content": [{"type": "text", "text": await ENGINES.describe(session_id, args["engine"])}]}
+
+    @tool("ask_engine", "Send an engine a message that has a reply, and wait for the reply. message is its name; json is "
+                        "its fields as a JSON object (userId is filled in for you).", {"engine": str, "message": str, "json": str})
+    async def ask_engine(args):
+        ok, text = await ENGINES.ask(session_id, turn_id, args["engine"], args["message"], as_json(args.get("json")))
+        return {"content": [{"type": "text", "text": text}], "is_error": not ok}
+
+    @tool("send_engine", "Send an engine a message that has no reply (one way). message is its name; json is its fields "
+                         "as a JSON object (userId is filled in for you).", {"engine": str, "message": str, "json": str})
+    async def send_engine(args):
+        ok, text = await ENGINES.send(session_id, turn_id, args["engine"], args["message"], as_json(args.get("json")))
+        return {"content": [{"type": "text", "text": text}], "is_error": not ok}
+
+    return create_sdk_mcp_server("engines", tools=[list_engines, describe_engine, ask_engine, send_engine])
+
+
 def peer_tools(session_id, turn_id):
     """The turn's peer tools, as an in-process MCP server for the Agent SDK."""
     from claude_agent_sdk import create_sdk_mcp_server, tool
@@ -246,6 +311,14 @@ async def stub_turn(req):
                                          ("RUMI_AGENT_MODEL", "RUMI_AGENT_MAX_TURNS", "RUMI_AGENT_ALLOWED_TOOLS")}, sort_keys=True)
     elif prompt.startswith("peers:"):
         reply = "peers: " + json.dumps(await PEERS.list(sid))
+    elif prompt.startswith("engine:"):
+        # engine:<engine>:<message>:<json> - the stub's stand-in for the model calling ask_engine (RUMI-642).
+        _, engine, message, payload = prompt.split(":", 3)
+        await emit(sid, tid, 1, "tool_use", json.dumps({"name": "ask_engine", "input": {"engine": engine, "message": message}}))
+        ok, text = await ENGINES.ask(sid, tid, engine, message, payload)
+        reply = "engine %s (%s): %s" % (engine, "ok" if ok else "failed", text)
+    elif prompt.startswith("engines:"):
+        reply = "engines: " + json.dumps(await ENGINES.list(sid))
     elif prompt.startswith("ask:"):
         # ask:<peer>:<request> - the stub's stand-in for the model calling ask_peer.
         _, peer, request = prompt.split(":", 2)
@@ -299,6 +372,9 @@ async def real_turn(req):
     sid, tid = req["sessionId"], req["turnId"]
     tools = [t.strip() for t in os.environ.get("RUMI_AGENT_ALLOWED_TOOLS", "").split(",") if t.strip()]
     tools += ["mcp__peers__list_peers", "mcp__peers__ask_peer"]  # every agent may ask its peers (RUMI-560)
+    # and call the engines its configuration allows (RUMI-642): the service refuses any other
+    tools += ["mcp__engines__list_engines", "mcp__engines__describe_engine", "mcp__engines__ask_engine",
+              "mcp__engines__send_engine"]
     options = dict(
         model=os.environ.get("RUMI_AGENT_MODEL") or None,
         max_turns=int(os.environ.get("RUMI_AGENT_MAX_TURNS", "10")),
@@ -310,7 +386,7 @@ async def real_turn(req):
         # before it yields the turn's result, so a turn's reply never goes out ahead of its transcript.
         session_store=STORE,
         session_store_flush="eager",
-        mcp_servers={"peers": peer_tools(sid, tid)},
+        mcp_servers={"peers": peer_tools(sid, tid), "engines": engine_tools(sid, tid)},
     )
     prompt = req["prompt"]
     if req.get("resume"):

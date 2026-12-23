@@ -100,7 +100,12 @@ public class Services extends AbstractResource {
             throw new IllegalArgumentException("service type is required (processor|driver|connector|webservice|agent)");
         }
         ServiceBuilder.ServiceParams params = req.toSdk(root.toString());
+        // RUMI-642: refused before anything is written, like every other check of the request
+        String purpose = com.neeve.appbuilder.ServicePurposeEditor.check(req.getPurpose());
         ServiceBuilder builder = new ServiceBuilder().createService(params);
+        if (!purpose.isEmpty()) {
+            com.neeve.appbuilder.ServicePurposeEditor.setPurpose(root, req.getName(), purpose, false);
+        }
         ChangeSet others = builder.getOtherServicesChanged();
         // RUMI-594: in an app with an agent, adding the first agent changes every other service: say so.
         ServiceInfo service = ServiceIntrospector.getService(root, req.getName());
@@ -110,6 +115,60 @@ public class Services extends AbstractResource {
             throw new IllegalStateException("service '" + req.getName() + "' was created but cannot be read back from " + root);
         }
         return new AddServiceResult(service, others.isNoop() ? null : others);
+    }
+
+    @GET
+    @Path("/{name}/purpose")
+    @Operation(summary = "Get a service's purpose",
+               description = "What the service is for, a sentence or two (RUMI-642). Agents allowed to call it are shown it, with its "
+                           + "api.xml operations and the ROE documentation of their messages. Absent when it has none.")
+    public com.neeve.appbuilder.rest.dto.ServicePurpose getPurpose(@QueryParam("app_root") String appRoot,
+                                                                     @PathParam("name") String name) throws IOException {
+        return new com.neeve.appbuilder.rest.dto.ServicePurpose(
+            com.neeve.appbuilder.ServicePurposeEditor.getPurpose(requireAbsoluteAppRoot(appRoot), name));
+    }
+
+    @PUT
+    @Path("/{name}/purpose")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Set a service's purpose",
+               description = "Any service type. At most 500 characters, one paragraph, and never a secret: refused whole otherwise, "
+                           + "never stored cut. Empty or null clears it. Supports dry_run.")
+    public ChangeSet setPurpose(@QueryParam("app_root") String appRoot,
+                                @PathParam("name") String name,
+                                @QueryParam("dry_run") @DefaultValue("false") boolean dryRun,
+                                com.neeve.appbuilder.rest.dto.ServicePurpose req) throws IOException {
+        return com.neeve.appbuilder.ServicePurposeEditor.setPurpose(requireAbsoluteAppRoot(appRoot), name,
+            req == null ? null : req.getPurpose(), dryRun);
+    }
+
+    @GET
+    @Path("/{name}/allowed-engines")
+    @Operation(summary = "Get the engines an agent may call",
+               description = "Engine name to the messages the agent may send it (RUMI-642). 400 if the service is not an agent.")
+    public com.neeve.appbuilder.rest.dto.AllowedEngines getAllowedEngines(@QueryParam("app_root") String appRoot,
+                                                                         @PathParam("name") String name) throws IOException {
+        java.nio.file.Path root = requireAbsoluteAppRoot(appRoot);
+        if (com.neeve.appbuilder.AppIntrospector.resolveServiceType(root, name) != ServiceBuilder.ServiceType.AGENT) {
+            throw new IllegalArgumentException("service '" + name + "' is not an agent service");
+        }
+        return new com.neeve.appbuilder.rest.dto.AllowedEngines(com.neeve.appbuilder.EngineAccessEditor.getAllowedEngines(root, name));
+    }
+
+    @PUT
+    @Path("/{name}/allowed-engines")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Set the engines an agent may call",
+               description = "Exactly these engines and messages (RUMI-642): each engine a service with no agent in it, each message in "
+                           + "ROE and taken by the engine (an operation's request, or a handler's message). Enables request-reply with "
+                           + "each engine and copies its purpose and api.xml into the agent at every build. An empty map allows none. "
+                           + "Supports dry_run.")
+    public ChangeSet setAllowedEngines(@QueryParam("app_root") String appRoot,
+                                       @PathParam("name") String name,
+                                       @QueryParam("dry_run") @DefaultValue("false") boolean dryRun,
+                                       com.neeve.appbuilder.rest.dto.AllowedEngines req) throws IOException {
+        return com.neeve.appbuilder.EngineAccessEditor.setAllowedEngines(requireAbsoluteAppRoot(appRoot), name,
+            req == null || req.getEngines() == null ? java.util.Map.of() : req.getEngines(), dryRun);
     }
 
     @GET

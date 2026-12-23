@@ -5,15 +5,10 @@
             <factory name="{{AppPackageName}}.{{ServicePackageName}}.messages.MessageFactory"/>
         </factories>
         <bus name="{{BusName}}"/>
-        <!-- join="true" is REQUIRED: without it there is no subscription, and no error either. -->
+        <!-- join="true" is REQUIRED: without it there is no subscription, and no error either. Requests and answers are
+             request-reply (RUMI-642), on buses App Builder adds; this bus carries only the agents' broadcasts. -->
         <bus name="{{AppTokenName}}-agents">
             <channels>
-                <channel name="agents" join="true">
-                    <filter>agentName={{ServiceTokenName}}</filter>
-                </channel>
-                <channel name="agent-replies" join="true">
-                    <filter>requester={{ServiceTokenName}}</filter>
-                </channel>
                 <channel name="agent-broadcast" join="true"/>
             </channels>
         </bus>

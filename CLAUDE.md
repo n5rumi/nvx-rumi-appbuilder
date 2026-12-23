@@ -840,6 +840,32 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   logged with the restart WARNING and the give-up SEVERE. The stub prints its last words before `die-once:` and
   `die-always:` exits, and `AgentServiceTest` requires them in the file. (Inherited, it interleaved with the
   container's console and was lost in a daemonized run.)
+- **The user on a turn (RUMI-642):** `AgentRequest.userId` (a long, 0 = none; `AgentCalls.send`/`ask` take it) is
+  recorded in `AgentSession.activeUserId` before the turn starts, and every ask the turn makes, to a peer or an engine,
+  takes it from there, never from the model.
+- **Engines (RUMI-642):** an engine is a service with no agent in it.
+  - **What an agent may call:** `set_allowed_engines` (`EngineAccessEditor`, REST `PUT /v1/services/{agent}/allowed-engines`)
+    writes the agent's `src/main/resources/agent/<agent>/engines.txt` (`engine: Request -> Reply, OneWay`; under the agent's own name, since agents can share a classloader). Each message must be in ROE and
+    taken by the engine: an api.xml operation's request, or a handler's message. The same call enables request-reply
+    agent→engine and writes copy steps into the agent's pom, between `@agent-engines` markers.
+  - **No drift:** at every build those steps copy each engine's `src/main/purpose.txt` and api.xml, and the ROE
+    `messages.xml`, into `agent/<agent>/engines/`.
+  - **Purpose:** each service's purpose (`ServicePurposeEditor`, `add_service purpose` / `set_service_purpose`; Girish's
+    option b) is the only hand-written part. It is at most 500 characters, one paragraph, refused if it looks like a
+    secret, never stored cut. The rest comes from the models.
+  - **The tools:** the process has `list_engines` / `describe_engine` / `ask_engine` / `send_engine`, an in-process
+    MCP server beside the peer tools. They reach `Main` through the connector (`engines`/`engine`/`engine_ask`/`engine_send`).
+    `ask_engine` builds the ROE message by name from the model's JSON (`create()` + `deserializeFromJson`) and sets
+    `userId` from the turn. It sends on `<agent>-to-<engine>` with metadata stamped inline, and records an `EngineAsk`
+    (a LongMap keyed by request number).
+  - **Replies:** an engine's reply reaches `answerEngineReply`, which RequestReplyEditor's generated handlers call for
+    an agent requester. It is recorded with the turn and passed to the tool call as a peer answer.
+  - **Re-drive:** a re-driven turn's same ask (same message and payload hash) gets the recorded reply, or is re-sent
+    with the same request number. `send_engine` goes out at most once per turn.
+  - **Timeouts and caps:** timeouts are ask_peer's. Replies and descriptions are capped at 30 000 characters (one Rumi
+    string).
+  - ⚠️ **`message` is a RESERVED field name**: use `messageName`.
+  - The gate's `AgentCallerTest` asks the assistant to run `engine:order-processor:LookupOrderRequest:{...}` for user 42.
 - **Peers (RUMI-560):** `list_peers` / `ask_peer` are in-process SDK MCP tools. An ask is an ordinary
   `AgentRequest` with this agent as requester, in one peer session per conversation and peer
   (`nameUUIDFromBytes(self/session/peer)`), so asks to one peer from one conversation run one at a time; an unknown
@@ -847,6 +873,22 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   ask from a turn that has ended is refused, the peer table is capped to fit one Rumi string, and
   `askTimeoutMillis` stops a peer that never answers. ⚠️ The SDK's final transcript flush is shielded from
   cancellation: on stdin EOF the process fails every pending wait AND refuses new sends, or it never exits.
+- ⚠️ **Calling an agent IS Rumi request-reply (RUMI-642, Girish 2026-12-23: one mechanism, not two).** Each agent's
+  api.xml declares `startTurn` (AgentRequest → AgentReply). `AgentCallers` now ENABLES request-reply (RUMI-666's
+  `enable_request_reply_with`) for every service with every agent and between agents (peers), on the same triggers
+  as the joins below, and removing an agent disables its callers first (`AgentCallers.leave`, before `ServiceRemover`'s
+  refusals). The agent records the turn's requestor id and request number in `AgentSession` and answers with
+  `sendReply(requestorId, requestNumber, msg)` from any later transaction: each AgentNotification is an intermediate
+  reply, the AgentReply closes it (several replies to one request PROVEN on 4.0.669); a refused request is answered
+  through the request itself, and one that is not a request is logged, never `sendReply`'d (that stops the engine).
+  `AgentCalls` and the agent's peer asks keep their session+turn correlation and send on `<service>-to-<agent>` with
+  the metadata stamped inline (no dependency on `RequestReply`, which a single-agent app's agent lacks); replies come
+  back on `<service>-replies`. The agents bus now carries ONLY `agent-broadcast`. ⚠️ **A caller's AgentCalls handlers
+  must be in Main BEFORE request-reply is enabled**: enabling adds a generic reply handler for any reply type Main does
+  not handle yet, which took AgentReply from AgentCalls, so every webservice ask timed out (the gate caught it).
+  ⚠️ `AgentServiceTest` reads results from replicated state, so it never proved replies reach a caller:
+  `AgentCallerTest` does. The text below describes the RUMI-591 calling helper, still current except where it names
+  the agents bus.
 - **Every service is an agent caller (RUMI-591), with NO operation** (Girish, 2026-12-18): `AgentCallers` runs
   inside `add_service`/`remove_service`. The first agent joins every other service to `<app>-agents`
   (`agent-replies`, filter `requester=<service>`); a service added later joins on creation; the last agent's removal

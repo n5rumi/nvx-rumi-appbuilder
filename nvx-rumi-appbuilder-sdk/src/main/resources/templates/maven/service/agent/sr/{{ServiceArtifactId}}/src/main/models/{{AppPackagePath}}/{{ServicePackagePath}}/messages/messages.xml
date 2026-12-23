@@ -102,6 +102,35 @@
         <message name="AgentAskTimeout" id="13">
             <field name="askId" type="String" id="1"/>
         </message>
+        <!-- RUMI-642: a turn's engine tools. list_engines and describe_engine are answered in their "stored" data. -->
+        <message name="AgentListEngines" id="14">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="ackId" type="Long" id="2"/>
+        </message>
+        <message name="AgentDescribeEngine" id="15">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="engine" type="String" id="2"/>
+            <field name="ackId" type="Long" id="3"/>
+        </message>
+        <!-- ask_engine: request-reply with an engine; its reply comes back to the tool call as an AgentPeerAnswer. -->
+        <message name="AgentAskEngine" id="16">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="turnId" type="String" id="2"/>
+            <field name="askId" type="String" id="3"/>
+            <field name="engine" type="String" id="4"/>
+            <field name="messageName" type="String" id="5"/>
+            <field name="json" type="String" id="6"/>
+            <field name="ackId" type="Long" id="7"/>
+        </message>
+        <!-- send_engine: a one-way message to an engine; answered in "stored" data. -->
+        <message name="AgentSendEngine" id="17">
+            <field name="sessionId" type="String" id="1"/>
+            <field name="turnId" type="String" id="2"/>
+            <field name="engine" type="String" id="3"/>
+            <field name="messageName" type="String" id="4"/>
+            <field name="json" type="String" id="5"/>
+            <field name="ackId" type="Long" id="6"/>
+        </message>
     </messages>
 
     <entities>

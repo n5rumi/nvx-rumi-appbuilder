@@ -481,6 +481,29 @@ async def test_service_client_tools_route_to_the_service_clients_resource(mcp) -
 
 
 @respx.mock
+async def test_allowed_engines_tools_route_to_the_agent(mcp) -> None:
+    got = respx.get(f"{BASE}/v1/services/assistant/allowed-engines").mock(return_value=httpx.Response(200, json={}))
+    put = respx.put(f"{BASE}/v1/services/assistant/allowed-engines").mock(return_value=httpx.Response(200, json={}))
+    await _call(mcp, "get_allowed_engines", app_root="/ws/t", agent="assistant")
+    await _call(mcp, "set_allowed_engines", app_root="/ws/t", agent="assistant", engines={"orders": ["LookupOrder"]})
+    assert got.called
+    assert json.loads(put.calls.last.request.content) == {"engines": {"orders": ["LookupOrder"]}}
+
+
+@respx.mock
+async def test_service_purpose_tools_route_to_the_service(mcp) -> None:
+    got = respx.get(f"{BASE}/v1/services/orders/purpose").mock(return_value=httpx.Response(200, json={}))
+    put = respx.put(f"{BASE}/v1/services/orders/purpose").mock(return_value=httpx.Response(200, json={"applied": True}))
+    added = respx.post(f"{BASE}/v1/services").mock(return_value=httpx.Response(200, json={"name": "orders"}))
+    await _call(mcp, "get_service_purpose", app_root="/ws/t", service="orders")
+    await _call(mcp, "set_service_purpose", app_root="/ws/t", service="orders", purpose="Takes orders.")
+    await _call(mcp, "add_service", app_root="/ws/t", name="orders", type="processor", purpose="Takes orders.")
+    assert got.called
+    assert json.loads(put.calls.last.request.content) == {"purpose": "Takes orders."}
+    assert json.loads(added.calls.last.request.content)["purpose"] == "Takes orders."
+
+
+@respx.mock
 async def test_request_reply_tools_route_to_the_requesters_targets(mcp) -> None:
     listed = respx.get(f"{BASE}/v1/services/caller/request-reply-targets").mock(
         return_value=httpx.Response(200, json=[])
