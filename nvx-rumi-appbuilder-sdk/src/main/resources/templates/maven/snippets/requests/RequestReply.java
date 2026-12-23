@@ -10,9 +10,11 @@ import java.util.Set;
 import java.util.WeakHashMap;
 
 import com.neeve.aep.AepEngine;
+import com.neeve.aep.AepEngineDescriptor;
 import com.neeve.aep.AepMessageSender;
 import com.neeve.lang.XString;
 import com.neeve.rog.IRogMessage;
+import com.neeve.sma.MessageBusDescriptor;
 import com.neeve.trace.Tracer;
 
 import {{RoeNamespace}}.RequestReplyTimeout;
@@ -40,6 +42,10 @@ import {{RoeNamespace}}.RequestReplyTimeout;
 public final class RequestReply {
     /** This service's engine name, which the targets address their replies to. */
     public static final String CLIENT_ID = "{{RequesterEngine}}";
+    /** The bus every reply to this service arrives on, whichever target sent it. */
+    public static final String REPLIES_BUS = "{{RequesterService}}-replies";
+    /** The prefix of this service's bus to each target, {@code <service>-to-<target>}, which carries requests only. */
+    static final String TARGET_BUS_PREFIX = "{{RequesterService}}-to-";
 
     private static final Map<AepEngine, RequestReply> BY_ENGINE = new WeakHashMap<AepEngine, RequestReply>();
     private static final int SETTLED_KEPT = 100000;
@@ -80,6 +86,35 @@ public final class RequestReply {
         }
         requests._sender = sender;
         return requests;
+    }
+
+    /**
+     * On loopback, gives each of this service's request-reply buses a connection user name of its own. A loopback
+     * namespace takes one connection per user name, which defaults to the engine's name, and these buses share the
+     * targets' client bus namespace with each other and with this service's own client bus: without this the engine
+     * stops at startup ("an engine can bind a loopback bus once"). The names are stable across restarts and failovers,
+     * because loopback keeps guaranteed messages for an absent subscriber per user name. Other bindings are left
+     * alone: a broker may use the user name as a client name or a login. Main's generated injection point calls this.
+     */
+    public static void configureBuses(final AepEngineDescriptor descriptor) {
+        for (final String bus : descriptor.getBuses()) {
+            if ((bus.equals(REPLIES_BUS) || bus.startsWith(TARGET_BUS_PREFIX)) && isLoopback(bus)) {
+                descriptor.setBusConnectionProperty(bus, "user_name", descriptor.getName() + "-" + bus);
+            }
+        }
+    }
+
+    private static boolean isLoopback(final String bus) {
+        boolean loopback;
+        try {
+            final MessageBusDescriptor descriptor = MessageBusDescriptor.load(bus);
+            loopback = descriptor != null
+                && "loopback".equals(descriptor.getProviderConfig().get(MessageBusDescriptor.PROPNAME_PROVIDER_NAME));
+        }
+        catch (final Exception unreadable) {
+            loopback = false;
+        }
+        return loopback;
     }
 
     /**

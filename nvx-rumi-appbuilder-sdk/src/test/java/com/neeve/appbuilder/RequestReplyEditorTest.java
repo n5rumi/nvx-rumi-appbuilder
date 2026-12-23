@@ -117,6 +117,8 @@ public class RequestReplyEditorTest {
 
         String main = Files.readString(requesterSource.resolve("Main.java"));
         assertTrue(main, main.contains("onOrderFound("));
+        assertTrue(main, main.contains("com.example.demo.caller.requests.RequestReply.configureBuses(descriptor);"));
+        assertTrue(cfg, cfg.contains("caller-replies"));
         assertTrue(main, main.contains("RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())"));
         assertFalse("the generated handlers never name the target's class, which disabling deletes: " + main,
             main.contains("OrderProcessorRequests"));
@@ -192,6 +194,12 @@ public class RequestReplyEditorTest {
         String cfg = Files.readString(config);
         assertTrue(cfg.contains("caller-to-billing"));
         assertTrue(cfg.contains("<key>demo-billing-1</key>"));
+        // replies on ONE bus for both targets: a responses join per target bus delivers each reply once per bus
+        assertEquals("one replies bus declared", 1, count(cfg, "name=\"caller-replies\" descriptor") + count(cfg, "descriptor=\"${REQUEST_REPLY_BUS_DESCRIPTOR}\" name=\"caller-replies\""));
+        assertEquals("the replies filter is joined once", 1, count(cfg, "<filter>clientId=demo-caller-1</filter>"));
+        assertEquals("one ${clientId} key: the replies bus's", 1, count(cfg, "<key>${clientId}</key>"));
+        assertEquals("one bus-configuring injection point in Main", 1,
+            count(Files.readString(requesterSource.resolve("Main.java")), RequestReplyEditor.BUSES_MARKER));
         assertEquals("one descriptor per profile, shared by both buses",
             count(cfg, "<REQUEST_REPLY_BUS_DESCRIPTOR>"), count(cfg, "<REST_CLIENT_BUS_DESCRIPTOR>"));
         assertEquals(2, RequestReplyEditor.listRequestReplyTargets(appRoot, REQUESTER).size());
@@ -207,6 +215,7 @@ public class RequestReplyEditorTest {
         String cfg = Files.readString(config);
         assertFalse(cfg, cfg.contains("caller-to-order-processor"));
         assertFalse("the last such bus takes the descriptor with it", cfg.contains("REQUEST_REPLY_BUS_DESCRIPTOR"));
+        assertFalse("and the replies bus", cfg.contains("caller-replies"));
         assertTrue("handlers are the app's code by now", Files.readString(requesterSource.resolve("Main.java")).contains("onOrderFound("));
         assertTrue(ConfigValidator.validate(appRoot).isOk());
         assertTrue(RequestReplyEditor.listRequestReplyTargets(appRoot, REQUESTER).isEmpty());

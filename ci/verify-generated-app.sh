@@ -377,7 +377,28 @@ public class Build {
         MessageEditor.addMessage(app, "caller", FieldEditor.ModelScope.ROE_MESSAGES,
             "StartLookups", List.of(new FieldDef("orderIds", "String", Map.of())), false);
 
+        // RUMI-666 review: TWO targets, and the caller is also a TARGET (billing may call it), so the caller's engine
+        // holds its own client bus, a bus to each target and its replies bus, all on one loopback namespace. Without
+        // a user name per bus the engine stops at startup ("an engine can bind a loopback bus once").
+        TestAppFactory.addProcessor(app, "billing");
+        MessageEditor.addMessage(app, "billing", FieldEditor.ModelScope.ROE_MESSAGES,
+            "ChargeRequest", List.of(new FieldDef("orderId", "String", Map.of())), false);
+        MessageEditor.addMessage(app, "billing", FieldEditor.ModelScope.ROE_MESSAGES,
+            "ChargeReply", List.of(new FieldDef("orderId", "String", Map.of())), false);
+        ApiOperationEditor.addOperation(app, "billing", "charge", "ChargeRequest", "ChargeReply", false);
+        JavaSourceEditor.addHandler(app, "billing", "onChargeRequest", "ChargeRequest",
+            "final com.example.demo.roe.ChargeReply reply = com.example.demo.roe.ChargeReply.create();\n"
+          + "reply.setOrderId(message.getOrderId());\n"
+          + "_messageSender.sendReply(message, reply);", false);
+        MessageEditor.addMessage(app, "caller", FieldEditor.ModelScope.ROE_MESSAGES,
+            "CallerPing", List.of(new FieldDef("text", "String", Map.of())), false);
+        MessageEditor.addMessage(app, "caller", FieldEditor.ModelScope.ROE_MESSAGES,
+            "CallerPong", List.of(new FieldDef("text", "String", Map.of())), false);
+        ApiOperationEditor.addOperation(app, "caller", "ping", "CallerPing", "CallerPong", false);
+
         RequestReplyEditor.enableRequestReplyWith(app, "caller", "order-processor", false);
+        RequestReplyEditor.enableRequestReplyWith(app, "caller", "billing", false);
+        RequestReplyEditor.enableRequestReplyWith(app, "billing", "caller", false);
 
         JavaSourceEditor.addHandler(app, "caller", "onStartLookups", "StartLookups",
             "for (final String orderId : message.getOrderIds().split(\",\")) {\n"
@@ -385,7 +406,16 @@ public class Build {
           + "    request.setOrderId(orderId);\n"
           + "    final long requestId = OrderProcessorRequests.of(_engine, _messageSender).lookupOrder(request, 3000);\n"
           + "    RequestLog.record(\"sent \" + orderId + \" \" + requestId);\n"
-          + "}", List.of("com.example.demo.caller.requests.OrderProcessorRequests"), false);
+          + "}\n"
+          + "final com.example.demo.roe.ChargeRequest charge = com.example.demo.roe.ChargeRequest.create();\n"
+          + "charge.setOrderId(\"c1\");\n"
+          + "RequestLog.record(\"charging c1 \" + BillingRequests.of(_engine, _messageSender).charge(charge, 3000));",
+            List.of("com.example.demo.caller.requests.OrderProcessorRequests",
+                    "com.example.demo.caller.requests.BillingRequests"), false);
+        JavaSourceEditor.updateHandler(app, "caller", "onChargeReply",
+            "if (RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())) {\n"
+          + "    RequestLog.record(\"charged \" + message.getOrderId() + \" \" + message.getRequestId());\n"
+          + "}", false);
         JavaSourceEditor.updateHandler(app, "caller", "onLookupOrderReply",
             "if (RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())) {\n"
           + "    RequestLog.record(\"reply \" + message.getOrderId() + \" \" + message.getRequestId() + \" \" + message.getStatus());\n"

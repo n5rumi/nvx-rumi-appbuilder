@@ -131,6 +131,7 @@ public final class RequestReplyEditor {
             anything = true;
         }
         anything |= addHandlers(appRoot, plan, dryRun, cs);
+        anything |= addBusConfigurer(appRoot, plan, dryRun, cs);
 
         ChangeSet result = anything
             ? cs.reason(plan.usage()).applied(!dryRun).build()
@@ -388,12 +389,27 @@ public final class RequestReplyEditor {
                 + requestsKeyOf(existing) + ", not " + requestsKey + ": two service pairs give the same name. Rename one of"
                 + " the services, or disable the other pair's request-reply first");
         }
+        // Replies come back on one bus per requester, whichever target sent them: on loopback the replies topic is the
+        // same for every target, so a responses channel joined on each target's bus delivers each reply once per bus.
+        // A target whose client bus is at an address of its own (a developer's declared bus) is answered on its own bus.
+        boolean ownReplies = !GENERATED_DESCRIPTOR.equals(descriptor);
         if (existing == null) {
             Element bus = doc.createElementNS(ns, "bus");
             bus.setAttribute("name", plan.bus);
             bus.setAttribute("descriptor", descriptor);
             Element channels = doc.createElementNS(ns, "channels");
             channels.appendChild(channel(doc, ns, "requests", "1", requestsKey));
+            if (ownReplies) channels.appendChild(channel(doc, ns, "responses", "2", "${clientId}"));
+            bus.appendChild(channels);
+            buses.appendChild(bus);
+            changed = true;
+        }
+        String repliesBus = repliesBus(plan.requesterKebab);
+        if (!ownReplies && ServiceClientEditor.childNamed(buses, "bus", repliesBus) == null) {
+            Element bus = doc.createElementNS(ns, "bus");
+            bus.setAttribute("name", repliesBus);
+            bus.setAttribute("descriptor", GENERATED_DESCRIPTOR);
+            Element channels = doc.createElementNS(ns, "channels");
             channels.appendChild(channel(doc, ns, "responses", "2", "${clientId}"));
             bus.appendChild(channels);
             buses.appendChild(bus);
@@ -415,13 +431,16 @@ public final class RequestReplyEditor {
                 requests.setAttribute("name", "requests");
                 requests.setAttribute("join", "false");
                 channels.appendChild(requests);
-                Element responses = doc.createElementNS(ns, "channel");
-                responses.setAttribute("name", "responses");
-                responses.setAttribute("join", "true");
-                Element filter = doc.createElementNS(ns, "filter");
-                filter.setTextContent("clientId=" + plan.requesterEngine);
-                responses.appendChild(filter);
-                channels.appendChild(responses);
+                if (ownReplies) channels.appendChild(repliesJoin(doc, ns, plan.requesterEngine));
+                join.appendChild(channels);
+                messaging.appendChild(join);
+                changed = true;
+            }
+            if (messaging != null && !ownReplies && ServiceClientEditor.childNamed(messaging, "bus", repliesBus) == null) {
+                Element join = doc.createElementNS(ns, "bus");
+                join.setAttribute("name", repliesBus);
+                Element channels = doc.createElementNS(ns, "channels");
+                channels.appendChild(repliesJoin(doc, ns, plan.requesterEngine));
                 join.appendChild(channels);
                 messaging.appendChild(join);
                 changed = true;
@@ -445,6 +464,21 @@ public final class RequestReplyEditor {
             }
         }
         return key;
+    }
+
+    /** The requester's replies, joined and filtered to its own engine name. */
+    private static Element repliesJoin(Document doc, String ns, String requesterEngine) {
+        Element responses = doc.createElementNS(ns, "channel");
+        responses.setAttribute("name", "responses");
+        responses.setAttribute("join", "true");
+        Element filter = doc.createElementNS(ns, "filter");
+        filter.setTextContent("clientId=" + requesterEngine);
+        responses.appendChild(filter);
+        return responses;
+    }
+
+    static String repliesBus(String requesterKebab) {
+        return requesterKebab + "-replies";
     }
 
     /** A client bus address plus request-reply metadata, and on Solace a client name of its own. */
@@ -484,6 +518,31 @@ public final class RequestReplyEditor {
             if (join != null) {
                 XmlDomUtils.removeElement(join);
                 changed = true;
+            }
+        }
+        // the replies bus goes with this requester's last bus to a target
+        boolean otherTargets = false;
+        Element allBuses = XmlDomUtils.getElementByPath(doc.getDocumentElement(), Collections.singletonList("buses"));
+        if (allBuses != null) {
+            for (Element b : ServiceClientEditor.elementChildren(allBuses)) {
+                otherTargets |= b.getAttribute("name").startsWith(requesterKebab + "-to-");
+            }
+        }
+        if (!otherTargets) {
+            Element replies = busElement(doc, repliesBus(requesterKebab));
+            if (replies != null) {
+                XmlDomUtils.removeElement(replies);
+                changed = true;
+            }
+            for (Element app : apps(doc)) {
+                Element messaging = template.equals(app.getAttribute("name"))
+                    ? ServiceClientEditor.directChild(app, "messaging") : null;
+                Element join = messaging == null ? null
+                    : ServiceClientEditor.childNamed(messaging, "bus", repliesBus(requesterKebab));
+                if (join != null) {
+                    XmlDomUtils.removeElement(join);
+                    changed = true;
+                }
             }
         }
         String perBus = busVar(busName);
@@ -562,6 +621,37 @@ public final class RequestReplyEditor {
                 + "}", List.of(plan.servicePackage + ".requests.RequestReply"), dryRun, cs);
         }
         return changed;
+    }
+
+    static final String BUSES_MARKER = "// @request-reply-buses";
+
+    /**
+     * An injection point in Main that gives each request-reply bus its own loopback connection
+     * ({@code RequestReply.configureBuses}), once per requester, before Main's first injection point.
+     */
+    private static boolean addBusConfigurer(Path appRoot, Plan plan, boolean dryRun, ChangeSet.Builder cs) throws IOException {
+        Path main = AppIntrospector.resolveMainJavaFile(appRoot, plan.requesterKebab);
+        String source = Files.readString(main);
+        boolean added = false;
+        int at = source.indexOf("@AppInjectionPoint");
+        if (!source.contains(BUSES_MARKER)) {
+            if (at < 0) {
+                throw new IllegalStateException(main + " has no @AppInjectionPoint to place the request-reply bus"
+                    + " configuration beside; it is not a Main App Builder generated");
+            }
+            int lineStart = source.lastIndexOf('\n', at) + 1;
+            String indent = source.substring(lineStart, at);
+            String method = indent + BUSES_MARKER + ": each request-reply bus connects on its own on loopback (see"
+                + " RequestReply.configureBuses)\n"
+                + indent + "@AppInjectionPoint\n"
+                + indent + "public void configureRequestReplyBuses(final com.neeve.aep.AepEngineDescriptor descriptor) {\n"
+                + indent + "    " + plan.servicePackage + ".requests.RequestReply.configureBuses(descriptor);\n"
+                + indent + "}\n\n";
+            if (!dryRun) Files.writeString(main, source.substring(0, lineStart) + method + source.substring(lineStart));
+            cs.addModified(main);
+            added = true;
+        }
+        return added;
     }
 
     /** Whether Main handles {@code fqn}: a handler's type as written may be qualified or simple. */
@@ -688,6 +778,7 @@ public final class RequestReplyEditor {
             t.put("ServicePackageName", TokenUtils.toPackagePath(requesterKebab));
             t.put("RequesterEngine", requesterEngine);
             t.put("RoeNamespace", roeNamespace);
+            t.put("RequesterService", requesterKebab);
             return t;
         }
 
