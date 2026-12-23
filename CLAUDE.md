@@ -847,6 +847,22 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   ask from a turn that has ended is refused, the peer table is capped to fit one Rumi string, and
   `askTimeoutMillis` stops a peer that never answers. ⚠️ The SDK's final transcript flush is shielded from
   cancellation: on stdin EOF the process fails every pending wait AND refuses new sends, or it never exits.
+- ⚠️ **Calling an agent IS Rumi request-reply (RUMI-642, Girish 2026-12-23: one mechanism, not two).** Each agent's
+  api.xml declares `startTurn` (AgentRequest → AgentReply). `AgentCallers` now ENABLES request-reply (RUMI-666's
+  `enable_request_reply_with`) for every service with every agent and between agents (peers), on the same triggers
+  as the joins below, and removing an agent disables its callers first (`AgentCallers.leave`, before `ServiceRemover`'s
+  refusals). The agent records the turn's requestor id and request number in `AgentSession` and answers with
+  `sendReply(requestorId, requestNumber, msg)` from any later transaction: each AgentNotification is an intermediate
+  reply, the AgentReply closes it (several replies to one request PROVEN on 4.0.669); a refused request is answered
+  through the request itself, and one that is not a request is logged, never `sendReply`'d (that stops the engine).
+  `AgentCalls` and the agent's peer asks keep their session+turn correlation and send on `<service>-to-<agent>` with
+  the metadata stamped inline (no dependency on `RequestReply`, which a single-agent app's agent lacks); replies come
+  back on `<service>-replies`. The agents bus now carries ONLY `agent-broadcast`. ⚠️ **A caller's AgentCalls handlers
+  must be in Main BEFORE request-reply is enabled**: enabling adds a generic reply handler for any reply type Main does
+  not handle yet, which took AgentReply from AgentCalls, so every webservice ask timed out (the gate caught it).
+  ⚠️ `AgentServiceTest` reads results from replicated state, so it never proved replies reach a caller:
+  `AgentCallerTest` does. The text below describes the RUMI-591 calling helper, still current except where it names
+  the agents bus.
 - **Every service is an agent caller (RUMI-591), with NO operation** (Girish, 2026-12-18): `AgentCallers` runs
   inside `add_service`/`remove_service`. The first agent joins every other service to `<app>-agents`
   (`agent-replies`, filter `requester=<service>`); a service added later joins on creation; the last agent's removal
