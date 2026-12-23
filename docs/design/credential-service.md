@@ -110,6 +110,7 @@ In the process:
 - No secret is in any log line, exception message or `toString`. Errors name the connector and the status only.
 - The read side of the CRUD API never returns one.
 - On disk: the credential service's store, transaction log and retained outbound messages (protected by disk
-  encryption until RUMI-649). Subscribers keep credentials in memory only.
+  encryption until RUMI-649), and the CALLER's outbound messages for what a user enters (`CredentialSet` carries it),
+  until acknowledged. Subscribers keep credentials in memory only; event-sourced services cannot be subscribers.
 - Every URL the service calls is https (http only to loopback, for tests), and discovery refuses a redirect to
   another host.

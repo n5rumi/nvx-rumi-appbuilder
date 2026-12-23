@@ -615,7 +615,14 @@ Sutra's (SUT-431), and so is carrying the user on the app's own messages.
   connection is an MCP server with the allowed tools, a REST one a `call_<connector>` tool limited to the allowed methods
   and to paths under its own URL, with redirects never followed. Stub prompt: `connections:` (names only).
 - ⚠️ **On disk, secrets are in the credential service's store, transaction log and retained outbound messages**,
-  protected by disk encryption until the app key (RUMI-649). Never logged: errors carry a provider's error CODE and HTTP
+  protected by disk encryption until the app key (RUMI-649). ⚠️ **And in the CALLER's, for what a user enters**
+  (review of #66): `setCredential` carries the entered key or client secret in `CredentialSet.fieldsJson`, an ordinary
+  request, so a calling engine may keep it in its own outbound messages until they are acknowledged. Call it from the
+  admin page's REST code through the webservice's client, and treat that webservice's disk like the credential
+  service's. Event-sourced services are refused as USERS of credentials (they log every inbound message).
+- **Every reply is guarded** (`replyTo`): an API message sent one way is logged, never `sendReply`'d, which would stop
+  the engine. Provider calls run on a pool of 8; versions come from `Repository.versionCounter`, never reused; an MCP
+  server's registration is kept per connector AND redirect address, on the pending sign-in, and with each credential. Never logged: errors carry a provider's error CODE and HTTP
   status, never a body.
 - ⚠️ **Several services' jars share one classloader in-process**, so every per-service resource is under the service's
   own name (`credentials/<service>/`, `agent/<agent>/`).

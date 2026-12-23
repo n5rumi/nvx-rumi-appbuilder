@@ -70,6 +70,12 @@ public class Main {
      */
     static final String STAGED = "pending:";
 
+    /**
+     * Provider calls run on this many threads, so one provider that stalls (each call can take 40 s) cannot hold up the
+     * renewals and connects of every other connector (review of #66).
+     */
+    static final int PROVIDER_CALL_THREADS = 8;
+
     /** A token is renewed this long before it expires. */
     static final long RENEW_LEAD_MILLIS = 5 * 60 * 1000L;
     /** A sign-in started and not finished is forgotten after this. */
@@ -86,7 +92,7 @@ public class Main {
      * CredentialCallResult. Not state: a call in flight when this member stops is made again by the next renewal or the
      * user's next attempt.
      */
-    private final java.util.concurrent.ExecutorService _calls = java.util.concurrent.Executors.newSingleThreadExecutor(
+    private final java.util.concurrent.ExecutorService _calls = java.util.concurrent.Executors.newFixedThreadPool(PROVIDER_CALL_THREADS,
         new java.util.concurrent.ThreadFactory() {
             @Override
             public Thread newThread(final Runnable runnable) {
@@ -209,7 +215,7 @@ public class Main {
             }
         }
         if (status != null) {
-            _messageSender.sendReply(request, status);
+            replyTo(request, status);
         }
     }
 
@@ -223,7 +229,7 @@ public class Main {
             publish(stored, true);
             revokeAtProvider(repository, stored);
         }
-        _messageSender.sendReply(request, statusOf(null, request.getUserId(), request.getConnector()));
+        replyTo(request, statusOf(null, request.getUserId(), request.getConnector()));
     }
 
     /** getCredentialStatus: for each connector (or the one named), whether the user has a credential. Never a secret. */
@@ -231,6 +237,7 @@ public class Main {
     public void onCredentialStatusRequest(final CredentialStatusRequest request, final Repository repository) {
         final ArrayNode list = JSON_NODES.arrayNode();
         final String only = request.getConnector();
+        int bytes = 2;
         for (Catalog.Connector connector : Catalog.all()) {
             if (only == null || only.isEmpty() || only.equals(connector.id)) {
                 final CredentialStatus status = statusOf(repository.getCredentials().get(key(request.getUserId(), connector.id)),
@@ -245,12 +252,20 @@ public class Main {
                 entry.put("scopes", status.getScopes());
                 entry.put("label", status.getLabel());
                 entry.put("lastError", status.getLastError());
+                // one Rumi string holds 32767 bytes: whole entries only, the rest named as left out (review of #66)
+                bytes += entry.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
+                if (bytes > 30000) {
+                    list.remove(list.size() - 1);
+                    if (list.size() == 0 || !list.get(list.size() - 1).has("unlisted")) {
+                        list.addObject().put("unlisted", "more connectors than fit in one reply: ask for one by name");
+                    }
+                }
             }
         }
         final CredentialStatusList reply = CredentialStatusList.create();
         reply.setUserId(request.getUserId());
         reply.setStatusesJson(list.toString());
-        _messageSender.sendReply(request, reply);
+        replyTo(request, reply);
     }
 
     // ---- sign-in at the provider (oauth_user, oauth_dcr) ------------------------------------------------------------
@@ -281,7 +296,7 @@ public class Main {
         }
         if (problem != null) {
             reply.setLastError(problem);
-            _messageSender.sendReply(request, reply);
+            replyTo(request, reply);
         }
         else {
             final PendingConnect pending = PendingConnect.create();
@@ -299,7 +314,7 @@ public class Main {
             else {
                 reply.setAuthorizeUrl(OAuthClient.authorizeUrl(connector.auth("authorizeUrl", ""), client(connector)[0],
                     pending.getRedirectUri(), String.join(" ", connector.scopes()), pending.getOauthState(), pending.getVerifier(), null));
-                _messageSender.sendReply(request, reply);
+                replyTo(request, reply);
             }
         }
     }
@@ -321,7 +336,7 @@ public class Main {
             problem = "the provider sent no code";
         }
         if (problem != null) {
-            _messageSender.sendReply(request, refusal(request.getUserId(), request.getConnector(), problem));
+            replyTo(request, refusal(request.getUserId(), request.getConnector(), problem));
         }
         else {
             final String staged = STAGED + key(request.getUserId(), connector.id);
@@ -433,8 +448,7 @@ public class Main {
         final long version = stored.getVersion();
         final String verifier = pending.getVerifier();
         final String redirectUri = pending.getRedirectUri();
-        final String registration = "oauth_dcr".equals(connector.authType)
-            ? registration(repository, connector.id, redirectUri) : null;
+        final String registration = "oauth_dcr".equals(connector.authType) ? pending.getRegistrationJson() : null;
         if (registration != null) {
             // the credential keeps the client it was issued to: its refresh and revoke must use that one
             final com.fasterxml.jackson.databind.node.ObjectNode secret =
@@ -625,6 +639,7 @@ public class Main {
             final CredentialConnectUrl reply = CredentialConnectUrl.create();
             reply.setUserId(pending.getUserId());
             reply.setConnector(connector.id);
+            pending.setRegistrationJson(kept);
             reply.setAuthorizeUrl(dcrAuthorizeUrl(Entered.read(kept), pending));
             sendReply(requestor, requestNumber, reply);
         }
@@ -677,6 +692,9 @@ public class Main {
                 kept.setRegistrationJson(result.getRegistrationJson());
                 // one per connector AND redirect address: a sign-in from another page never replaces the client others hold
                 repository.getRegistrations().put(registrationKey(pending.getConnector(), pending.getRedirectUri()), kept);
+                // and the sign-in keeps the client its authorize URL names: another sign-in's registration may replace the
+                // shared one before this one finishes (review of #66)
+                pending.setRegistrationJson(result.getRegistrationJson());
                 reply.setAuthorizeUrl(dcrAuthorizeUrl(Entered.read(result.getRegistrationJson()), pending));
             }
             else {
@@ -715,6 +733,20 @@ public class Main {
         return app;
     }
 
+    /**
+     * Answers {@code request} only when it IS a request: sendReply on a message sent one way stops the engine (and on
+     * Solace, the queued message stops it again on every start), taking every user's credentials down (review of #66).
+     */
+    private void replyTo(final com.neeve.rog.IRogMessage request, final com.neeve.rog.IRogMessage reply) {
+        if (_messageSender.isRequest(request)) {
+            _messageSender.sendReply(request, reply);
+        }
+        else {
+            TRACER.log("a " + request.getClass().getSimpleName() + " arrived as a one-way message: it is a request of the"
+                       + " credential service's API, answered only when sent as one", Tracer.Level.WARNING);
+        }
+    }
+
     private void sendReply(final String requestor, final long requestNumber, final com.neeve.rog.IRogMessage reply) {
         if (requestor != null && !requestor.isEmpty()) {
             _messageSender.sendReply(requestor, requestNumber, reply);
@@ -742,7 +774,10 @@ public class Main {
         stored.setStatus(status);
         stored.setLastError(null);
         stored.setUpdatedAt(_engine.getEngineTime());
-        stored.setVersion(stored.getVersion() + 1);
+        // from a counter that never goes back, so a credential deleted and made again never reuses a version an older
+        // provider call still carries (review of #66)
+        repository.setVersionCounter(repository.getVersionCounter() + 1);
+        stored.setVersion(repository.getVersionCounter());
         return stored;
     }
 

@@ -275,7 +275,9 @@ public final class OAuthClient {
                 ? json.path("expires_in").asLong() * 1000L : DEFAULT_LIFETIME_MILLIS;
             final String type = json.path("token_type").asText("bearer");
             final String refresh = json.path("refresh_token").isTextual() ? json.path("refresh_token").asText() : null;
-            final String scopes = json.path("scope").isTextual() ? json.path("scope").asText() : null;
+            // the provider's own text, bounded before it goes into a message (review of #66)
+            final String scopes = json.path("scope").isTextual() && json.path("scope").asText().length() <= 1000
+                ? json.path("scope").asText().replaceAll("[^\\x20-\\x7e]", "") : null;
             out = !"bearer".equalsIgnoreCase(type)
                 ? Outcome.failed("the token endpoint issued a " + type + " token; only bearer tokens are supported", true)
                 // a token goes into a header line: printable ASCII only, and short enough for one message (review of #66)

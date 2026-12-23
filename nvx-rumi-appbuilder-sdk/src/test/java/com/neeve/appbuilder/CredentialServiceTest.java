@@ -234,4 +234,15 @@ public class CredentialServiceTest {
         assertEquals("the API left in ROE is taken as it is", ServiceBuilder.ServiceType.CREDENTIAL,
                      AppIntrospector.resolveServiceType(app, "keys"));
     }
+
+    @Test
+    public void aServiceWithACredentialsDirectoryOfItsOwnIsNotTheCredentialService() throws Exception {
+        TestAppFactory.addProcessor(app, "orders");
+        Path own = AppIntrospector.resolveServiceModuleDir(app, "orders").resolve("src/main/resources/credentials");
+        Files.createDirectories(own);
+        Files.writeString(own.resolve("tls.pem"), "not a catalog");
+        assertEquals(ServiceBuilder.ServiceType.PROCESSOR, AppIntrospector.resolveServiceType(app, "orders"));
+        TestAppFactory.addCredentialService(app, "vault");
+        assertEquals(ServiceBuilder.ServiceType.CREDENTIAL, AppIntrospector.resolveServiceType(app, "vault"));
+    }
 }

@@ -263,7 +263,8 @@ public final class AppIntrospector {
             type = ServiceBuilder.ServiceType.AGENT;
         }
         // RUMI-644: before the processor check too; a credential service is recognised by its connector catalog
-        else if (Files.isDirectory(moduleDir.resolve(CREDENTIAL_CATALOG_DIR))) {
+        // its own catalog FILE, not just a credentials directory, which any service may have for its own files (review of #66)
+        else if (Files.isRegularFile(moduleDir.resolve(CREDENTIAL_CATALOG_DIR).resolve(TokenUtils.toKebabCase(serviceName)).resolve("connectors.json"))) {
             type = ServiceBuilder.ServiceType.CREDENTIAL;
         }
         else if (Files.exists(resolveStateXmlFile(appRoot, serviceName))) {
