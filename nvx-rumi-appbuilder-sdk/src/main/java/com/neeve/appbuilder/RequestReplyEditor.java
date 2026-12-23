@@ -290,6 +290,20 @@ public final class RequestReplyEditor {
         return plan;
     }
 
+    /** True when {@code service} runs as several partitions, which request-reply does not support yet. */
+    static boolean isPartitioned(Path appRoot, String service) throws IOException {
+        Map<String, String> tokens = AppIntrospector.loadAppParams(appRoot).getTokenMap();
+        Document config = ServiceClientEditor.loadConfig(ConnectorSupport.configPath(appRoot, tokens));
+        boolean partitioned;
+        try {
+            ServiceClientEditor.engineName(config, tokens, TokenUtils.toKebabCase(service));
+            partitioned = false;
+        } catch (IllegalArgumentException several) {
+            partitioned = true;
+        }
+        return partitioned;
+    }
+
     /** The one engine serving {@code kebab}: a partitioned service has several, and a requester or target has one. */
     private static String singleEngine(Document config, Map<String, String> tokens, String kebab, String role) {
         String engine;

@@ -174,7 +174,7 @@ public class Main {
             if (session.getActiveTurnId() != null && session.getStopRequested()) {
                 // Its stop may have been lost with the old process: the requester asked for it to end, so it ends.
                 replyToTurn(session, "stopped", "the turn was stopped");
-                endTurn(session);
+                endTurn(repository, session);
                 session.setTurns(session.getTurns() + 1);
             }
             else if (session.getActiveTurnId() != null && session.getActivePrompt() != null) {
@@ -192,7 +192,7 @@ public class Main {
                 // A turn recorded without its prompt cannot be continued: end it rather than leave the session busy.
                 replyToTurn(session, "error",
                       "the agent restarted or failed over during this turn; send the request again");
-                endTurn(session);
+                endTurn(repository, session);
             }
         }
         repository.setActiveTurns(active);
@@ -217,7 +217,7 @@ public class Main {
                 if (session.getActiveTurnId() != null) {
                     replyToTurn(session, "error",
                           "the agent process failed during this turn");
-                    endTurn(session);
+                    endTurn(repository, session);
                     session.setTurns(session.getTurns() + 1);
                 }
             }
@@ -402,7 +402,7 @@ public class Main {
             else if (last) {
                 replyToTurn(session, "result".equals(kind) ? "ok" : kind, payload);
                 endAsksOf(repository, event.getSessionId(), event.getTurnId());
-                endTurn(session);
+                endTurn(repository, session);
                 session.setTurns(session.getTurns() + 1);
                 if ("result".equals(kind)) {
                     session.setEstablished(true);
@@ -542,16 +542,6 @@ public class Main {
         for (AgentAsk ask : open) {
             endAsk(repository, ask);
         }
-        // and what it asked or sent engines: a late reply then finds nothing and is dropped
-        final List<Long> done = new ArrayList<Long>();
-        for (EngineAsk engineAsk : repository.getEngineAsks().values()) {
-            if (engineAsk.getSessionId().equals(sessionId) && engineAsk.getTurnId().equals(turnId)) {
-                done.add(Long.valueOf(engineAsk.getRequestNumber()));
-            }
-        }
-        for (Long number : done) {
-            repository.getEngineAsks().remove(number.longValue());
-        }
     }
 
     /** Ends an ask no one will wait for any more: the peer is told to stop the turn, and the ask is forgotten. */
@@ -567,8 +557,8 @@ public class Main {
 
     // ---- engines (RUMI-642) ----------------------------------------------------------------------------------------
 
-    /** A Rumi string holds 32767 bytes: what goes to the process in one message stays well under it. */
-    private static final int MAX_ENGINE_TEXT_CHARS = 30_000;
+    /** A Rumi string holds 32767 bytes: what goes to the process in one message stays under it, counted in UTF-8. */
+    private static final int MAX_ENGINE_TEXT_BYTES = 30_000;
 
     /** list_engines: each allowed engine's purpose and the messages the agent may send it. */
     @EventHandler
@@ -595,7 +585,7 @@ public class Main {
             }
             engines.add(entry);
         }
-        acknowledge(list.getSessionId(), list.getAckId(), clip(engines.toString(), MAX_ENGINE_TEXT_CHARS));
+        acknowledge(list.getSessionId(), list.getAckId(), clipUtf8(engines.toString(), MAX_ENGINE_TEXT_BYTES));
     }
 
     /** describe_engine: an allowed engine's api.xml, and the ROE definitions (documentation included) of its messages. */
@@ -629,7 +619,7 @@ public class Main {
                 text.append('\n').append(messageXml(roe, message));
             }
         }
-        acknowledge(describe.getSessionId(), describe.getAckId(), clip(text.toString(), MAX_ENGINE_TEXT_CHARS));
+        acknowledge(describe.getSessionId(), describe.getAckId(), clipUtf8(text.toString(), MAX_ENGINE_TEXT_BYTES));
     }
 
     /** ask_engine: request-reply with an allowed engine; the reply comes back to the tool call. */
@@ -694,6 +684,11 @@ public class Main {
         else if (allowed == null || !allowed.contains(send.getMessageName())) {
             result = "error: this agent may not send " + send.getMessageName() + " to '" + send.getEngine() + "'; see list_engines";
         }
+        else if (operationsOf(send.getEngine()).containsKey(send.getMessageName())) {
+            // sent one way, a request reaches a handler that replies, and replying to what is not a request stops that
+            // engine (review of #64)
+            result = "error: " + send.getMessageName() + " is a request with a reply: send it with ask_engine";
+        }
         else {
             final String hash = payloadHash(send.getMessageName(), send.getJson());
             if (engineAskFor(repository, send.getSessionId(), send.getTurnId(), send.getMessageName(), hash, true) != null) {
@@ -729,7 +724,7 @@ public class Main {
     void answerEngineReply(final com.neeve.rog.IRogMessage reply, final Repository repository) {
         final EngineAsk ask = repository.getEngineAsks().get(reply.getRequestId());
         if (ask != null && !ask.getOneWay() && !ask.getReplied()) {
-            final String json = clip(reply.serializeToJson(), MAX_ENGINE_TEXT_CHARS);
+            final String json = clipUtf8(reply.serializeToJson(), MAX_ENGINE_TEXT_BYTES);
             ask.setReplied(true);
             ask.setReply(json);
             answer(ask.getAskId(), "reply", "ok", json);
@@ -748,11 +743,20 @@ public class Main {
             final Class<?> type = Class.forName("{{AppPackageName}}.roe." + message);
             final com.neeve.rog.IRogMessage built = (com.neeve.rog.IRogMessage)type.getMethod("create").invoke(null);
             type.getMethod("deserializeFromJson", String.class).invoke(built, json == null || json.isBlank() ? "{}" : json);
-            try {
-                type.getMethod("setUserId", long.class).invoke(built, Long.valueOf(userId));
+            boolean otherUserId = false;
+            boolean longUserId = false;
+            for (java.lang.reflect.Method m : type.getMethods()) {
+                if (m.getName().equals("setUserId") && m.getParameterCount() == 1) {
+                    longUserId |= m.getParameterTypes()[0] == long.class;
+                    otherUserId |= m.getParameterTypes()[0] != long.class;
+                }
             }
-            catch (NoSuchMethodException noUserField) {
-                // the message carries no user: nothing to fill
+            if (otherUserId && !longUserId) {
+                // the user is the turn's, never the model's: a userId that cannot take it would keep what the model wrote
+                throw new IllegalStateException(message + " has a userId that is not a Long, so this agent cannot fill it with the turn's user");
+            }
+            if (longUserId) {
+                type.getMethod("setUserId", long.class).invoke(built, Long.valueOf(userId));
             }
             if (requestNumber >= 0) {
                 built.setRequestId(requestNumber);
@@ -765,6 +769,9 @@ public class Main {
         }
         catch (ReflectiveOperationException | ClassCastException noSuchMessage) {
             refused = message + " is not a message of this app's ROE model";
+        }
+        catch (IllegalStateException userIdNotLong) {
+            refused = userIdNotLong.getMessage();
         }
         catch (RuntimeException noBus) {
             refused = "could not send to '" + engine + "' [" + noBus + "]";
@@ -811,6 +818,10 @@ public class Main {
         return hex;
     }
 
+    /** Per engine, the allowed messages engines.txt marks as requests ({@code Request -> Reply}), filled by allowedEngines. */
+    private static final java.util.Map<String, java.util.Map<String, String>> REQUESTS =
+        new java.util.concurrent.ConcurrentHashMap<String, java.util.Map<String, String>>();
+
     /** The engines this agent may call (agent/engines.txt, written by App Builder's set_allowed_engines). */
     private static java.util.Map<String, List<String>> allowedEngines() {
         final java.util.Map<String, List<String>> out = new java.util.LinkedHashMap<String, List<String>>();
@@ -821,12 +832,19 @@ public class Main {
                 final int colon = l.indexOf(':');
                 if (!l.isEmpty() && !l.startsWith("#") && colon > 0) {
                     final List<String> messages = new ArrayList<String>();
+                    final java.util.Map<String, String> requests = new java.util.LinkedHashMap<String, String>();
                     for (String m : l.substring(colon + 1).split(",")) {
-                        if (!m.trim().isEmpty()) {
-                            messages.add(m.trim());
+                        final int arrow = m.indexOf("->");
+                        final String name = (arrow >= 0 ? m.substring(0, arrow) : m).trim();
+                        if (!name.isEmpty()) {
+                            messages.add(name);
+                            if (arrow >= 0) {
+                                requests.put(name, m.substring(arrow + 2).trim());
+                            }
                         }
                     }
                     out.put(l.substring(0, colon).trim(), messages);
+                    REQUESTS.put(l.substring(0, colon).trim(), requests);
                 }
             }
         }
@@ -835,7 +853,7 @@ public class Main {
 
     /** An engine's api.xml operations, request message to reply message, from the copy its build made. */
     private static java.util.Map<String, String> operationsOf(final String engine) {
-        final java.util.Map<String, String> out = new java.util.LinkedHashMap<String, String>();
+        final java.util.Map<String, String> out = new java.util.LinkedHashMap<String, String>(REQUESTS.getOrDefault(engine, java.util.Collections.emptyMap()));
         final String api = engineResource(engine, "api.xml");
         if (api != null) {
             final java.util.regex.Matcher op = java.util.regex.Pattern.compile("<operation\\b[^>]*>").matcher(api);
@@ -938,6 +956,32 @@ public class Main {
         return PEER_MISSED_BROADCASTS * Math.max(BROADCAST_INTERVAL_MILLIS, peer.getIntervalMillis());
     }
 
+    /**
+     * At most {@code maxBytes} of UTF-8, never cut inside a character, with a note when cut: a Rumi string holds 32767
+     * BYTES, and 30 000 characters of non-Latin text is far more (review of #64).
+     */
+    private static String clipUtf8(final String text, final int maxBytes) {
+        final String value = text == null ? "" : text;
+        final String note = "... [cut to fit one message]";
+        String out = value;
+        if (value.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            final int budget = maxBytes - note.length();
+            int bytes = 0;
+            int end = 0;
+            while (end < value.length()) {
+                final int cp = value.codePointAt(end);
+                final int size = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+                if (bytes + size > budget) {
+                    break;
+                }
+                bytes += size;
+                end += Character.charCount(cp);
+            }
+            out = value.substring(0, end) + note;
+        }
+        return out;
+    }
+
     private static String clip(final String text, final int max) {
         final String value = text == null ? "" : text;
         return value.length() <= max ? value : value.substring(0, max) + "...";
@@ -958,7 +1002,17 @@ public class Main {
         }
     }
 
-    private static void endTurn(final AgentSession session) {
+    /** Ends the session's turn, and drops what it asked or sent engines: a late reply then finds nothing (review of #64). */
+    private static void endTurn(final Repository repository, final AgentSession session) {
+        final List<Long> done = new ArrayList<Long>();
+        for (EngineAsk engineAsk : repository.getEngineAsks().values()) {
+            if (engineAsk.getSessionId().equals(session.getSessionId()) && engineAsk.getTurnId().equals(session.getActiveTurnId())) {
+                done.add(Long.valueOf(engineAsk.getRequestNumber()));
+            }
+        }
+        for (Long number : done) {
+            repository.getEngineAsks().remove(number.longValue());
+        }
         session.setActiveTurnId(null);
         session.setActiveRequester(null);
         session.setActiveRequestorId(null);

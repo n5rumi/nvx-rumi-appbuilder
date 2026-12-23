@@ -64,6 +64,47 @@ public class EngineAccessEditorTest {
     }
 
     @Test
+    public void theListMarksRequestsWiringMessagesAreRefusedAndTheUserMustBeALong() throws Exception {
+        EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("orders", List.of("LookupOrder")), false);
+        String list = Files.readString(agentModule.resolve(EngineAccessEditor.LIST_FILE));
+        assertTrue("a request names its reply, so the agent never sends it one way: " + list, list.contains("orders: LookupOrder -> OrderFound"));
+        try {
+            EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("orders", List.of("AgentReply")), false);
+            fail("App Builder's own wiring is not an engine's to be sent");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("takes no AgentReply"));
+        }
+        MessageEditor.addMessage(appRoot, "orders", FieldEditor.ModelScope.ROE_MESSAGES, "Audit",
+            List.of(new FieldDef("userId", "String", Map.of())), false);
+        JavaSourceEditor.addHandler(appRoot, "orders", "onAudit", "Audit", "System.out.println(message);", false);
+        try {
+            EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("orders", List.of("Audit")), false);
+            fail("a userId the turn's user cannot fill");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("userId of type String"));
+        }
+    }
+
+    @Test
+    public void aRefusedRequestReplyWritesNothing() throws Exception {
+        TestAppFactory.addProcessor(appRoot, "ledger", ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 2);
+        MessageEditor.addMessage(appRoot, "ledger", FieldEditor.ModelScope.ROE_MESSAGES, "Post",
+            List.of(new FieldDef("amount", "Long", Map.of())), false);
+        MessageEditor.addMessage(appRoot, "ledger", FieldEditor.ModelScope.ROE_MESSAGES, "Posted",
+            List.of(new FieldDef("ok", "Boolean", Map.of())), false);
+        ApiOperationEditor.addOperation(appRoot, "ledger", "post", "Post", "Posted", false);
+        String pom = Files.readString(agentModule.resolve("pom.xml"));
+        try {
+            EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("ledger", List.of("Post")), false);
+            fail("a partitioned engine cannot be asked");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("partitions"));
+        }
+        assertFalse(Files.exists(agentModule.resolve(EngineAccessEditor.LIST_FILE)));
+        assertEquals(pom, Files.readString(agentModule.resolve("pom.xml")));
+    }
+
+    @Test
     public void allowingAnEngineWritesTheListTheCopyStepsAndTheRequestReply() throws Exception {
         ChangeSet cs = EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("orders", List.of("LookupOrder")), false);
         assertFalse(cs.isNoop());

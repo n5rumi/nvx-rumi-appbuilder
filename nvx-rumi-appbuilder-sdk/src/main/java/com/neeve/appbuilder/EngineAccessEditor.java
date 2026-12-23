@@ -23,6 +23,7 @@ package com.neeve.appbuilder;
 
 import com.neeve.appbuilder.model.ApiOperationDef;
 import com.neeve.appbuilder.model.ChangeSet;
+import com.neeve.appbuilder.model.FieldDef;
 import com.neeve.appbuilder.model.HandlerDef;
 
 import java.io.IOException;
@@ -86,11 +87,16 @@ public final class EngineAccessEditor {
             result = ChangeSet.noop(agentKebab + " already has exactly those engines");
         } else {
             ChangeSet.Builder cs = ChangeSet.builder();
+            // every refusal request-reply can raise (a partitioned engine, a clashing name...) is met before anything
+            // is written, or the agent would list an engine it has no bus to (review of #64)
+            for (String engine : wanted.keySet()) {
+                RequestReplyEditor.enableRequestReplyWith(appRoot, agentKebab, engine, true);
+            }
             Path module = AppIntrospector.resolveServiceModuleDir(appRoot, agent);
             Path list = module.resolve(LIST_FILE);
             if (!dryRun) {
                 Files.createDirectories(list.getParent());
-                Files.writeString(list, render(wanted), StandardCharsets.UTF_8);
+                Files.writeString(list, render(appRoot, wanted), StandardCharsets.UTF_8);
             }
             cs.addModified(list);
             Path pom = module.resolve("pom.xml");
@@ -131,10 +137,22 @@ public final class EngineAccessEditor {
                 if (!l.isEmpty() && !l.startsWith("#") && colon > 0) {
                     List<String> messages = new ArrayList<>();
                     for (String m : l.substring(colon + 1).split(",")) {
-                        if (!m.isBlank()) messages.add(m.trim());
+                        String name = m.contains("->") ? m.substring(0, m.indexOf("->")) : m;
+                        if (!name.isBlank()) messages.add(name.trim());
                     }
                     out.put(l.substring(0, colon).trim(), messages);
                 }
+            }
+        }
+        return out;
+    }
+
+    /** An engine's api.xml operations, request to reply, by simple name. */
+    private static Map<String, String> operationsOf(Path appRoot, String engine) throws IOException {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (Files.exists(AppIntrospector.resolveApiXmlFile(appRoot, engine))) {
+            for (ApiOperationDef op : ApiIntrospector.listOperations(appRoot, engine)) {
+                if (op.getOutMessage() != null) out.put(simple(op.getInMessage()), simple(op.getOutMessage()));
             }
         }
         return out;
@@ -162,14 +180,30 @@ public final class EngineAccessEditor {
         if (Files.exists(AppIntrospector.resolveApiXmlFile(appRoot, engine))) {
             for (ApiOperationDef op : ApiIntrospector.listOperations(appRoot, engine)) taken.add(simple(op.getInMessage()));
         }
+        // what App Builder's own wiring handles is never the engine's to be sent by a model: the agent messages, the
+        // request-reply timeout, and the replies to the engine's own requests (review of #64: a forged reply or timeout)
+        Set<String> wiring = new LinkedHashSet<>();
+        for (String[] shared : ServiceBuilder.SHARED_AGENT_MESSAGES) wiring.add(shared[0]);
+        wiring.add(RequestReplyEditor.TIMEOUT_MESSAGE);
+        for (com.neeve.appbuilder.model.RequestReplyTargetDef t : RequestReplyEditor.listRequestReplyTargets(appRoot, engine)) {
+            wiring.addAll(operationsOf(appRoot, t.getTarget()).values());
+        }
         for (HandlerDef h : HandlerIntrospector.listHandlers(appRoot, engine)) {
-            if (h.getMessageType() != null) taken.add(simple(h.getMessageType()));
+            if (h.getMessageType() != null && !wiring.contains(simple(h.getMessageType()))) taken.add(simple(h.getMessageType()));
         }
         List<String> out = new ArrayList<>();
         for (String m : messages) {
             String name = simple(m.trim());
             if (MessageIntrospector.getMessage(appRoot, null, name, FieldEditor.ModelScope.ROE_MESSAGES) == null) {
                 throw new IllegalArgumentException(name + " is not in the shared ROE model, so an agent cannot send it");
+            }
+            // the user on an engine message is the turn's, filled as a long: a userId of any other type would keep what
+            // the model wrote (review of #64)
+            for (FieldDef f : MessageIntrospector.getMessage(appRoot, null, name, FieldEditor.ModelScope.ROE_MESSAGES).getFields()) {
+                if (f.getName().equals("userId") && !"long".equalsIgnoreCase(f.getType())) {
+                    throw new IllegalArgumentException(name + " has a userId of type " + f.getType() + ": an agent fills"
+                        + " userId with the turn's user, a Long, so make that field a Long before allowing the message");
+                }
             }
             if (!taken.contains(name)) {
                 throw new IllegalArgumentException("'" + engine + "' takes no " + name + ": it is neither the request of one"
@@ -180,11 +214,15 @@ public final class EngineAccessEditor {
         return out;
     }
 
-    private static String render(Map<String, List<String>> engines) {
+    private static String render(Path appRoot, Map<String, List<String>> engines) throws IOException {
         StringBuilder s = new StringBuilder("# The engines this agent may call, and the messages it may send each (RUMI-642).\n"
+            + "# A request names its reply (Request -> Reply): the agent sends it only with ask_engine, never one way.\n"
             + "# Written by App Builder: set it with set_allowed_engines, not by hand.\n");
         for (Map.Entry<String, List<String>> e : engines.entrySet()) {
-            s.append(e.getKey()).append(": ").append(String.join(", ", e.getValue())).append('\n');
+            Map<String, String> ops = operationsOf(appRoot, e.getKey());
+            List<String> entries = new ArrayList<>();
+            for (String m : e.getValue()) entries.add(ops.containsKey(m) ? m + " -> " + ops.get(m) : m);
+            s.append(e.getKey()).append(": ").append(String.join(", ", entries)).append('\n');
         }
         return s.toString();
     }

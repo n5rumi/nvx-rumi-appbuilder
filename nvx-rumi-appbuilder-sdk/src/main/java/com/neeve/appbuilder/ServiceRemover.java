@@ -120,14 +120,17 @@ public final class ServiceRemover {
         ChangeSet.Builder cs = ChangeSet.builder();
         // RUMI-642: an agent's callers were enabled for request-reply with it by App Builder, not by the developer, so
         // removing the agent disables them (their calling code stays, as RUMI-591 left it). Its refusals have run.
-        if (moduleDirExists && AppIntrospector.resolveServiceType(appRoot, serviceName) == ServiceBuilder.ServiceType.AGENT) {
+        boolean agent = moduleDirExists && AppIntrospector.resolveServiceType(appRoot, serviceName) == ServiceBuilder.ServiceType.AGENT;
+        if (agent) {
             AgentCallers.leave(appRoot, serviceName, dryRun, cs);
         }
         // RUMI-666: a service others are enabled for request-reply with cannot go while they are, or their generated
         // requests class would name a target that is gone. Refused here, with the other refusals, before anything is
         // written.
         List<RequestReplyTargetDef> callers = new ArrayList<>();
-        for (RequestReplyTargetDef t : RequestReplyEditor.listRequestReplyTargets(appRoot, null)) {
+        // an agent's callers were all disabled by leave() above; on a dry run nothing was written, so the disk still lists
+        // them and must not be read as callers left behind (review of #64)
+        for (RequestReplyTargetDef t : agent ? List.<RequestReplyTargetDef>of() : RequestReplyEditor.listRequestReplyTargets(appRoot, null)) {
             if (t.getTarget().equals(kebab) && !t.getRequester().equals(kebab)) callers.add(t);
         }
         if (!callers.isEmpty()) {

@@ -147,6 +147,46 @@ public class AgentCallersTest {
     }
 
     @Test
+    public void aPartitionedServiceIsLeftOutRatherThanStoppingTheAgentHalfway() throws Exception {
+        TestAppFactory.addProcessor(app, "ledger", ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 2);
+        TestAppFactory.addProcessor(app, "orders");
+        final ServiceBuilder builder = new ServiceBuilder().createService(params("assistant", ServiceBuilder.ServiceType.AGENT));
+        assertJoined("orders", "assistant");
+        assertFalse("the partitioned service is not enabled", read(config).contains("name=\"ledger-to-assistant\""));
+        assertFalse(Files.exists(main("ledger").getParent().resolve("agents/AgentCalls.java")));
+        assertTrue(builder.getOtherServicesChanged().getReason(), builder.getOtherServicesChanged().getReason().contains("several partitions"));
+        // and a partitioned service added later is created, calling no agent
+        TestAppFactory.addProcessor(app, "journal", ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 2);
+        assertFalse(read(config).contains("name=\"journal-to-assistant\""));
+    }
+
+    @Test
+    public void anAgentFromAnEarlierReleaseIsLeftOutAndTheUserFieldIsAdded() throws Exception {
+        TestAppFactory.addAgent(app, "assistant");
+        // as 1.0.35 made it: no startTurn operation, and an AgentRequest without userId
+        Files.delete(AppIntrospector.resolveApiXmlFile(app, "assistant"));
+        final Path roe = AppIntrospector.resolveRoeMessagesXmlFile(app);
+        Files.writeString(roe, read(roe).replaceAll("\\s*<field [^>]*name=\"userId\"[^>]*/>", ""), StandardCharsets.UTF_8);
+        assertFalse(read(roe).contains("\"userId\""));
+        final ServiceBuilder builder = new ServiceBuilder().createService(params("orders", ServiceBuilder.ServiceType.PROCESSOR));
+        assertTrue("the shared message gets the field the new AgentCalls uses", read(roe).contains("\"userId\""));
+        assertFalse("an old agent cannot be called with request-reply", read(config).contains("name=\"orders-to-assistant\""));
+        assertFalse(Files.exists(main("orders").getParent().resolve("agents/AgentCalls.java")));
+        assertTrue(builder.getOtherServicesChanged().getReason(), builder.getOtherServicesChanged().getReason().contains("earlier App Builder"));
+    }
+
+    @Test
+    public void aDryRunOfRemovingAnAgentIsNotRefusedForItsOwnCallers() throws Exception {
+        TestAppFactory.addProcessor(app, "orders");
+        TestAppFactory.addAgent(app, "assistant");
+        final String before = read(config);
+        final com.neeve.appbuilder.model.ChangeSet cs = ServiceRemover.removeService(app, "assistant", true);
+        assertFalse(cs.isApplied());
+        assertTrue("the callers' disabling is in the plan: " + cs.getFilesModified(), cs.getFilesModified().stream().anyMatch(p -> p.endsWith("config.xml")));
+        assertEquals("a dry run writes nothing", before, read(config));
+    }
+
+    @Test
     public void aServiceAddedToAnAppWhoseAgentPredatesTheTimeoutMessageStillCompiles() throws Exception {
         TestAppFactory.addAgent(app, "assistant");
         final Path roe = AppIntrospector.resolveRoeMessagesXmlFile(app);
