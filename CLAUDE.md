@@ -840,6 +840,32 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   logged with the restart WARNING and the give-up SEVERE. The stub prints its last words before `die-once:` and
   `die-always:` exits, and `AgentServiceTest` requires them in the file. (Inherited, it interleaved with the
   container's console and was lost in a daemonized run.)
+- **The user on a turn (RUMI-642):** `AgentRequest.userId` (a long, 0 = none; `AgentCalls.send`/`ask` take it) is
+  recorded in `AgentSession.activeUserId` before the turn starts, and every ask the turn makes, to a peer or an engine,
+  takes it from there, never from the model.
+- **Engines (RUMI-642):** an engine is a service with no agent in it.
+  - **What an agent may call:** `set_allowed_engines` (`EngineAccessEditor`, REST `PUT /v1/services/{agent}/allowed-engines`)
+    writes the agent's `src/main/resources/agent/engines.txt` (`engine: MsgA, MsgB`). Each message must be in ROE and
+    taken by the engine: an api.xml operation's request, or a handler's message. The same call enables request-reply
+    agent→engine and writes copy steps into the agent's pom, between `@agent-engines` markers.
+  - **No drift:** at every build those steps copy each engine's `src/main/purpose.txt` and api.xml, and the ROE
+    `messages.xml`, into `agent/engines/`.
+  - **Purpose:** each service's purpose (`ServicePurposeEditor`, `add_service purpose` / `set_service_purpose`; Girish's
+    option b) is the only hand-written part. It is at most 500 characters, one paragraph, refused if it looks like a
+    secret, never stored cut. The rest comes from the models.
+  - **The tools:** the process has `list_engines` / `describe_engine` / `ask_engine` / `send_engine`, an in-process
+    MCP server beside the peer tools. They reach `Main` through the connector (`engines`/`engine`/`engine_ask`/`engine_send`).
+    `ask_engine` builds the ROE message by name from the model's JSON (`create()` + `deserializeFromJson`) and sets
+    `userId` from the turn. It sends on `<agent>-to-<engine>` with metadata stamped inline, and records an `EngineAsk`
+    (a LongMap keyed by request number).
+  - **Replies:** an engine's reply reaches `answerEngineReply`, which RequestReplyEditor's generated handlers call for
+    an agent requester. It is recorded with the turn and passed to the tool call as a peer answer.
+  - **Re-drive:** a re-driven turn's same ask (same message and payload hash) gets the recorded reply, or is re-sent
+    with the same request number. `send_engine` goes out at most once per turn.
+  - **Timeouts and caps:** timeouts are ask_peer's. Replies and descriptions are capped at 30 000 characters (one Rumi
+    string).
+  - ⚠️ **`message` is a RESERVED field name**: use `messageName`.
+  - The gate's `AgentCallerTest` asks the assistant to run `engine:order-processor:LookupOrderRequest:{...}` for user 42.
 - **Peers (RUMI-560):** `list_peers` / `ask_peer` are in-process SDK MCP tools. An ask is an ordinary
   `AgentRequest` with this agent as requester, in one peer session per conversation and peer
   (`nameUUIDFromBytes(self/session/peer)`), so asks to one peer from one conversation run one at a time; an unknown

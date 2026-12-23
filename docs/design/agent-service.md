@@ -254,7 +254,7 @@ Rumi string; a peer that has not replied
 within `askTimeoutMillis` (default 10 minutes) is sent `AgentStop` and the ask fails. When the asking turn
 ends, or a new process takes over, its open asks are stopped.
 
-## One request-reply mechanism for agents (RUMI-642)
+## One request-reply mechanism for agents (RUMI-642, built)
 
 Decided by Girish on 2026-12-22 and 2026-12-23, and built on RUMI-666, Rumi's own request-reply between services.
 The ticket comments hold the history.
