@@ -906,7 +906,7 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   null" (the gate caught it). **What the joins change is REPORTED (RUMI-594):**
   `ServiceBuilder.getOtherServicesChanged()` (the most recent `createService` call; absolute paths; a noop when nothing
   else changed), REST `add_service`'s `otherServicesChanged` (the service's fields stay at the top level through
-  `@JsonUnwrapped`; absent when null; a service that cannot be read back is an error, never `{}`), passed through by the
+  `@JsonUnwrapped`; absent for a noop, UNLESS its reason names what was `Left out:` (RUMI-642, review of #65); a service that cannot be read back is an error, never `{}`), passed through by the
   Dev MCP. ⚠️ The CLI does NOT print it yet: `rumi dev service add` discards the builder; n5-rumi-cli-developer
   adds it at the 1.0.33 pin. Only adding an agent
   changes OTHER services; a service added later changes only itself. ⚠️ A webservice sends THROUGH THE ENGINE (`ask` injects; `onAgentRequest` forwards) never from
