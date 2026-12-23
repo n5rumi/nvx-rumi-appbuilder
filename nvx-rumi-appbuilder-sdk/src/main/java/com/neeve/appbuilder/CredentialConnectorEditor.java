@@ -60,7 +60,7 @@ import org.w3c.dom.Document;
  * {@code kind} is {@code rest} (a base URL) or {@code mcp} (an MCP server URL). {@code auth.type}: {@code header}
  * (with {@code auth.header}, the header's name), {@code bearer}, {@code basic}, {@code none},
  * {@code oauth_client_credentials} ({@code tokenUrl}, optional {@code scopes}, {@code recipe} "q2" or
- * {@code tokenStyle} "svs"), {@code oauth_user} ({@code authorizeUrl}, {@code tokenUrl}, optional {@code revokeUrl},
+ * {@code tokenStyle} "svs"; with q2, {@code scopeExtras}, the last of which carries the bank), {@code oauth_user} ({@code authorizeUrl}, {@code tokenUrl}, optional {@code revokeUrl},
  * {@code scopes}, {@code clientIdEnv}, optional {@code clientSecretEnv}) or {@code oauth_dcr} (an MCP server that
  * registers clients itself: discovered at sign-in; {@code kind} mcp). {@code fields}: what the user enters beyond the
  * type's own (Q2's bank name), each {@code {name, label, type: text|secret|choice|scopes, required, goesTo, choices}}.
@@ -265,6 +265,17 @@ public final class CredentialConnectorEditor {
             }
         }
         if ("q2".equals(recipe)) {
+            // the bank goes on the LAST extra scope (<extra>:<bank>): without extras it would be silently dropped (review of #66)
+            JsonArray extras = auth.has("scopeExtras") && auth.get("scopeExtras").isJsonArray() ? auth.getAsJsonArray("scopeExtras") : null;
+            if (extras == null || extras.size() == 0) {
+                throw new IllegalArgumentException("the q2 recipe needs auth.scopeExtras: the scopes Q2 adds, the last of which"
+                    + " carries the bank (<scope>:<bank_name>)");
+            }
+            for (JsonElement extra : extras) {
+                if (!extra.getAsString().matches("[\\x21-\\x7e]{1,200}")) {
+                    throw new IllegalArgumentException("each of auth.scopeExtras is 1-200 printable characters with no spaces");
+                }
+            }
             List<String> needed = Arrays.asList("bank_name", "environment_scope");
             for (String name : needed) {
                 boolean has = false;

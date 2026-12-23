@@ -73,6 +73,14 @@ public final class CredentialUseEditor {
         if (AppIntrospector.resolveServiceType(appRoot, kebab) == ServiceBuilder.ServiceType.CREDENTIAL) {
             throw new IllegalArgumentException("'" + kebab + "' is the credential service: it holds every credential already");
         }
+        String policy = JavaSourceEditor.haPolicyOf(AppIntrospector.resolveMainJavaFile(appRoot, kebab));
+        if (policy != null && policy.contains("EventSourcing")) {
+            // an event-sourced service logs every message it receives, so every user's credential would land in its
+            // transaction log on the primary and the backup (review of #66)
+            throw new IllegalArgumentException("'" + kebab + "' is event-sourced: it logs every message it receives, so"
+                + " credentials published to it would be written to its transaction log. Use credentials from a"
+                + " state-replicated service");
+        }
         if (connectors == null || connectors.isEmpty()) {
             throw new IllegalArgumentException("name the connectors whose credentials '" + kebab + "' uses");
         }

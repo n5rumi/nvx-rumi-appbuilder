@@ -200,4 +200,38 @@ public class CredentialServiceTest {
         assertTrue(AgentConnectionsEditor.getAgentConnections(app, "assistant").isEmpty());
         assertEquals(List.of(), CredentialUseEditor.listCredentialUses(app, "assistant").get("assistant"));
     }
+
+    @Test
+    public void reviewOf66AnEventSourcedServiceQ2WithoutExtrasAndReAddingACredentialService() throws Exception {
+        TestAppFactory.addCredentialService(app, "vault");
+        CredentialConnectorEditor.addCredentialConnector(app,
+            "{\"id\":\"crm\",\"kind\":\"rest\",\"url\":\"https://api.crm.example\",\"auth\":{\"type\":\"bearer\"}}", false);
+        TestAppFactory.addProcessor(app, "ledger", ServiceBuilder.ServiceHAModel.EVENT_SOURCING, false, 1);
+        try {
+            CredentialUseEditor.useCredentials(app, "ledger", List.of("crm"), false);
+            fail("an event-sourced service would log every credential");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("event-sourced"));
+        }
+        String q2 = "{\"id\":\"q2\",\"kind\":\"rest\",\"url\":\"https://q2.example\",\"auth\":{\"type\":\"oauth_client_credentials\","
+            + "\"tokenUrl\":\"https://q2.example/token\",\"recipe\":\"q2\"%s},\"fields\":[{\"name\":\"bank_name\",\"goesTo\":\"recipe\"},"
+            + "{\"name\":\"environment_scope\",\"goesTo\":\"recipe\"}]}";
+        try {
+            CredentialConnectorEditor.addCredentialConnector(app, String.format(q2, ""), false);
+            fail("the bank would be dropped");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("scopeExtras"));
+        }
+        assertFalse(CredentialConnectorEditor.addCredentialConnector(app, String.format(q2, ",\"scopeExtras\":[\"bank\"]"), false).isNoop());
+
+        TestAppFactory.addProcessor(app, "orders");
+        CredentialUseEditor.useCredentials(app, "orders", List.of("crm"), false);
+        CredentialUseEditor.stopUsingCredentials(app, "orders", List.of("crm"), false);
+        CredentialConnectorEditor.removeCredentialConnector(app, "crm", false);
+        CredentialConnectorEditor.removeCredentialConnector(app, "q2", false);
+        ServiceRemover.removeService(app, "vault", false);
+        TestAppFactory.addCredentialService(app, "keys");
+        assertEquals("the API left in ROE is taken as it is", ServiceBuilder.ServiceType.CREDENTIAL,
+                     AppIntrospector.resolveServiceType(app, "keys"));
+    }
 }

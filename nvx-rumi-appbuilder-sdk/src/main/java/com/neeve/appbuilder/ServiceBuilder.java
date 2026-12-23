@@ -592,9 +592,17 @@ public class ServiceBuilder {
         for (String[] message : CREDENTIAL_MESSAGES) {
             final com.neeve.appbuilder.model.MessageDef existing =
                 MessageIntrospector.getMessage(appRoot, null, message[0], FieldEditor.ModelScope.ROE_MESSAGES);
-            if (existing != null) {
-                throw new IllegalArgumentException("the ROE model already has a message " + message[0] + ", which the credential"
-                    + " service's API uses; rename or remove it first");
+            // a credential service removed earlier leaves its API in ROE (other services' handlers still use it): that one
+            // is taken as it is; a message of the same name with other fields is refused (review of #66)
+            final java.util.Set<String> has = new java.util.HashSet<String>();
+            for (FieldDef f : existing == null ? java.util.List.<FieldDef>of() : existing.getFields()) {
+                has.add(f.getName());
+            }
+            for (int i = 1; existing != null && i < message.length; i++) {
+                if (!has.contains(message[i].split(":")[0])) {
+                    throw new IllegalArgumentException("the ROE model already has a message " + message[0] + " without the field '"
+                        + message[i].split(":")[0] + "' the credential service's API uses; rename or remove it first");
+                }
             }
         }
     }

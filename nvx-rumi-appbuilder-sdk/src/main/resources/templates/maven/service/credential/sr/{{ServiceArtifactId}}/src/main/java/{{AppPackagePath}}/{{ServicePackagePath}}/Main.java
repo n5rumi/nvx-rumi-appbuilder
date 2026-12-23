@@ -416,14 +416,13 @@ public class Main {
         final String finalScopes = scopes;
         final String finalProblem = problem;
         final boolean svs = "svs".equals(connector.auth("tokenStyle", null));
-        _calls.execute(new Runnable() {
+        call(key, version, "exchange", requestor, requestNumber, new java.util.concurrent.Callable<OAuthClient.Outcome>() {
             @Override
-            public void run() {
-                final OAuthClient.Outcome outcome = finalProblem != null ? OAuthClient.Outcome.failed(finalProblem, true)
+            public OAuthClient.Outcome call() {
+                return finalProblem != null ? OAuthClient.Outcome.failed(finalProblem, true)
                     : svs ? OAuthClient.svs(tokenUrl, secret.path("client_id").asText(), secret.path("client_secret").asText())
                     : OAuthClient.clientCredentials(tokenUrl, secret.path("client_id").asText(), secret.path("client_secret").asText(),
                                                     finalScopes.isEmpty() ? null : finalScopes);
-                inject(key, version, "exchange", outcome, requestor, requestNumber, null);
             }
         });
     }
@@ -434,14 +433,22 @@ public class Main {
         final long version = stored.getVersion();
         final String verifier = pending.getVerifier();
         final String redirectUri = pending.getRedirectUri();
-        final String[] app = signInClient(repository, connector);
-        _calls.execute(new Runnable() {
+        final String registration = "oauth_dcr".equals(connector.authType)
+            ? registration(repository, connector.id, redirectUri) : null;
+        if (registration != null) {
+            // the credential keeps the client it was issued to: its refresh and revoke must use that one
+            final com.fasterxml.jackson.databind.node.ObjectNode secret =
+                (com.fasterxml.jackson.databind.node.ObjectNode)Entered.read(stored.getSecretJson());
+            secret.set("registration", Entered.read(registration));
+            stored.setSecretJson(secret.toString());
+        }
+        final String[] app = signInClient(connector, registration);
+        call(key, version, "connect", requestor, requestNumber, new java.util.concurrent.Callable<OAuthClient.Outcome>() {
             @Override
-            public void run() {
-                final OAuthClient.Outcome outcome = app == null
+            public OAuthClient.Outcome call() {
+                return app == null
                     ? OAuthClient.Outcome.failed("the server's registration is missing: start again", true)
                     : OAuthClient.exchangeCode(app[2], app[0], app[1], code, redirectUri, verifier, app[3], "basic".equals(app[4]));
-                inject(key, version, "connect", outcome, requestor, requestNumber, null);
             }
         });
     }
@@ -456,15 +463,13 @@ public class Main {
             }
             else {
                 final String refreshToken = Entered.read(stored.getSecretJson()).path("refresh_token").asText(null);
-                final String[] app = signInClient(repository, connector);
-                final long version = stored.getVersion();
-                _calls.execute(new Runnable() {
+                final String[] app = signInClient(connector, registrationOf(stored));
+                call(key, stored.getVersion(), "refresh", null, 0, new java.util.concurrent.Callable<OAuthClient.Outcome>() {
                     @Override
-                    public void run() {
-                        final OAuthClient.Outcome outcome = refreshToken == null || app == null
+                    public OAuthClient.Outcome call() {
+                        return refreshToken == null || app == null
                             ? OAuthClient.Outcome.failed("no refresh token: sign in again", true)
                             : OAuthClient.refresh(app[2], app[0], app[1], refreshToken, app[3], "basic".equals(app[4]));
-                        inject(key, version, "refresh", outcome, null, 0, null);
                     }
                 });
             }
@@ -474,7 +479,7 @@ public class Main {
     /** Revokes a deleted sign-in's tokens at the provider, best effort. */
     private void revokeAtProvider(final Repository repository, final StoredCredential stored) {
         final Catalog.Connector connector = Catalog.get(stored.getConnector());
-        final String[] app = connector == null || !connector.isSignIn() ? null : signInClient(repository, connector);
+        final String[] app = connector == null || !connector.isSignIn() ? null : signInClient(connector, registrationOf(stored));
         final String revokeUrl = app == null ? null : app[5];
         if (revokeUrl != null) {
             final com.fasterxml.jackson.databind.JsonNode secret = Entered.read(stored.getSecretJson());
@@ -491,6 +496,35 @@ public class Main {
                 });
             }
         }
+    }
+
+    /**
+     * Runs a provider call on the provider-call thread, and always brings an outcome back: anything it throws becomes a
+     * failed outcome, so a waiting request is answered and the credential's renewal is not left marked in flight
+     * (review of #66).
+     */
+    private void call(final String key, final long version, final String purpose, final String requestor, final long requestNumber,
+                      final java.util.concurrent.Callable<OAuthClient.Outcome> work) {
+        _calls.execute(new Runnable() {
+            @Override
+            public void run() {
+                OAuthClient.Outcome outcome;
+                try {
+                    outcome = work.call();
+                }
+                catch (Throwable failed) {
+                    outcome = OAuthClient.Outcome.failed("the provider call failed (" + failed.getClass().getSimpleName() + ")", false);
+                }
+                try {
+                    inject(key, version, purpose, outcome, requestor, requestNumber, null);
+                }
+                catch (Throwable unsent) {
+                    _renewing.remove(key);
+                    TRACER.log("could not hand a " + purpose + " result for " + key + " back to the engine ["
+                               + unsent.getClass().getSimpleName() + "]", Tracer.Level.SEVERE);
+                }
+            }
+        });
     }
 
     /** From a provider-call thread: the outcome, back on the engine thread. The secret travels only in this private message. */
@@ -525,16 +559,23 @@ public class Main {
      * The OAuth client a sign-in connector uses: {client id, client secret, token URL, resource, auth method, revoke URL}.
      * oauth_user: the app's own client from its settings; oauth_dcr: the client registered with the server.
      */
-    private String[] signInClient(final Repository repository, final Catalog.Connector connector) {
+    /** @param registration oauth_dcr: the registration the credential was issued under (a copy is kept with it) */
+    private String[] signInClient(final Catalog.Connector connector, final String registration) {
         String[] app = null;
         if ("oauth_user".equals(connector.authType)) {
             app = new String[] {client(connector)[0], client(connector)[1], connector.auth("tokenUrl", ""), null, "basic",
                                 connector.auth("revokeUrl", null)};
         }
-        else if ("oauth_dcr".equals(connector.authType)) {
-            app = registeredClient(repository, connector);
+        else if ("oauth_dcr".equals(connector.authType) && registration != null) {
+            app = registeredClient(registration);
         }
         return app;
+    }
+
+    /** The registration a credential carries (oauth_dcr), or null. */
+    private static String registrationOf(final StoredCredential stored) {
+        final com.fasterxml.jackson.databind.JsonNode r = Entered.read(stored.getSecretJson()).path("registration");
+        return r.isObject() ? r.toString() : null;
     }
 
     private String[] client(final Catalog.Connector connector) {
@@ -579,8 +620,8 @@ public class Main {
     private void startDcr(final Repository repository, final Catalog.Connector connector, final PendingConnect pending,
                           final String requestor, final long requestNumber) {
         final String state = pending.getOauthState();
-        final String kept = registration(repository, connector);
-        if (kept != null && pending.getRedirectUri().equals(Entered.read(kept).path("redirect_uri").asText())) {
+        final String kept = registration(repository, connector.id, pending.getRedirectUri());
+        if (kept != null) {
             final CredentialConnectUrl reply = CredentialConnectUrl.create();
             reply.setUserId(pending.getUserId());
             reply.setConnector(connector.id);
@@ -634,7 +675,8 @@ public class Main {
                     {{AppPackageName}}.{{ServicePackageName}}.state.ClientRegistration.create();
                 kept.setConnector(pending.getConnector());
                 kept.setRegistrationJson(result.getRegistrationJson());
-                repository.getRegistrations().put(pending.getConnector(), kept);
+                // one per connector AND redirect address: a sign-in from another page never replaces the client others hold
+                repository.getRegistrations().put(registrationKey(pending.getConnector(), pending.getRedirectUri()), kept);
                 reply.setAuthorizeUrl(dcrAuthorizeUrl(Entered.read(result.getRegistrationJson()), pending));
             }
             else {
@@ -651,14 +693,18 @@ public class Main {
             registered.path("resource").asText(null));
     }
 
-    private static String registration(final Repository repository, final Catalog.Connector connector) {
-        final {{AppPackageName}}.{{ServicePackageName}}.state.ClientRegistration kept = repository.getRegistrations().get(connector.id);
+    private static String registrationKey(final String connector, final String redirectUri) {
+        return connector + "|" + redirectUri;
+    }
+
+    private static String registration(final Repository repository, final String connector, final String redirectUri) {
+        final {{AppPackageName}}.{{ServicePackageName}}.state.ClientRegistration kept =
+            repository.getRegistrations().get(registrationKey(connector, redirectUri));
         return kept == null ? null : kept.getRegistrationJson();
     }
 
     /** {client id, client secret, token URL, resource, auth method, revoke URL} of this app's registration with the server, or null. */
-    private String[] registeredClient(final Repository repository, final Catalog.Connector connector) {
-        final String json = registration(repository, connector);
+    private String[] registeredClient(final String json) {
         String[] app = null;
         if (json != null) {
             final com.fasterxml.jackson.databind.JsonNode r = Entered.read(json);

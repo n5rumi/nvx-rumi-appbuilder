@@ -93,7 +93,7 @@ public final class OAuthClient {
                 final ProviderHttps.Reply reply = ProviderHttps.request(URI.create(tokenUrl), "POST", headers, new byte[0], "application/json");
                 final JsonNode json = json(reply);
                 if (reply.status >= 200 && reply.status < 300 && json != null && json.path("Value").isTextual()
-                    && !json.path("Value").asText().isEmpty()) {
+                    && token(json.path("Value").asText())) {
                     final long life = json.path("ExpiresIn").canConvertToLong() && json.path("ExpiresIn").asLong() > 0
                         ? json.path("ExpiresIn").asLong() * 1000L : DEFAULT_LIFETIME_MILLIS;
                     out = new Outcome(json.path("Value").asText(), null, life, null, null, false);
@@ -276,9 +276,12 @@ public final class OAuthClient {
             final String type = json.path("token_type").asText("bearer");
             final String refresh = json.path("refresh_token").isTextual() ? json.path("refresh_token").asText() : null;
             final String scopes = json.path("scope").isTextual() ? json.path("scope").asText() : null;
-            out = "bearer".equalsIgnoreCase(type)
-                ? new Outcome(json.path("access_token").asText(), refresh, life, scopes, null, false)
-                : Outcome.failed("the token endpoint issued a " + type + " token; only bearer tokens are supported", true);
+            out = !"bearer".equalsIgnoreCase(type)
+                ? Outcome.failed("the token endpoint issued a " + type + " token; only bearer tokens are supported", true)
+                // a token goes into a header line: printable ASCII only, and short enough for one message (review of #66)
+                : !token(json.path("access_token").asText()) || (refresh != null && !token(refresh))
+                ? Outcome.failed("the token endpoint issued a token that is not printable ASCII, or longer than " + MAX_TOKEN, true)
+                : new Outcome(json.path("access_token").asText(), refresh, life, scopes, null, false);
         }
         else if (reply.status >= 300 && reply.status < 400) {
             out = Outcome.failed("the token endpoint redirects (HTTP " + reply.status + "); give the address it ends at", true);
@@ -306,6 +309,18 @@ public final class OAuthClient {
 
     private static String basicAuth(final String id, final String secret) {
         return "Basic " + Base64.getEncoder().encodeToString((enc(id) + ":" + enc(secret)).getBytes(StandardCharsets.US_ASCII));
+    }
+
+    /** The longest token kept: it must fit, with its header name, in one Rumi string beside the others. */
+    static final int MAX_TOKEN = 8192;
+
+    /** RFC 6750's b64token characters, broadly: printable ASCII with no space, at most {@link #MAX_TOKEN}. */
+    static boolean token(final String v) {
+        boolean ok = v != null && !v.isEmpty() && v.length() <= MAX_TOKEN;
+        for (int i = 0; ok && i < v.length(); i++) {
+            ok = v.charAt(i) > 0x20 && v.charAt(i) < 0x7f;
+        }
+        return ok;
     }
 
     private static boolean printable(final String v) {
