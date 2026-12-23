@@ -292,10 +292,12 @@ The ticket comments hold the history.
   - `describe_engine`: the engine's api.xml and the ROE documentation of those messages;
   - `ask_engine`: request-reply, through the generated class;
   - `send_engine`: a one-way message.
-- **Descriptions are written by Sutra (option a).** Each service carries a description file, which App Builder passes to
-  the agent as written. Sutra's guidance says the description matters: it is how agents and services discover what a
-  service does. The file's location and format are to be fixed with Sutra; the proposal is `SERVICE.md` in the
-  service's module.
+- **Descriptions are option (b)** (Girish, 2026-12-23: it leaves less room for drift).
+  - Every service, of any type, may have a short *purpose*, given to `add_service` and changed or read later through
+    an operation. App Builder stores it.
+  - A purpose that is too long, or looks like it holds a secret, is refused when written.
+  - The rest is built from the models: api.xml operations, the handlers' one-way messages, and the ROE documentation.
+  - An allowed engine without a purpose is warned about.
 - Timeout and stop rules are ask_peer's.
 - A stopped turn, or a dead process, drops its pending ask, and a late reply is ignored (`RequestReply.onReply` returns
   false).
