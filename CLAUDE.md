@@ -514,6 +514,19 @@ for its HTTP threads), and a separate operation on purpose: it adds no client (G
 4.0.669 before it was built (RUMI-642's spike, details on that ticket).
 
 What it writes, for a requester and a target:
+- ⚠️ **On loopback an engine can bind a namespace ONCE per connection user name**, which defaults to the engine's name
+  (`LoopbackBus` keys agents and their guaranteed queues by user name). Every request-reply bus shares the targets'
+  client-bus namespace, with each other and with the requester's own client bus, so a requester with two targets, or a
+  service that is both requester and target (every RUMI-642 agent), stopped at startup: "already connected ... an
+  engine can bind a loopback bus once" (reproduced on 4.0.669, review of #63). Fix, from n5-rumi-core-developer: an
+  `@AppInjectionPoint` in Main (marker `// @request-reply-buses`) calls `RequestReply.configureBuses`, which sets
+  `user_name` = `<engine>-<bus>` on each of the service's request-reply buses, ONLY when the bus is loopback (a broker
+  may use the user name as client name or login), stable across restart and failover. No DDL element sets bus
+  connection properties, so it is code. Lifting the rule in core is 1-2 days and not needed.
+- ⚠️ **Replies come back on ONE bus per requester, `<requester>-replies`** (responses joined, filter
+  `clientId=<engine>`); the per-target buses carry requests only. A responses channel joined on each target's bus
+  delivered each reply once per bus (the replies topic is the same whatever the target). A developer-declared target
+  client bus at an address of its own is answered on its own bus instead.
 - **A bus `<requester>-to-<target>`**, named so it reads in the Rumi Monitor, at the target's client bus address plus
   `sma_metadata_version=3` (`REQUEST_REPLY_BUS_DESCRIPTOR` per profile, derived from `REST_CLIENT_BUS_DESCRIPTOR`;
   on Solace also `use_default_queue_name_as_default_client_id=true`). `requests`: id 1, Guaranteed, keyed by the
@@ -556,8 +569,9 @@ Rules that fail silently or worse if broken (each found by the spike):
   other refusals and before anything is written; removing a requester takes its buses (`ServiceRemover`). Disabling
   is refused while any code, Main included, names the target's class, unless forced.
 - Gate: `verify-generated-app.sh` builds a `request-reply` app in both modes; `RequestReplyTest` (own JVM) has the
-  caller send three requests from one handler: two replies must come back with the ids they went out with, and the
-  one the processor never answers must time out.
+  caller send three requests to one target and one to a second from one handler; the caller is also a target, so its
+  engine holds four connections to one loopback namespace. Each reply must come back exactly once with the id its
+  request went out with, and the one the processor never answers must time out.
 
 ## The REST service listens on loopback (RUMI-532)
 
