@@ -729,7 +729,7 @@ public class Main {
     void answerEngineReply(final com.neeve.rog.IRogMessage reply, final Repository repository) {
         final EngineAsk ask = repository.getEngineAsks().get(reply.getRequestId());
         if (ask != null && !ask.getOneWay() && !ask.getReplied()) {
-            final String json = clip(((com.neeve.rog.IRogJsonizable)reply).serializeToJson(), MAX_ENGINE_TEXT_CHARS);
+            final String json = clip(reply.serializeToJson(), MAX_ENGINE_TEXT_CHARS);
             ask.setReplied(true);
             ask.setReply(json);
             answer(ask.getAskId(), "reply", "ok", json);
