@@ -220,6 +220,21 @@ public class MutatingOperationValidityTest {
         ProjectValidity.assertProjectValid(appRoot);
     }
 
+    // --- the engines an agent may call (RUMI-642) ------------------------------
+
+    @Test
+    public void allowingAnAgentEnginesLeavesTheProjectValid() throws Exception {
+        TestAppFactory.addProcessor(appRoot, "order-processor");
+        TestAppFactory.addAgent(appRoot, "assistant");
+        MessageEditor.addMessage(appRoot, "order-processor", FieldEditor.ModelScope.ROE_MESSAGES,
+            "LookupOrder", List.of(new FieldDef("orderId", "String", Map.of())), false);
+        MessageEditor.addMessage(appRoot, "order-processor", FieldEditor.ModelScope.ROE_MESSAGES,
+            "OrderFound", List.of(new FieldDef("status", "String", Map.of())), false);
+        ApiOperationEditor.addOperation(appRoot, "order-processor", "lookupOrder", "LookupOrder", "OrderFound", false);
+        valid(EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("order-processor", List.of("LookupOrder")), false));
+        ProjectValidity.assertProjectValid(appRoot);
+    }
+
     // --- a service's purpose (RUMI-642) ---------------------------------------
 
     @Test
