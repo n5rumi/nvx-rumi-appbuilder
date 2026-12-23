@@ -223,6 +223,18 @@ public class RequestReplyEditorTest {
     }
 
     @Test
+    public void aTargetCannotBeRemovedWhileARequesterCallsItAndARequestersBusesGoWithIt() throws Exception {
+        enable();
+        assertRefused(() -> ServiceRemover.removeService(appRoot, TARGET, false), "caller still send it requests");
+        ServiceRemover.removeService(appRoot, REQUESTER, false);
+        String cfg = Files.readString(config);
+        assertFalse(cfg, cfg.contains("caller-to-order-processor"));
+        assertFalse(cfg.contains("REQUEST_REPLY_BUS_DESCRIPTOR"));
+        assertTrue(ConfigValidator.validate(appRoot).isOk());
+        ServiceRemover.removeService(appRoot, TARGET, false);
+    }
+
+    @Test
     public void aSolaceAddressGetsAClientNameOfItsOwn() {
         assertEquals("solace://h:55555&vpn_name=v&sma_metadata_version=3&use_default_queue_name_as_default_client_id=true",
             RequestReplyEditor.withRequestReply("solace://h:55555&vpn_name=v"));

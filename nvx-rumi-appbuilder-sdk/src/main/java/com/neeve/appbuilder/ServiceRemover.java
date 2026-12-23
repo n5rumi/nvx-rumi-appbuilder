@@ -22,6 +22,7 @@
 package com.neeve.appbuilder;
 
 import com.neeve.appbuilder.model.ChangeSet;
+import com.neeve.appbuilder.model.RequestReplyTargetDef;
 import com.neeve.appbuilder.model.ServiceClientDef;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -124,6 +125,24 @@ public final class ServiceRemover {
         if (moduleDirExists && AppIntrospector.resolveServiceType(appRoot, serviceName) == ServiceBuilder.ServiceType.WEBSERVICE) {
             for (ServiceClientDef c : ServiceClientIntrospector.listClients(appRoot, serviceName)) {
                 ChangeSet removed = ServiceClientEditor.removeServiceClient(appRoot, serviceName, c.getService(), true, dryRun);
+                clientConfigTouched |= removed.getFilesModified().stream().anyMatch(f -> f.endsWith("config.xml"));
+            }
+        }
+
+        // RUMI-666: a service others are enabled for request-reply with cannot go while they are, or their generated
+        // requests class would name a target that is gone. A requester's own request-reply buses go with it.
+        List<RequestReplyTargetDef> callers = new ArrayList<>();
+        for (RequestReplyTargetDef t : RequestReplyEditor.listRequestReplyTargets(appRoot, null)) {
+            if (t.getTarget().equals(kebab) && !t.getRequester().equals(kebab)) callers.add(t);
+        }
+        if (!callers.isEmpty()) {
+            throw new IllegalStateException("cannot remove service '" + kebab + "': "
+                + callers.stream().map(RequestReplyTargetDef::getRequester).collect(java.util.stream.Collectors.joining(", "))
+                + " still send it requests (undo that with disable_request_reply_with first; CLI: rumi dev request-reply disable)");
+        }
+        if (moduleDirExists) {
+            for (RequestReplyTargetDef t : RequestReplyEditor.listRequestReplyTargets(appRoot, serviceName)) {
+                ChangeSet removed = RequestReplyEditor.disableRequestReplyWith(appRoot, serviceName, t.getTarget(), true, dryRun);
                 clientConfigTouched |= removed.getFilesModified().stream().anyMatch(f -> f.endsWith("config.xml"));
             }
         }
