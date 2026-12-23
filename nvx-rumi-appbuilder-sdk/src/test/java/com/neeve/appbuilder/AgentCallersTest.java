@@ -211,6 +211,12 @@ public class AgentCallersTest {
             assertEquals(service + " has one " + handler, 1, count(main, "public void " + handler));
         }
         assertTrue(main.contains("import com.example.demo." + TokenUtils.toPackagePath(service) + ".agents.AgentCalls;"));
+        if (generatedReplyHandler) {
+            // the agent's reply must reach AgentCalls, which completes the waiting call: enabling request-reply first
+            // gave AgentReply to the generic RequestReply handler and every webservice ask timed out (the gate caught it)
+            assertTrue(service + "'s onAgentReply hands the reply to AgentCalls: " + main,
+                       main.contains("AgentCalls.of(_engine, _messageSender).onReply(message)"));
+        }
         // A bare driver or connector Main had no handler, so nothing imported the annotation the handlers use.
         assertTrue(service + " imports EventHandler", main.contains("import com.neeve.aep.annotations.EventHandler;"));
         assertTrue(service + "'s buses connect on their own on loopback", main.contains(RequestReplyEditor.BUSES_MARKER));

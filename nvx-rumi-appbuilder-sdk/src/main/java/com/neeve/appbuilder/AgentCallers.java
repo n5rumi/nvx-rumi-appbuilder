@@ -107,7 +107,6 @@ final class AgentCallers {
                 addAll(changes, RequestReplyEditor.enableRequestReplyWith(appRoot, agentKebab, service, dryRun));
             }
             else {
-                addAll(changes, RequestReplyEditor.enableRequestReplyWith(appRoot, service, agentKebab, dryRun));
                 join(appRoot, service, dryRun, changes);
             }
         }
@@ -138,15 +137,6 @@ final class AgentCallers {
         final ApplicationBuilder.AppParams app = AppIntrospector.loadAppParams(appRoot);
         final Map<String, String> tokens = app.getTokenMap();
         final String kebab = TokenUtils.toKebabCase(service);
-        if (!isAgent(appRoot, service)) {
-            // a service added to an app that has agents: enabled for request-reply with each (RUMI-642), the
-            // requests to an agent going out on <service>-to-<agent> and its answers coming back on <service>-replies
-            for (String other : ServiceIntrospector.listServiceNames(appRoot)) {
-                if (isAgent(appRoot, other) && !other.equals(kebab)) {
-                    addAll(changes, RequestReplyEditor.enableRequestReplyWith(appRoot, kebab, other, dryRun));
-                }
-            }
-        }
 
         final Path mainJava = AppIntrospector.resolveMainJavaFile(appRoot, service);
         final String servicePackage = tokens.get(TokenUtils.toToken("AppPackageName")) + "." + TokenUtils.toPackagePath(kebab);
@@ -194,6 +184,15 @@ final class AgentCallers {
             addHandler(appRoot, service, handled, "onAgentRequest", "AgentRequest",
                        "// A call from this webservice's REST code (AgentCalls.ask), sent on from the engine thread.\n"
                        + calls + ".forward(message);", imports, dryRun, changes);
+        }
+
+        // Enabled for request-reply with each agent (RUMI-642) AFTER the handlers above are in Main: enabling adds a reply
+        // handler only for a reply type Main does not handle yet, so AgentReply stays with AgentCalls, which completes
+        // the waiting call (enabled first, the generic handler took AgentReply and every webservice ask timed out).
+        for (String other : ServiceIntrospector.listServiceNames(appRoot)) {
+            if (isAgent(appRoot, other) && !other.equals(kebab)) {
+                addAll(changes, RequestReplyEditor.enableRequestReplyWith(appRoot, kebab, other, dryRun));
+            }
         }
     }
 
