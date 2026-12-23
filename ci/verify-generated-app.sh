@@ -349,7 +349,10 @@ public class Build {
         CredentialConnectorEditor.addCredentialConnector(app,
             "{\"id\":\"crm\",\"name\":\"CRM\",\"kind\":\"rest\",\"url\":\"http://localhost:1/crm\",\"auth\":{\"type\":\"bearer\"}}", false);
         ServiceClientEditor.addServiceClient(app, "gateway", "vault", false);
-        CredentialUseEditor.useCredentials(app, "gateway", List.of("crm"), false);
+        // and one the credential service gets a token for (client credentials), from a stub CredentialTest runs on loopback
+        CredentialConnectorEditor.addCredentialConnector(app,
+            "{\"id\":\"ledger-api\",\"kind\":\"rest\",\"url\":\"http://localhost:18099/api\",\"auth\":{\"type\":\"oauth_client_credentials\",\"tokenUrl\":\"http://localhost:18099/token\",\"scopes\":[\"read\"]}}", false);
+        CredentialUseEditor.useCredentials(app, "gateway", List.of("crm", "ledger-api"), false);
         // the assistant's turns may GET the CRM: a stub "connections:" turn reports what it was given, by name only
         AgentConnectionsEditor.setAgentConnections(app, "assistant", Map.of("crm", List.of("GET")), false);
         RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/credentials",
@@ -392,6 +395,32 @@ public class Build {
           + "}",
             List.of("com.example.demo.gateway.rest.VaultClient", "com.example.demo.gateway.credentials.Credentials",
                     "com.example.demo.gateway.agents.AgentCalls"), false);
+
+        RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/credentials-oauth",
+            "try {\n"
+          + "    final com.example.demo.roe.CredentialSet set = com.example.demo.roe.CredentialSet.create();\n"
+          + "    set.setUserId(42L);\n"
+          + "    set.setConnector(\"ledger-api\");\n"
+          + "    set.setFieldsJson(\"{\\\"client_id\\\":\\\"app\\\",\\\"client_secret\\\":\\\"s3cret\\\"}\");\n"
+          + "    final String first = VaultClient.get().setCredential(set).getStatus();\n"
+          + "    Credentials.Connection held = null;\n"
+          + "    for (int i = 0; i < 100 && held == null; i++) {\n"
+          + "        held = Credentials.get(42L, \"ledger-api\");\n"
+          + "        if (held == null) Thread.sleep(100);\n"
+          + "    }\n"
+          + "    final com.example.demo.roe.CredentialSet wrong = com.example.demo.roe.CredentialSet.create();\n"
+          + "    wrong.setUserId(42L);\n"
+          + "    wrong.setConnector(\"ledger-api\");\n"
+          + "    wrong.setFieldsJson(\"{\\\"client_id\\\":\\\"app\\\",\\\"client_secret\\\":\\\"wrong\\\"}\");\n"
+          + "    final com.example.demo.roe.CredentialStatus refused = VaultClient.get().setCredential(wrong);\n"
+          + "    Thread.sleep(500);\n"
+          + "    final Credentials.Connection after = Credentials.get(42L, \"ledger-api\");\n"
+          + "    return Response.ok(first + \" token=\" + (held != null && \"Bearer cc-1\".equals(held.headers.get(\"Authorization\")))\n"
+          + "        + \" wrongSecret=\" + refused.getStatus() + \" kept=\" + (after != null && \"Bearer cc-1\".equals(after.headers.get(\"Authorization\")))).build();\n"
+          + "} catch (Exception e) {\n"
+          + "    return Response.serverError().entity(e.toString()).build();\n"
+          + "}",
+            List.of("com.example.demo.gateway.rest.VaultClient", "com.example.demo.gateway.credentials.Credentials"), false);
 
         // RUMI-459: with samples, the two request-reply kinds the README shows,
         // added exactly as it says: the gateway's own echo by injection, and the

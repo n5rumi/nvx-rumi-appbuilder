@@ -28,18 +28,41 @@ public class CredentialTest extends AbstractTest {
      */
     @Test
     public void aCredentialReachesTheServicesThatUseItAndNeverTheStatus() throws Throwable {
-        System.setProperty("demo.gateway.http.port", "18084");
-        final Properties env = new Properties();
-        env.setProperty("nv.ddl.profiles", "test");
-        env.setProperty("AGENT_STUB", "true");
-        startApp(com.example.demo.vault.Main.class, "demo-vault-1", "demo-vault-1-1", (Properties)env.clone());
-        startApp(com.example.demo.assistant.Main.class, "demo-assistant-1", "demo-assistant-1-1", (Properties)env.clone());
-        startApp(com.example.demo.gateway.Main.class, "demo-gateway-1", "demo-gateway-1-1", (Properties)env.clone());
-        Thread.sleep(3_000);
+        // a stub token endpoint on loopback (the test profile lets the credential service reach it over http)
+        final com.sun.net.httpserver.HttpServer provider = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 18099), 0);
+        final String good = "Basic " + java.util.Base64.getEncoder().encodeToString("app:s3cret".getBytes(StandardCharsets.US_ASCII));
+        provider.createContext("/token", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            final boolean ok = good.equals(exchange.getRequestHeaders().getFirst("Authorization"));
+            final byte[] body = (ok ? "{\"access_token\":\"cc-1\",\"token_type\":\"bearer\",\"expires_in\":3600}"
+                                    : "{\"error\":\"invalid_client\"}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(ok ? 200 : 401, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        provider.start();
+        try {
+            System.setProperty("demo.gateway.http.port", "18084");
+            final Properties env = new Properties();
+            env.setProperty("nv.ddl.profiles", "test");
+            env.setProperty("AGENT_STUB", "true");
+            startApp(com.example.demo.vault.Main.class, "demo-vault-1", "demo-vault-1-1", (Properties)env.clone());
+            startApp(com.example.demo.assistant.Main.class, "demo-assistant-1", "demo-assistant-1-1", (Properties)env.clone());
+            startApp(com.example.demo.gateway.Main.class, "demo-gateway-1", "demo-gateway-1-1", (Properties)env.clone());
+            Thread.sleep(3_000);
 
-        final String answer = get("http://localhost:18084/credentials");
-        assertEquals("stored, held as a header, never in the status, given to the agent's turn by name only, dropped on delete",
-                     "connected header=true statusHasNoSecret=true agent=true dropped=true", answer);
+            // a key the user enters: stored, held by the gateway as a header, never in the status, given to the agent's
+            // turn by header name only, and dropped on delete
+            assertEquals("connected header=true statusHasNoSecret=true agent=true dropped=true", get("http://localhost:18084/credentials"));
+            // client credentials: the provider's token held as a header; a reconnect with a wrong secret is refused and
+            // the working token kept
+            assertEquals("connected token=true wrongSecret=refused kept=true", get("http://localhost:18084/credentials-oauth"));
+        }
+        finally {
+            provider.stop(0);
+        }
     }
 
     private static String get(final String url) throws Exception {

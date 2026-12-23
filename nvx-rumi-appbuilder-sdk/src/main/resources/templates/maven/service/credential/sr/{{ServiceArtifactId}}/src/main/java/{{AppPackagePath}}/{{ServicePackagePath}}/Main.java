@@ -64,6 +64,12 @@ public class Main {
     /** A published credential is kept this long by a service that receives it, at most. */
     static final long AGE_LIMIT_MILLIS = 3L * PUBLISH_INTERVAL_MILLIS;
 
+    /**
+     * A connect still with the provider is kept under this prefix, beside any credential the user already has: it
+     * replaces that credential only once the provider says yes, so a failed reconnect never costs a working one.
+     */
+    static final String STAGED = "pending:";
+
     /** A token is renewed this long before it expires. */
     static final long RENEW_LEAD_MILLIS = 5 * 60 * 1000L;
     /** A sign-in started and not finished is forgotten after this. */
@@ -143,10 +149,14 @@ public class Main {
     @EventHandler
     public void onCredentialTick(final CredentialTick tick, final Repository repository) {
         final long now = _engine.getEngineTime();
-        for (StoredCredential stored : repository.getCredentials().values()) {
-            publish(stored, false);
-            if ("connected".equals(stored.getStatus()) && stored.getExpiresAt() > 0 && stored.getExpiresAt() - now < RENEW_LEAD_MILLIS) {
-                renew(repository, stored);
+        for (java.util.Map.Entry<String, StoredCredential> entry : repository.getCredentials().entrySet()) {
+            final StoredCredential stored = entry.getValue();
+            // a connect still with the provider is neither published nor renewed: it is not the user's credential yet
+            if (!entry.getKey().startsWith(STAGED)) {
+                publish(stored, false);
+                if ("connected".equals(stored.getStatus()) && stored.getExpiresAt() > 0 && stored.getExpiresAt() - now < RENEW_LEAD_MILLIS) {
+                    renew(repository, stored);
+                }
             }
         }
         final java.util.List<String> expired = new java.util.ArrayList<String>();
@@ -186,12 +196,14 @@ public class Main {
             }
             else if ("oauth_client_credentials".equals(connector.authType)) {
                 // the provider decides: stored as pending, answered once the token request comes back (never blocking)
-                final StoredCredential stored = store(repository, request.getUserId(), connector, secret, "pending");
-                exchangeClientCredentials(connector, stored, requestorOf(request), request.getRequestId());
+                final String staged = STAGED + key(request.getUserId(), connector.id);
+                final StoredCredential stored = storeAt(repository, staged, request.getUserId(), connector, secret, "pending");
+                exchangeClientCredentials(connector, stored, staged, requestorOf(request), request.getRequestId());
                 status = null;
             }
             else {
-                final StoredCredential stored = store(repository, request.getUserId(), connector, secret, "connected");
+                final StoredCredential stored = storeAt(repository, key(request.getUserId(), connector.id), request.getUserId(),
+                                                        connector, secret, "connected");
                 publish(stored, false);
                 status = statusOf(stored, request.getUserId(), connector.id);
             }
@@ -205,6 +217,7 @@ public class Main {
     @EventHandler
     public void onCredentialDelete(final CredentialDelete request, final Repository repository) {
         final String key = key(request.getUserId(), request.getConnector());
+        repository.getCredentials().remove(STAGED + key);
         final StoredCredential stored = repository.getCredentials().remove(key);
         if (stored != null) {
             publish(stored, true);
@@ -311,8 +324,9 @@ public class Main {
             _messageSender.sendReply(request, refusal(request.getUserId(), request.getConnector(), problem));
         }
         else {
-            final StoredCredential stored = store(repository, request.getUserId(), connector, "{}", "pending");
-            exchangeCode(repository, connector, stored, pending, request.getCode(), requestorOf(request), request.getRequestId());
+            final String staged = STAGED + key(request.getUserId(), connector.id);
+            final StoredCredential stored = storeAt(repository, staged, request.getUserId(), connector, "{}", "pending");
+            exchangeCode(repository, connector, stored, staged, pending, request.getCode(), requestorOf(request), request.getRequestId());
         }
     }
 
@@ -328,53 +342,60 @@ public class Main {
     }
 
     private void applyCallResult(final CredentialCallResult result, final Repository repository) {
-        _renewing.remove(result.getCredentialKey());
-        final StoredCredential stored = repository.getCredentials().get(result.getCredentialKey());
+        final String resultKey = result.getCredentialKey();
+        final boolean staged = resultKey.startsWith(STAGED);
+        final String key = staged ? resultKey.substring(STAGED.length()) : resultKey;
+        _renewing.remove(resultKey);
+        final StoredCredential stored = repository.getCredentials().get(resultKey);
+        CredentialStatus status = null;
         if (stored != null && stored.getVersion() == result.getForVersion()) {
             if ("ok".equals(result.getOutcome())) {
                 final com.fasterxml.jackson.databind.node.ObjectNode secret =
                     (com.fasterxml.jackson.databind.node.ObjectNode)Entered.read(stored.getSecretJson());
-                final com.fasterxml.jackson.databind.JsonNode tokens = Entered.read(result.getSecretJson());
-                secret.setAll((com.fasterxml.jackson.databind.node.ObjectNode)tokens);
-                stored.setSecretJson(secret.toString());
-                stored.setStatus("connected");
-                stored.setExpiresAt(result.getExpiresAt());
-                stored.setScopes(result.getScopes());
-                stored.setLastError(null);
-                stored.setUpdatedAt(_engine.getEngineTime());
-                publish(stored, false);
+                secret.setAll((com.fasterxml.jackson.databind.node.ObjectNode)Entered.read(result.getSecretJson()));
+                // a staged connect that landed replaces the user's credential; a renewal updates it in place
+                final StoredCredential target = staged
+                    ? storeAt(repository, key, stored.getUserId(), Catalog.get(stored.getConnector()), secret.toString(), "connected")
+                    : stored;
+                if (staged) {
+                    repository.getCredentials().remove(resultKey);
+                }
+                target.setSecretJson(secret.toString());
+                target.setStatus("connected");
+                target.setExpiresAt(result.getExpiresAt());
+                target.setScopes(result.getScopes());
+                target.setLastError(null);
+                target.setUpdatedAt(_engine.getEngineTime());
+                publish(target, false);
+                status = statusOf(target, target.getUserId(), target.getConnector());
+            }
+            else if (staged) {
+                // a connect that did not land is dropped; whatever the user had before stays as it was
+                repository.getCredentials().remove(resultKey);
+                status = refusal(stored.getUserId(), stored.getConnector(), result.getLastError());
             }
             else if ("rejected".equals(result.getOutcome())) {
-                // the user (or the connector) must fix it: published as revoked, so no service holds a dead credential
-                stored.setStatus("pending".equals(stored.getStatus()) ? "refused" : "needs_reconnect");
+                // a renewal the provider refused: the user must connect again; published as revoked, so no service holds it
+                stored.setStatus("needs_reconnect");
                 stored.setLastError(result.getLastError());
                 publish(stored, true);
             }
             else {
-                // an outage: a pending connect fails now, a renewal is tried again at the next tick
-                if ("pending".equals(stored.getStatus())) {
-                    stored.setStatus("refused");
-                }
+                // an outage: the renewal is tried again at the next tick, while the token lasts
                 stored.setLastError(result.getLastError());
             }
         }
-        if (result.getReplyToRequestor() != null && !result.getReplyToRequestor().isEmpty()) {
-            final CredentialStatus status = statusOf(repository.getCredentials().get(result.getCredentialKey()),
-                                                     keyUser(result.getCredentialKey()), keyConnector(result.getCredentialKey()));
-            if (stored != null && stored.getVersion() == result.getForVersion() && "refused".equals(stored.getStatus())) {
-                // a connect that did not land is not kept: the user starts again
-                repository.getCredentials().remove(result.getCredentialKey());
-            }
-            sendReply(result.getReplyToRequestor(), result.getReplyToRequest(), status);
+        if (status == null) {
+            status = statusOf(repository.getCredentials().get(key), keyUser(key), keyConnector(key));
         }
+        sendReply(result.getReplyToRequestor(), result.getReplyToRequest(), status);
     }
 
     // ---- calls to providers, off the engine thread ----------------------------------------------------------------
 
-    private void exchangeClientCredentials(final Catalog.Connector connector, final StoredCredential stored, final String requestor,
-                                           final long requestNumber) {
+    private void exchangeClientCredentials(final Catalog.Connector connector, final StoredCredential stored, final String key,
+                                           final String requestor, final long requestNumber) {
         final com.fasterxml.jackson.databind.JsonNode secret = Entered.read(stored.getSecretJson());
-        final String key = key(stored.getUserId(), connector.id);
         final long version = stored.getVersion();
         final String tokenUrl = connector.auth("tokenUrl", "");
         String scopes = String.join(" ", connector.scopes());
@@ -408,8 +429,8 @@ public class Main {
     }
 
     private void exchangeCode(final Repository repository, final Catalog.Connector connector, final StoredCredential stored,
-                              final PendingConnect pending, final String code, final String requestor, final long requestNumber) {
-        final String key = key(stored.getUserId(), connector.id);
+                              final String key, final PendingConnect pending, final String code, final String requestor,
+                              final long requestNumber) {
         final long version = stored.getVersion();
         final String verifier = pending.getVerifier();
         final String redirectUri = pending.getRedirectUri();
@@ -431,7 +452,7 @@ public class Main {
         final String key = key(stored.getUserId(), stored.getConnector());
         if (connector != null && _renewing.add(key)) {
             if ("oauth_client_credentials".equals(connector.authType)) {
-                exchangeClientCredentials(connector, stored, null, 0);
+                exchangeClientCredentials(connector, stored, key, null, 0);
             }
             else {
                 final String refreshToken = Entered.read(stored.getSecretJson()).path("refresh_token").asText(null);
@@ -661,9 +682,8 @@ public class Main {
         return userId + "/" + connector;
     }
 
-    private StoredCredential store(final Repository repository, final long userId, final Catalog.Connector connector,
-                                   final String secret, final String status) {
-        final String key = key(userId, connector.id);
+    private StoredCredential storeAt(final Repository repository, final String key, final long userId, final Catalog.Connector connector,
+                                     final String secret, final String status) {
         StoredCredential stored = repository.getCredentials().get(key);
         if (stored == null) {
             stored = StoredCredential.create();
