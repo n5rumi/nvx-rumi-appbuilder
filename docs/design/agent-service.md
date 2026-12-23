@@ -254,66 +254,58 @@ Rumi string; a peer that has not replied
 within `askTimeoutMillis` (default 10 minutes) is sent `AgentStop` and the ask fails. When the asking turn
 ends, or a new process takes over, its open asks are stopped.
 
-## Engines (RUMI-642, proposed)
+## One request-reply mechanism for agents (RUMI-642)
 
-An *engine* is any service in the app with no agent in it. Each turn gets three tools: `list_engines`, `describe_engine`
-and `ask_engine`/`send_engine`. They follow the agent design's rules and the Paywhere processor's request-reply pattern.
+Decided by Girish on 2026-12-22 and 2026-12-23, and built on RUMI-666, Rumi's own request-reply between services.
+The ticket comments hold the history.
 
-**Decided (Girish, 2026-12-22):**
-- An ask has the same timeout and stop rules as `ask_peer`.
-- An agent may reach only the engines and messages its configuration allows.
-- An open ask resumes on a new primary.
-- A stopped turn, or a dead process, drops its pending ask, and a late reply is dropped.
-- A re-driven turn reuses the replies already recorded, and `send_engine` is deduplicated the same way.
-- Service-to-service traffic never blocks.
+### Calling an agent is request-reply
+- Each agent service declares an operation in its api.xml that starts a turn: AgentRequest, answered by AgentReply. It
+  answers with `sendReply`.
+- Every service is enabled for request-reply with every agent service, through RUMI-666's mechanism. This happens
+  automatically, on the same triggers as RUMI-591's joins today, and replaces those joins: the first agent added
+  enables every other service, and every service added later is enabled too.
+- `AgentCalls.send()` becomes an async request, correlated by request id. A webservice's `ask()` still goes through its
+  engine.
+- **Notifications** (progress, and the parts of an answer over 32 KB) are intermediate replies to the same request, and
+  the final AgentReply closes it. To verify first: that `sendReply` allows several replies to one request.
+- Stopping a turn is an operation of its own, or a one-way message on the same bus.
+- An agent asking a peer uses the same mechanism.
+- No migration: there are no existing apps.
 
-**Proposed:**
+### The user on a turn (RUMI-644)
+- AgentRequest and the `AgentCalls` ask carry `userId` (a long). Sutra's code passes the right user.
+- The turn records the user in replicated state before it starts.
+- Every ask made in the turn, to a peer or an engine, takes the user from that record, never from the model. A turn
+  re-driven after a failover keeps its user.
+- In the app's own messages, the user is a field named `userId`, of type long, so the runtime can fill it when an agent
+  asks an engine.
 
-*What the agent sees.*
-- `list_engines` returns each allowed engine's name, purpose, and the messages it may be sent, each with its reply if
-  it has one.
-- `describe_engine(name)` returns that engine's api.xml and the ROE definitions, documentation included, of those
-  messages. Together they are the agent's dictionary.
-- Both read a catalogue, `agent/engines.json`, which App Builder writes into the agent's resources from the models
-  whenever the agent's configuration is updated. A change to an allowed engine's messages means updating the agent's
-  configuration again: `compile_app` refuses an agent whose catalogue names a message that no longer exists.
-- An engine's *purpose* is a new per-service attribute, set by `add_service` and updatable. It is recorded in `.rumi`.
-
-*Configuration.* `allowedEngines` is a list of `{engine, messages[]}` entries, set through `update_agent_config`.
-Configuring it also lists those messages' channels in the agent's `<messaging>` (send only) and joins the reply
-channel. Rumi rule: a service sends only on channels it lists, and receives only on channels it joins.
-
-*Request-reply is Rumi's own* (Girish, 2026-12-22).
-- Every request-reply pair is declared as an `<operation>` in the engine's api.xml, and the engine answers with
-  `_messageSender.sendReply(request, response)`.
-- The agent stamps the message metadata, `requestId` (its own number, allocated and recorded per ask) and
-  `requestorId` (its client id), with SMA metadata version 3. It sends through a request-reply bus for that engine:
-  `requests` keyed by the engine's name, and `responses` joined and filtered to its own client id. This is what
-  `com.neeve.client.AbstractClient` and `AepEngine.configureClientBusDescriptor` do for an external client.
-- Allowing an engine writes that bus into the agent's config, as the webservice service client does today.
-- No correlation field is added to the app's messages.
-- `userId` (long) is a normal message field, by Sutra's convention. The runtime fills it from the turn when the
-  message has one.
-- Idempotency: a re-driven turn reuses its recorded `requestId` for the same ask, and an engine that changes state
-  ignores a (`requestorId`, `requestId`) pair it has already handled.
-
-*What the agent knows about engines:* open (Girish). Either Sutra supplies a manifest per service, or App Builder
-offers a purpose on every service, of any type, and builds the rest from the api.xml operations, the handlers'
-one-way messages and the ROE documentation.
-
-*Correlation, in the agent service's state.*
-- An `EngineAsk` (`requestId`, turn, engine, message, reply type, deadline, recorded reply) is kept with the turn.
-- A reply finds its ask by `requestId`, is recorded, and is passed down the connector to the waiting tool call.
-- A matching ask in a re-driven turn gets the recorded reply without sending.
-- A stopped or ended turn removes its asks, and a reply for an unknown `requestId` is dropped.
-- **A timed-out ask logs a WARNING that names the bus, the `requests` key it used and the engine name expected.** A
-  request keyed wrongly (the bare service name, say) is answered by no one and logged nowhere else. RUMI-458's
-  unanswered-request warning exists only in Rumi's client library.
-
-*Proven on 4.0.669 (2026-12-23, details on RUMI-642):* send with `sendMessage("requests", request)`, never
-`sendMessageThroughBus`; the requester's bus descriptor carries `sma_metadata_version=3` (without it the target engine
-stops); keys are literal; request ids are unique across restarts. A requester's failover delivers the replies to
-the new primary only on a retaining binding, and that primary then stops on RUMI-584.
+### Agents calling engines
+- An *engine* is a service with no agent in it.
+- An engine is listed for an agent when the agent's configuration allows it, together with the messages allowed. Sutra
+  sets this with the user.
+- Allowing an engine automatically enables the agent for request-reply with it (`enable_request_reply_with`). There is
+  no separate step.
+- Tools:
+  - `list_engines`: name, description and allowed messages;
+  - `describe_engine`: the engine's api.xml and the ROE documentation of those messages;
+  - `ask_engine`: request-reply, through the generated class;
+  - `send_engine`: a one-way message.
+- **Descriptions are written by Sutra (option a).** Each service carries a description file, which App Builder passes to
+  the agent as written. Sutra's guidance says the description matters: it is how agents and services discover what a
+  service does. The file's location and format are to be fixed with Sutra; the proposal is `SERVICE.md` in the
+  service's module.
+- Timeout and stop rules are ask_peer's.
+- A stopped turn, or a dead process, drops its pending ask, and a late reply is ignored (`RequestReply.onReply` returns
+  false).
+- **Re-drive:**
+  - each engine reply is recorded in state with the turn;
+  - a matching ask in a re-driven turn gets the recorded reply without sending again;
+  - an ask the model words differently is re-sent with the request id it was first sent with, so an idempotent engine
+    ignores it;
+  - `send_engine` is deduplicated the same way.
+- An open ask resumes on the new primary.
 
 ## Configuration (RUMI-561)
 
