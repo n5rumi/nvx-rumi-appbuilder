@@ -53,7 +53,7 @@ public final class OAuthClient {
             this.rejected = rejected;
         }
 
-        static Outcome failed(final String error, final boolean rejected) {
+        public static Outcome failed(final String error, final boolean rejected) {
             return new Outcome(null, null, 0, null, error, rejected);
         }
 

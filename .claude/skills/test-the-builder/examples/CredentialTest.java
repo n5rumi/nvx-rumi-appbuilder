@@ -31,13 +31,15 @@ public class CredentialTest extends AbstractTest {
         System.setProperty("demo.gateway.http.port", "18084");
         final Properties env = new Properties();
         env.setProperty("nv.ddl.profiles", "test");
+        env.setProperty("AGENT_STUB", "true");
         startApp(com.example.demo.vault.Main.class, "demo-vault-1", "demo-vault-1-1", (Properties)env.clone());
+        startApp(com.example.demo.assistant.Main.class, "demo-assistant-1", "demo-assistant-1-1", (Properties)env.clone());
         startApp(com.example.demo.gateway.Main.class, "demo-gateway-1", "demo-gateway-1-1", (Properties)env.clone());
         Thread.sleep(3_000);
 
         final String answer = get("http://localhost:18084/credentials");
-        assertEquals("stored, held as a header, never in the status, and dropped on delete",
-                     "connected header=true statusHasNoSecret=true dropped=true", answer);
+        assertEquals("stored, held as a header, never in the status, given to the agent's turn by name only, dropped on delete",
+                     "connected header=true statusHasNoSecret=true agent=true dropped=true", answer);
     }
 
     private static String get(final String url) throws Exception {

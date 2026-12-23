@@ -188,6 +188,7 @@ CP="${REPO_DIR}/nvx-rumi-appbuilder-sdk/target/classes:$(cat "${WORK_DIR}/sdk-cp
 
 info "Preparing the scaffolding driver"
 cat > "${WORK_DIR}/Build.java" <<'EOF'
+import com.neeve.appbuilder.AgentConnectionsEditor;
 import com.neeve.appbuilder.AgentEditor;
 import com.neeve.appbuilder.ApiOperationEditor;
 import com.neeve.appbuilder.AppIntrospector;
@@ -349,6 +350,8 @@ public class Build {
             "{\"id\":\"crm\",\"name\":\"CRM\",\"kind\":\"rest\",\"url\":\"http://localhost:1/crm\",\"auth\":{\"type\":\"bearer\"}}", false);
         ServiceClientEditor.addServiceClient(app, "gateway", "vault", false);
         CredentialUseEditor.useCredentials(app, "gateway", List.of("crm"), false);
+        // the assistant's turns may GET the CRM: a stub "connections:" turn reports what it was given, by name only
+        AgentConnectionsEditor.setAgentConnections(app, "assistant", Map.of("crm", List.of("GET")), false);
         RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/credentials",
             "try {\n"
           + "    final com.example.demo.roe.CredentialSet set = com.example.demo.roe.CredentialSet.create();\n"
@@ -364,6 +367,12 @@ public class Build {
           + "    final com.example.demo.roe.CredentialStatusRequest ask = com.example.demo.roe.CredentialStatusRequest.create();\n"
           + "    ask.setUserId(42L);\n"
           + "    final String statuses = VaultClient.get().getCredentialStatus(ask).getStatusesJson();\n"
+          + "    String agentSaw = \"\";\n"
+          + "    for (int i = 0; i < 50 && !agentSaw.contains(\"crm\"); i++) {\n"
+          + "        agentSaw = AgentCalls.of(_engineProvider.getEngine()).ask(\"assistant\", java.util.UUID.randomUUID().toString(),\n"
+          + "            \"connections:\", 42L, 30000).getText();\n"
+          + "        if (!agentSaw.contains(\"crm\")) Thread.sleep(200);\n"
+          + "    }\n"
           + "    final com.example.demo.roe.CredentialDelete delete = com.example.demo.roe.CredentialDelete.create();\n"
           + "    delete.setUserId(42L);\n"
           + "    delete.setConnector(\"crm\");\n"
@@ -376,11 +385,13 @@ public class Build {
           + "    return Response.ok(stored.getStatus()\n"
           + "        + \" header=\" + (held != null && \"Bearer t-42\".equals(held.headers.get(\"Authorization\")))\n"
           + "        + \" statusHasNoSecret=\" + (statuses.contains(\"\\\"connected\\\"\") && !statuses.contains(\"t-42\"))\n"
+          + "        + \" agent=\" + (agentSaw.contains(\"\\\"id\\\": \\\"crm\\\"\") && agentSaw.contains(\"Authorization\") && !agentSaw.contains(\"t-42\"))\n"
           + "        + \" dropped=\" + dropped).build();\n"
           + "} catch (Exception e) {\n"
           + "    return Response.serverError().entity(e.toString()).build();\n"
           + "}",
-            List.of("com.example.demo.gateway.rest.VaultClient", "com.example.demo.gateway.credentials.Credentials"), false);
+            List.of("com.example.demo.gateway.rest.VaultClient", "com.example.demo.gateway.credentials.Credentials",
+                    "com.example.demo.gateway.agents.AgentCalls"), false);
 
         // RUMI-459: with samples, the two request-reply kinds the README shows,
         // added exactly as it says: the gateway's own echo by injection, and the

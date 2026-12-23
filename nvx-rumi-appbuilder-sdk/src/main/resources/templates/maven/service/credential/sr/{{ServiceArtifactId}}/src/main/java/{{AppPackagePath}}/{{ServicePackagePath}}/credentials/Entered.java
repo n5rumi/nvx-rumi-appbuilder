@@ -108,7 +108,7 @@ public final class Entered {
         return name != null && name.matches(HEADER_NAME);
     }
 
-    static JsonNode read(final String json) {
+    public static JsonNode read(final String json) {
         JsonNode node;
         try {
             node = JSON.readTree(json == null || json.isEmpty() ? "{}" : json);

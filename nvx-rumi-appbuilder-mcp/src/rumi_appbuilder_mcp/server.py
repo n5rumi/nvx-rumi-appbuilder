@@ -237,7 +237,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
         include_samples: bool | None = None,
         purpose: str | None = None,
     ) -> dict[str, Any]:
-        """Scaffold a new service. Type is processor|driver|connector|webservice|agent. ha_model is STATE_REPLICATION or EVENT_SOURCING. ha_model and clustered/partitions apply to the clusterable types (processor, webservice, agent).
+        """Scaffold a new service. Type is processor|driver|connector|webservice|agent|credential (the app's one credential service, RUMI-644: it sources each user's connector credentials, state-replicated, one partition). ha_model is STATE_REPLICATION or EVENT_SOURCING. ha_model and clustered/partitions apply to the clusterable types (processor, webservice, agent).
 
         The two HA models keep state differently. STATE_REPLICATION (the default): state is modelled in the
         service's state.xml, Rumi replicates its changes, and each handler receives the state root as its second
@@ -579,6 +579,66 @@ def build_server(base_url: str | None = None) -> FastMCP:
         return rest.delete(
             f"/v1/services/{service}/request-reply-targets/{target}",
             params={"app_root": app_root, "force": str(force).lower(), "dry_run": str(dry_run).lower()},
+        )
+
+    # ---- Credentials (RUMI-644) --------------------------------------
+
+    @tool()
+    def list_credential_connectors(app_root: str) -> list[dict[str, Any]]:
+        """List the connectors of the app's credential service: each one's id, name, kind (rest or mcp), url, auth and the fields a user enters. Never a secret."""
+        return rest.get("/v1/credential-connectors", {"app_root": app_root})
+
+    @tool()
+    def add_credential_connector(app_root: str, connector: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
+        """Add (or replace, by id) an external API or MCP server the app's users connect to, so the credential service sources their credentials for it. The app needs a credential service first (add_service type=credential). connector: {"id": "crm", "name": "CRM", "kind": "rest" | "mcp", "url": "https://...", "auth": {"type": ...}}. auth.type: header (with "header", its name), bearer, basic, none, oauth_client_credentials ("tokenUrl", optional "scopes", "recipe": "q2" or "tokenStyle": "svs"), oauth_user ("authorizeUrl", "tokenUrl", optional "revokeUrl", "scopes", "clientIdEnv" and "clientSecretEnv" naming the settings that hold the OAuth app's own id and secret) or oauth_dcr (an MCP server that registers apps itself; kind mcp). Never put a secret in it: users enter theirs through the credential service's API. Then enable_credentials for each service that calls it."""
+        return rest.put(
+            f"/v1/credential-connectors/{connector.get('id', '')}",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+            json=connector,
+        )
+
+    @tool()
+    def remove_credential_connector(app_root: str, connector_id: str, dry_run: bool = False) -> dict[str, Any]:
+        """Remove a connector from the credential service. Refused while a service uses its credentials (disable_credentials first)."""
+        return rest.delete(
+            f"/v1/credential-connectors/{connector_id}",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+        )
+
+    @tool()
+    def get_agent_connections(app_root: str, agent: str) -> dict[str, list[str]]:
+        """The connectors an agent's turns may use, and what they may do with each."""
+        return rest.get(f"/v1/services/{agent}/connections", {"app_root": app_root})
+
+    @tool()
+    def set_agent_connections(app_root: str, agent: str, connections: dict[str, list[str]], dry_run: bool = False) -> dict[str, Any]:
+        """Set exactly which connectors of the credential service an agent's turns may use, and what with each: {"crm": ["GET"], "sybill": ["search_calls"]}. A REST connector lists HTTP methods (its turn gets a call_crm tool limited to them, on the connector's own URL); an MCP connector lists its tools, or ["*"] for all. Each turn gets the connections of the user it acts for (AgentRequest.userId); a user who has not connected one has no tool for it. An empty map allows none. Rebuild the agent to take effect."""
+        return rest.put(
+            f"/v1/services/{agent}/connections",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+            json=connections,
+        )
+
+    @tool()
+    def list_credential_uses(app_root: str, service: str) -> list[str]:
+        """List the connectors whose credentials a service uses."""
+        return rest.get(f"/v1/services/{service}/credentials", {"app_root": app_root})
+
+    @tool()
+    def enable_credentials(app_root: str, service: str, connectors: list[str], dry_run: bool = False) -> dict[str, Any]:
+        """Make a service receive its users' credentials for these connectors, as the credential service publishes them. Writes <service>.credentials.Credentials (in memory only, never in state) and an onCredentialUpdate handler. In a handler, Credentials.get(userId, "crm") gives the user's connection (url and headers to send), or null until the credential service has published it (every 30 s, and at once on a change). Idempotent."""
+        return rest.post(
+            f"/v1/services/{service}/credentials",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+            json={"connectors": connectors},
+        )
+
+    @tool()
+    def disable_credentials(app_root: str, service: str, connectors: list[str], dry_run: bool = False) -> dict[str, Any]:
+        """Stop a service receiving the credentials of these connectors. Its cache and handler stay, as its code; what it holds ages out."""
+        return rest.delete(
+            f"/v1/services/{service}/credentials",
+            params={"app_root": app_root, "connectors": ",".join(connectors), "dry_run": str(dry_run).lower()},
         )
 
     # ---- Messages ----------------------------------------------------

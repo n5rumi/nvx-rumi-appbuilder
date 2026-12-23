@@ -557,6 +557,7 @@ public class AgentConnector implements Connector {
                 request.put("prompt", turn.getPrompt());
                 request.put("resume", turn.getResume());
                 request.put("redrive", turn.getRedrive());
+                addConnections(request, turn.getUserId());
                 write(request);
                 hold = true;
             }
@@ -755,5 +756,65 @@ public class AgentConnector implements Connector {
         if (value != null && !value.isEmpty()) {
             env.put(name, value);
         }
+    }
+
+    /**
+     * RUMI-644: the turn user's connections to the connectors this agent may use (its {@code connectors.txt}, written by
+     * set_agent_connections), from the in-memory credentials the credential service publishes. Written only to the agent
+     * process's stdin, never to a Rumi message, a log or a file. A connector the user has not connected is left out.
+     */
+    private static void addConnections(final ObjectNode request, final long userId) {
+        final String allowed = userId > 0 ? connectorsAllowed() : null;
+        java.lang.reflect.Method get = null;
+        try {
+            get = allowed == null ? null : Class.forName("{{AppPackageName}}.{{ServicePackageName}}.credentials.Credentials")
+                .getMethod("get", long.class, String.class);
+        }
+        catch (ReflectiveOperationException noCredentials) {
+            get = null;
+        }
+        if (get != null) {
+            final com.fasterxml.jackson.databind.node.ArrayNode connections = request.putArray("connections");
+            for (String line : allowed.split("\n")) {
+                final int colon = line.indexOf(':');
+                if (colon > 0 && !line.trim().startsWith("#")) {
+                    final String connector = line.substring(0, colon).trim();
+                    try {
+                        final Object connection = get.invoke(null, Long.valueOf(userId), connector);
+                        if (connection != null) {
+                            final ObjectNode entry = connections.addObject();
+                            entry.put("id", connector);
+                            entry.put("kind", (String)connection.getClass().getField("kind").get(connection));
+                            entry.put("url", (String)connection.getClass().getField("url").get(connection));
+                            final ObjectNode headers = entry.putObject("headers");
+                            for (java.util.Map.Entry<?, ?> header : ((java.util.Map<?, ?>)connection.getClass().getField("headers").get(connection)).entrySet()) {
+                                headers.put(String.valueOf(header.getKey()), String.valueOf(header.getValue()));
+                            }
+                            final com.fasterxml.jackson.databind.node.ArrayNode allow = entry.putArray("allow");
+                            for (String item : line.substring(colon + 1).split(",")) {
+                                if (!item.trim().isEmpty()) {
+                                    allow.add(item.trim());
+                                }
+                            }
+                        }
+                    }
+                    catch (ReflectiveOperationException | ClassCastException unreadable) {
+                        // never the connection itself in a log: only which connector could not be read
+                        TRACER.log("could not read the " + connector + " connection for a turn", Tracer.Level.WARNING);
+                    }
+                }
+            }
+        }
+    }
+
+    private static String connectorsAllowed() {
+        String text = null;
+        try (java.io.InputStream in = AgentConnector.class.getResourceAsStream("/agent/" + Main.AGENT_NAME + "/connectors.txt")) {
+            text = in == null ? null : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        catch (java.io.IOException unreadable) {
+            text = null;
+        }
+        return text;
     }
 }

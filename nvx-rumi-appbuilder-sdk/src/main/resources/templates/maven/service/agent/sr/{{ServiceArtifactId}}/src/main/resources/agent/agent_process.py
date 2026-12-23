@@ -239,6 +239,61 @@ def as_json(payload):
     return payload if isinstance(payload, str) and payload.strip() else json.dumps(payload or {})
 
 
+def call_rest(conn, method, path, query=None, body=None):
+    """One call to a REST connection: only its allowed methods, only under its own URL, its headers never logged.
+    A 401 or 403 comes back as an error naming the connector and the status; it is not retried."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    method = (method or "GET").upper()
+    allowed = [m.upper() for m in conn.get("allow") or ["GET"]]
+    if method not in allowed and "*" not in allowed:
+        return False, "%s may be called with %s only" % (conn["id"], ", ".join(allowed))
+    if not path.startswith("/") or path.startswith("//") or "://" in path or ".." in path.split("?")[0].split("/"):
+        return False, "path must be a path under %s, starting with /" % conn["url"]
+    url = conn["url"].rstrip("/") + path
+    if query:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(query)
+    data = None if body is None else (body if isinstance(body, str) else json.dumps(body)).encode("utf-8")
+    headers = dict(conn.get("headers") or {})
+    if data is not None:
+        headers.setdefault("Content-Type", "application/json")
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None  # never follow: the headers must not go to another address
+
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
+            text = response.read(200000).decode("utf-8", "replace")
+            return True, "HTTP %d\n%s" % (response.status, text)
+    except urllib.error.HTTPError as e:
+        detail = e.read(2000).decode("utf-8", "replace") if e.code not in (401, 403) else ""
+        return False, "%s answered HTTP %d%s" % (conn["id"], e.code, (": " + detail) if detail else "")
+    except Exception as e:  # noqa: BLE001 - a tool error, never a crash of the turn
+        return False, "%s could not be reached (%s)" % (conn["id"], type(e).__name__)
+
+
+def rest_tools(connections):
+    """One call_<connector> tool per REST connection of the turn's user, as an in-process MCP server."""
+    from claude_agent_sdk import create_sdk_mcp_server, tool
+    made = []
+    for conn in connections:
+        def make(conn):
+            @tool("call_" + conn["id"].replace("-", "_"),
+                  "Call the %s API as the user this turn acts for. method: one of %s. path: under %s, e.g. /items. "
+                  "query: optional parameters; body: optional JSON." % (conn["id"], ", ".join(conn.get("allow") or ["GET"]), conn["url"]),
+                  {"method": str, "path": str, "query": dict, "body": dict})
+            async def call(args):
+                ok, text = await asyncio.get_running_loop().run_in_executor(
+                    None, call_rest, conn, args.get("method"), args.get("path", "/"), args.get("query"), args.get("body"))
+                return {"content": [{"type": "text", "text": text}], "is_error": not ok}
+            return call
+        made.append(make(conn))
+    return create_sdk_mcp_server("rest", tools=made)
+
+
 def engine_tools(session_id, turn_id):
     """The turn's engine tools, as an in-process MCP server for the Agent SDK."""
     from claude_agent_sdk import create_sdk_mcp_server, tool
@@ -317,6 +372,11 @@ async def stub_turn(req):
         await emit(sid, tid, 1, "tool_use", json.dumps({"name": "ask_engine", "input": {"engine": engine, "message": message}}))
         ok, text = await ENGINES.ask(sid, tid, engine, message, payload)
         reply = "engine %s (%s): %s" % (engine, "ok" if ok else "failed", text)
+    elif prompt.startswith("connections:"):
+        # RUMI-644: what the turn was given, by name only (never a header's value)
+        reply = "connections: " + json.dumps([{"id": c["id"], "kind": c.get("kind"), "url": c.get("url"),
+                                               "headers": sorted((c.get("headers") or {}).keys()),
+                                               "allow": c.get("allow")} for c in req.get("connections") or []])
     elif prompt.startswith("engines:"):
         reply = "engines: " + json.dumps(await ENGINES.list(sid))
     elif prompt.startswith("ask:"):
@@ -388,6 +448,18 @@ async def real_turn(req):
         session_store_flush="eager",
         mcp_servers={"peers": peer_tools(sid, tid), "engines": engine_tools(sid, tid)},
     )
+    # RUMI-644: the turn user's connections, as the service's connector wrote them (never logged, never stored)
+    connections = req.get("connections") or []
+    for conn in connections:
+        name = "conn_" + conn["id"].replace("-", "_")
+        if conn.get("kind") == "mcp":
+            options["mcp_servers"][name] = {"type": "http", "url": conn["url"], "headers": conn.get("headers") or {}}
+            for allowed in conn.get("allow") or []:
+                tools.append("mcp__%s" % name if allowed == "*" else "mcp__%s__%s" % (name, allowed))
+    rest = [conn for conn in connections if conn.get("kind") == "rest"]
+    if rest:
+        options["mcp_servers"]["rest"] = rest_tools(rest)
+        tools += ["mcp__rest__call_" + conn["id"].replace("-", "_") for conn in rest]
     prompt = req["prompt"]
     if req.get("resume"):
         options["resume"] = sid

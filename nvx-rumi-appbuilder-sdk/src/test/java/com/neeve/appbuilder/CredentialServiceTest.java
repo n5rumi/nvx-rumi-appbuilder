@@ -170,4 +170,34 @@ public class CredentialServiceTest {
             assertTrue(expected.getMessage().contains("is the credential service"));
         }
     }
+
+    @Test
+    public void anAgentIsGivenConnectorsWithWhatItMayDoAndUsesTheirCredentials() throws Exception {
+        TestAppFactory.addCredentialService(app, "vault");
+        TestAppFactory.addAgent(app, "assistant");
+        CredentialConnectorEditor.addCredentialConnector(app,
+            "{\"id\":\"crm\",\"kind\":\"rest\",\"url\":\"https://api.crm.example\",\"auth\":{\"type\":\"bearer\"}}", false);
+        CredentialConnectorEditor.addCredentialConnector(app,
+            "{\"id\":\"notes\",\"kind\":\"mcp\",\"url\":\"https://mcp.notes.example/mcp\",\"auth\":{\"type\":\"oauth_dcr\"}}", false);
+        AgentConnectionsEditor.setAgentConnections(app, "assistant", Map.of("crm", List.of("get", "POST"), "notes", List.of("*")), false);
+        assertEquals(List.of("GET", "POST"), AgentConnectionsEditor.getAgentConnections(app, "assistant").get("crm"));
+        assertEquals(java.util.Set.of("crm", "notes"), new java.util.HashSet<>(CredentialUseEditor.listCredentialUses(app, "assistant").get("assistant")));
+        for (Object[] refused : new Object[][] {
+            {Map.of("crm", List.of("TRACE")), "HTTP methods"},
+            {Map.of("notes", List.of("bad tool!")), "its tools by name"},
+            {Map.of("crm", List.of()), "list what the agent may do"},
+            {Map.of("nope", List.of("GET")), "not a connector"},
+        }) {
+            try {
+                @SuppressWarnings("unchecked") Map<String, List<String>> m = (Map<String, List<String>>) refused[0];
+                AgentConnectionsEditor.setAgentConnections(app, "assistant", m, false);
+                fail("accepted " + refused[0]);
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains((String) refused[1]));
+            }
+        }
+        AgentConnectionsEditor.setAgentConnections(app, "assistant", Map.of(), false);
+        assertTrue(AgentConnectionsEditor.getAgentConnections(app, "assistant").isEmpty());
+        assertEquals(List.of(), CredentialUseEditor.listCredentialUses(app, "assistant").get("assistant"));
+    }
 }

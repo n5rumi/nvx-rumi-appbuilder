@@ -259,6 +259,15 @@ public class MutatingOperationValidityTest {
         ProjectValidity.assertProjectValid(appRoot);
     }
 
+    @Test
+    public void settingAnAgentsConnectionsLeavesTheProjectValid() throws Exception {
+        TestAppFactory.addCredentialService(appRoot, "vault");
+        TestAppFactory.addAgent(appRoot, "assistant");
+        CredentialConnectorEditor.addCredentialConnector(appRoot, CRM, false);
+        valid(AgentConnectionsEditor.setAgentConnections(appRoot, "assistant", Map.of("crm", List.of("GET")), false));
+        ProjectValidity.assertProjectValid(appRoot);
+    }
+
     // --- a service's purpose (RUMI-642) ---------------------------------------
 
     @Test

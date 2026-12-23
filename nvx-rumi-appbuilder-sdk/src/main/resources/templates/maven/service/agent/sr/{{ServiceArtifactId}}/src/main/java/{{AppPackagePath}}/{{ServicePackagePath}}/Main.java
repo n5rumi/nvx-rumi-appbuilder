@@ -191,6 +191,7 @@ public class Main {
                 // Resume whatever the SDK stored of this session, this turn's own progress included.
                 turn.setResume(session.getTranscriptParts() > 0);
                 turn.setRedrive(true);
+                turn.setUserId(session.getActiveUserId());
                 _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, turn);
                 active++;
             }
@@ -367,6 +368,7 @@ public class Main {
                 turn.setPrompt(request.getPrompt());
                 turn.setResume(resume);
                 turn.setRedrive(false);
+                turn.setUserId(request.getUserId());
                 _messageSender.sendMessageThroughBus(AGENT_PROCESS_BUS, turn);
             }
         }

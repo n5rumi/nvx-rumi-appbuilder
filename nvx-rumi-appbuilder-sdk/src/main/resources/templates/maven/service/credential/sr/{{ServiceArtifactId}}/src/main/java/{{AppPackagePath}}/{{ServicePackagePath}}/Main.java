@@ -128,7 +128,7 @@ public class Main {
 
     /** A setting from the app's configuration, else the environment; null when neither has it. */
     private static String setting(final String name) {
-        final String value = com.neeve.ci.XRuntime.getValue(name, System.getenv(name));
+        final String value = com.neeve.config.Config.getValue(name, System.getenv(name));
         return value == null || value.isEmpty() ? null : value;
     }
 
