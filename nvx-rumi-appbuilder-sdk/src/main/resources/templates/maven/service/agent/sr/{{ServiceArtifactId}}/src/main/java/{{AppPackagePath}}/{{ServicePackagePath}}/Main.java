@@ -168,7 +168,7 @@ public class Main {
         for (AgentSession session : repository.getSessions().values()) {
             if (session.getActiveTurnId() != null && session.getStopRequested()) {
                 // Its stop may have been lost with the old process: the requester asked for it to end, so it ends.
-                reply(session.getSessionId(), session.getActiveTurnId(), session.getActiveRequester(), "stopped", "the turn was stopped");
+                replyToTurn(session, "stopped", "the turn was stopped");
                 endTurn(session);
                 session.setTurns(session.getTurns() + 1);
             }
@@ -185,7 +185,7 @@ public class Main {
             }
             else if (session.getActiveTurnId() != null) {
                 // A turn recorded without its prompt cannot be continued: end it rather than leave the session busy.
-                reply(session.getSessionId(), session.getActiveTurnId(), session.getActiveRequester(), "error",
+                replyToTurn(session, "error",
                       "the agent restarted or failed over during this turn; send the request again");
                 endTurn(session);
             }
@@ -210,7 +210,7 @@ public class Main {
             }
             for (AgentSession session : repository.getSessions().values()) {
                 if (session.getActiveTurnId() != null) {
-                    reply(session.getSessionId(), session.getActiveTurnId(), session.getActiveRequester(), "error",
+                    replyToTurn(session, "error",
                           "the agent process failed during this turn");
                     endTurn(session);
                     session.setTurns(session.getTurns() + 1);
@@ -311,26 +311,26 @@ public class Main {
             TRACER.log("ignored a request addressed to '" + request.getAgentName() + "'", Tracer.Level.WARNING);
         }
         else if (!isUuid(request.getSessionId())) {
-            reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "invalid",
+            refuse(request, "invalid",
                   "sessionId must be a UUID (it is the agent's session id); got '" + request.getSessionId() + "'");
         }
         else if (isEmpty(request.getTurnId()) || isEmpty(request.getRequester())) {
             // Without a turn id the turn could never be matched to its events, and would hold a turn slot for ever.
-            reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "invalid",
+            refuse(request, "invalid",
                   "turnId and requester are required");
         }
         else {
             AgentSession session = repository.getSessions().get(request.getSessionId());
             if (repository.getProcessFailed()) {
-                reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "error",
+                refuse(request, "error",
                       "agent " + AGENT_NAME + " cannot run its agent process; see the service's log");
             }
             else if (session != null && session.getActiveTurnId() != null) {
-                reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "busy",
+                refuse(request, "busy",
                       "session " + request.getSessionId() + " already has turn " + session.getActiveTurnId() + " in progress");
             }
             else if (repository.getActiveTurns() >= MAX_ACTIVE_TURNS) {
-                reply(request.getSessionId(), request.getTurnId(), request.getRequester(), "busy",
+                refuse(request, "busy",
                       "agent " + AGENT_NAME + " is already running " + MAX_ACTIVE_TURNS + " turns; try again shortly");
             }
             else {
@@ -344,6 +344,8 @@ public class Main {
                 }
                 session.setActiveTurnId(request.getTurnId());
                 session.setActiveRequester(request.getRequester());
+                session.setActiveRequestorId(_messageSender.isRequest(request) ? request.getMetadata().getRequestorId() : null);
+                session.setActiveRequestNumber(request.getRequestId());
                 session.setActivePrompt(request.getPrompt());
                 session.setActiveSeq(0);
                 repository.setActiveTurns(repository.getActiveTurns() + 1);
@@ -392,7 +394,7 @@ public class Main {
                 }
             }
             else if (last) {
-                reply(event.getSessionId(), event.getTurnId(), requester, "result".equals(kind) ? "ok" : kind, payload);
+                replyToTurn(session, "result".equals(kind) ? "ok" : kind, payload);
                 endAsksOf(repository, event.getSessionId(), event.getTurnId());
                 endTurn(session);
                 session.setTurns(session.getTurns() + 1);
@@ -473,7 +475,7 @@ public class Main {
             request.setSessionId(record.getPeerSessionId());
             request.setTurnId(ask.getAskId());
             request.setPrompt(ask.getPrompt());
-            _messageSender.sendMessage(AGENTS_BUS, "agents", request);
+            sendToPeer(ask.getPeer(), request, true);
             final AgentAskTimeout timeout = AgentAskTimeout.create();
             timeout.setAskId(ask.getAskId());
             _engine.scheduleMessage(timeout, (int)Math.min(Integer.MAX_VALUE, ASK_TIMEOUT_MILLIS));
@@ -535,8 +537,39 @@ public class Main {
         stop.setRequester(AGENT_NAME);
         stop.setSessionId(ask.getPeerSessionId());
         stop.setTurnId(ask.getAskId());
-        _messageSender.sendMessage(AGENTS_BUS, "agents", stop);
+        sendToPeer(ask.getPeer(), stop, false);
         repository.getAsks().remove(ask.getAskId());
+    }
+
+    /**
+     * To a peer, through this agent's request-reply bus to it ({@code <agent>-to-<peer>}, which App Builder enables
+     * between every two agents): an ask as a request, stamped with a request id and this engine's name as requestor id,
+     * so the peer's notifications and reply come back on this agent's replies bus; a stop as a one-way message. No such
+     * bus means no such peer: the ask then fails at once instead of timing out, and nothing escapes the handler.
+     */
+    private void sendToPeer(final String peer, final com.neeve.rog.IRogMessage message, final boolean request) {
+        try {
+            if (request) {
+                message.setRequestId(nextRequestNumber());
+                message.setRequestorIdAsRaw(com.neeve.lang.XString.create(_engine.getName()));
+            }
+            _messageSender.sendMessage(AGENT_NAME + "-to-" + peer, "requests", message);
+        }
+        catch (RuntimeException noBus) {
+            TRACER.log("could not send to peer '" + peer + "' [" + noBus + "]", Tracer.Level.WARNING);
+        }
+    }
+
+    private long _requestBase;
+    private long _requestsIssued;
+
+    /** Request ids unique across restarts and failovers: the engine's clock at the first request, then counting up. */
+    private synchronized long nextRequestNumber() {
+        if (_requestsIssued == 0) {
+            _requestBase = _engine.getEngineTime() * 1000L;
+        }
+        _requestsIssued++;
+        return _requestBase + _requestsIssued;
     }
 
     private void answer(final String askId, final String kind, final String status, final String payload) {
@@ -584,6 +617,8 @@ public class Main {
     private static void endTurn(final AgentSession session) {
         session.setActiveTurnId(null);
         session.setActiveRequester(null);
+        session.setActiveRequestorId(null);
+        session.setActiveRequestNumber(0L);
         session.setActivePrompt(null);
         session.setStopRequested(false);
     }
@@ -600,10 +635,39 @@ public class Main {
         notification.setSeq(seq);
         notification.setKind(kind);
         notification.setPayload(payload);
-        _messageSender.sendMessage(AGENTS_BUS, "agent-replies", notification);
+        // an intermediate reply to the request that started the turn (RUMI-642): Rumi delivers several replies to one
+        // request, and the AgentReply that ends the turn closes it
+        answerTurn(session, notification);
     }
 
-    private void reply(final String sessionId, final String turnId, final String requester, final String status, final String text) {
+    /** The turn's final reply, to the request that started it. */
+    private void replyToTurn(final AgentSession session, final String status, final String text) {
+        answerTurn(session, reply(session.getSessionId(), session.getActiveTurnId(), session.getActiveRequester(), status, text));
+    }
+
+    /** A request refused before it became a turn: answered straight away, through the request itself. */
+    private void refuse(final AgentRequest request, final String status, final String text) {
+        final AgentReply reply = reply(request.getSessionId(), request.getTurnId(), request.getRequester(), status, text);
+        if (_messageSender.isRequest(request)) {
+            _messageSender.sendReply(request, reply);
+        }
+        else {
+            // sendReply on a message that is not a request stops this engine: such a request gets no answer
+            TRACER.log("could not answer a request that carries no requestor id (" + status + ": " + text + ")", Tracer.Level.WARNING);
+        }
+    }
+
+    private void answerTurn(final AgentSession session, final com.neeve.rog.IRogMessage message) {
+        if (session.getActiveRequestorId() != null) {
+            _messageSender.sendReply(session.getActiveRequestorId(), session.getActiveRequestNumber(), message);
+        }
+        else {
+            TRACER.log("turn " + session.getActiveTurnId() + " has no requester to answer; its "
+                       + message.getClass().getSimpleName() + " was not sent", Tracer.Level.WARNING);
+        }
+    }
+
+    private static AgentReply reply(final String sessionId, final String turnId, final String requester, final String status, final String text) {
         final AgentReply reply = AgentReply.create();
         reply.setAgentName(AGENT_NAME);
         reply.setRequester(requester);
@@ -611,7 +675,7 @@ public class Main {
         reply.setTurnId(turnId);
         reply.setStatus(status);
         reply.setText(text);
-        _messageSender.sendMessage(AGENTS_BUS, "agent-replies", reply);
+        return reply;
     }
 
     private static boolean isEmpty(final String value) {

@@ -36,6 +36,10 @@
             <field name="activeSeq" type="Integer" id="9"/>
             <!-- The requester asked to stop the turn in flight: a new agent process ends it rather than re-driving it. -->
             <field name="stopRequested" type="Boolean" id="10"/>
+            <!-- RUMI-642: whom the turn in flight answers, Rumi request-reply's requestor id and request id, so its
+                 notifications and reply go out with sendReply from any later transaction, a new primary's included. -->
+            <field name="activeRequestorId" type="String" id="11"/>
+            <field name="activeRequestNumber" type="Long" id="12"/>
         </entity>
         <!-- One per peer agent, from its AgentBroadcast. -->
         <entity name="AgentPeer" id="3">

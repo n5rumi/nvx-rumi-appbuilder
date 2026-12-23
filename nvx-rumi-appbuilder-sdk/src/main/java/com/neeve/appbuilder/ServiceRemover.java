@@ -117,6 +117,12 @@ public final class ServiceRemover {
                 + holders.stream().map(ServiceClientDef::getWebService).collect(java.util.stream.Collectors.joining(", "))
                 + " still hold a client for it (remove it with remove_service_client first; CLI: rumi dev service-client remove)");
         }
+        ChangeSet.Builder cs = ChangeSet.builder();
+        // RUMI-642: an agent's callers were enabled for request-reply with it by App Builder, not by the developer, so
+        // removing the agent disables them (their calling code stays, as RUMI-591 left it). Its refusals have run.
+        if (moduleDirExists && AppIntrospector.resolveServiceType(appRoot, serviceName) == ServiceBuilder.ServiceType.AGENT) {
+            AgentCallers.leave(appRoot, serviceName, dryRun, cs);
+        }
         // RUMI-666: a service others are enabled for request-reply with cannot go while they are, or their generated
         // requests class would name a target that is gone. Refused here, with the other refusals, before anything is
         // written.
@@ -130,10 +136,6 @@ public final class ServiceRemover {
                 + " still send it requests (undo that with disable_request_reply_with first; CLI: rumi dev request-reply disable)");
         }
         boolean clientConfigTouched = false;
-        // RUMI-591: once the app's last agent goes, no service has an agent to call
-        final boolean lastAgent = moduleDirExists
-            && AppIntrospector.resolveServiceType(appRoot, serviceName) == ServiceBuilder.ServiceType.AGENT
-            && !AgentCallers.appHasAgent(appRoot, kebab);
         if (moduleDirExists && AppIntrospector.resolveServiceType(appRoot, serviceName) == ServiceBuilder.ServiceType.WEBSERVICE) {
             for (ServiceClientDef c : ServiceClientIntrospector.listClients(appRoot, serviceName)) {
                 ChangeSet removed = ServiceClientEditor.removeServiceClient(appRoot, serviceName, c.getService(), true, dryRun);
@@ -177,7 +179,6 @@ public final class ServiceRemover {
         // Snapshot factory IDs owned by the service before deleting its files.
         List<Integer> releasedIds = factoryIdsOwnedBy(appRoot, moduleDir);
 
-        ChangeSet.Builder cs = ChangeSet.builder();
         roeTouched.stream().distinct().forEach(cs::addModified);
         if (roeKept != null) cs.reason(roeKept);
 
@@ -234,11 +235,6 @@ public final class ServiceRemover {
             List<Path> scriptsTouched = removeScriptSnippetsForService(
                 appRoot, moduleDir, scriptsDir, tokens, serviceName, kebab, dryRun);
             scriptsTouched.forEach(cs::addModified);
-        }
-
-        // (6) The app's last agent: every other service leaves the agents bus (its calling code stays, RUMI-591).
-        if (lastAgent) {
-            AgentCallers.leaveAll(appRoot, dryRun, cs);
         }
 
         if (!dryRun) cs.applied(true);

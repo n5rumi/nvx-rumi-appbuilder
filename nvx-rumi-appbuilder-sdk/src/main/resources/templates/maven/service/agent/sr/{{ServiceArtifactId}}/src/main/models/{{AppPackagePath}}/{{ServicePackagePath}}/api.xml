@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<model xmlns="http://www.neeveresearch.com/schema/x-asml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="{{ServiceName}}" namespace="{{AppPackageName}}.{{ServicePackageName}}">
+    <messages modelFile="{{AppPackagePath}}/roe/messages.xml"/>
+
+    <!--
+        RUMI-642: starting a turn is request-reply. A caller sends an AgentRequest through the request-reply bus that
+        enable_request_reply_with gave it (App Builder enables every service for every agent by itself); this agent
+        answers with sendReply: each AgentNotification as an intermediate reply, then the AgentReply that closes it.
+    -->
+    <operations>
+        <operation name="startTurn" inMessage="AgentRequest" outMessage="AgentReply"/>
+    </operations>
+</model>

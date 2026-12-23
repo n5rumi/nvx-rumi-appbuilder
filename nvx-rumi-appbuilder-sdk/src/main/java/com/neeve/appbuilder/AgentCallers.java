@@ -89,13 +89,48 @@ final class AgentCallers {
         }
     }
 
-    /** Joins every service in the app that is not an agent and has not joined yet. */
-    static void joinAll(Path appRoot, boolean dryRun, ChangeSet.Builder changes) throws IOException {
+    /**
+     * The agent {@code agent} was added (RUMI-642): every other service is enabled for request-reply with it, the
+     * services that are not agents also get the calling helper and handlers, and the new agent is enabled for
+     * request-reply with every agent already there, for its peer asks. Calling an agent IS request-reply: it declares a
+     * startTurn operation and answers with sendReply.
+     */
+    static void joinAll(Path appRoot, String agent, boolean dryRun, ChangeSet.Builder changes) throws IOException {
+        String agentKebab = TokenUtils.toKebabCase(agent);
         for (String service : ServiceIntrospector.listServiceNames(appRoot)) {
-            if (!isAgent(appRoot, service)) {
+            if (service.equals(agentKebab)) {
+                continue;
+            }
+            if (isAgent(appRoot, service)) {
+                // peers both ways
+                addAll(changes, RequestReplyEditor.enableRequestReplyWith(appRoot, service, agentKebab, dryRun));
+                addAll(changes, RequestReplyEditor.enableRequestReplyWith(appRoot, agentKebab, service, dryRun));
+            }
+            else {
+                addAll(changes, RequestReplyEditor.enableRequestReplyWith(appRoot, service, agentKebab, dryRun));
                 join(appRoot, service, dryRun, changes);
             }
         }
+    }
+
+    /**
+     * The agent {@code agent} is being removed: every service enabled for request-reply with it is disabled first,
+     * forced (the calling code is left, as RUMI-591 left it: it calls agents by name and fails cleanly when none
+     * answers).
+     */
+    static void leave(Path appRoot, String agent, boolean dryRun, ChangeSet.Builder changes) throws IOException {
+        String agentKebab = TokenUtils.toKebabCase(agent);
+        for (com.neeve.appbuilder.model.RequestReplyTargetDef t : RequestReplyEditor.listRequestReplyTargets(appRoot, null)) {
+            if (t.getTarget().equals(agentKebab)) {
+                addAll(changes, RequestReplyEditor.disableRequestReplyWith(appRoot, t.getRequester(), agentKebab, true, dryRun));
+            }
+        }
+    }
+
+    private static void addAll(ChangeSet.Builder changes, ChangeSet done) {
+        for (Path p : done.getFilesCreated()) changes.addCreated(p);
+        for (Path p : done.getFilesModified()) changes.addModified(p);
+        for (Path p : done.getFilesDeleted()) changes.addDeleted(p);
     }
 
     /** Joins one service: the bus in its configuration, the helper, and the handlers in its Main. */
@@ -103,12 +138,13 @@ final class AgentCallers {
         final ApplicationBuilder.AppParams app = AppIntrospector.loadAppParams(appRoot);
         final Map<String, String> tokens = app.getTokenMap();
         final String kebab = TokenUtils.toKebabCase(service);
-        final Path configPath = ConnectorSupport.configPath(appRoot, tokens);
-        final Document config = load(configPath);
-        if (joinBus(config, tokens, kebab)) {
-            changes.addModified(configPath);
-            if (!dryRun) {
-                save(config, configPath);
+        if (!isAgent(appRoot, service)) {
+            // a service added to an app that has agents: enabled for request-reply with each (RUMI-642), the
+            // requests to an agent going out on <service>-to-<agent> and its answers coming back on <service>-replies
+            for (String other : ServiceIntrospector.listServiceNames(appRoot)) {
+                if (isAgent(appRoot, other) && !other.equals(kebab)) {
+                    addAll(changes, RequestReplyEditor.enableRequestReplyWith(appRoot, kebab, other, dryRun));
+                }
             }
         }
 
@@ -159,97 +195,6 @@ final class AgentCallers {
                        "// A call from this webservice's REST code (AgentCalls.ask), sent on from the engine thread.\n"
                        + calls + ".forward(message);", imports, dryRun, changes);
         }
-    }
-
-    /** Takes every service's join out of the configuration, once the app has no agent left. Code is left alone. */
-    static void leaveAll(Path appRoot, boolean dryRun, ChangeSet.Builder changes) throws IOException {
-        final Map<String, String> tokens = AppIntrospector.loadAppParams(appRoot).getTokenMap();
-        final Path configPath = ConnectorSupport.configPath(appRoot, tokens);
-        final Document config = load(configPath);
-        final String busName = agentsBus(tokens);
-        final List<Element> joins = new ArrayList<Element>();
-        for (Element app : elements(config, "app")) {
-            final Element messaging = child(app, "messaging", null);
-            final Element bus = messaging == null ? null : child(messaging, "bus", busName);
-            if (bus != null && isCallerJoin(bus)) {
-                joins.add(bus);
-            }
-        }
-        if (!joins.isEmpty()) {
-            changes.addModified(configPath);
-            if (!dryRun) {
-                for (Element bus : joins) {
-                    XmlDomUtils.removeElement(bus);
-                }
-                save(config, configPath);
-            }
-        }
-    }
-
-    /** Adds the agents bus, replies only, to the service's app template. False when it is already there. */
-    private static boolean joinBus(Document config, Map<String, String> tokens, String kebab) {
-        final String template = ConnectorSupport.serviceFullName(tokens, kebab) + "-template";
-        boolean changed = false;
-        for (Element app : elements(config, "app")) {
-            final Element messaging = template.equals(app.getAttribute("name")) ? child(app, "messaging", null) : null;
-            final Element existing = messaging == null ? null : child(messaging, "bus", agentsBus(tokens));
-            if (existing != null) {
-                changed |= ensureSendChannel(config, existing);
-            }
-            else if (messaging != null) {
-                final String ns = messaging.getNamespaceURI();
-                final Element bus = config.createElementNS(ns, "bus");
-                bus.setAttribute("name", agentsBus(tokens));
-                final Element channels = config.createElementNS(ns, "channels");
-                // Listed so the service can SEND on it (an app may use only the channels it lists), not joined, or
-                // every agent's requests would be delivered to it.
-                final Element requests = config.createElementNS(ns, "channel");
-                requests.setAttribute("name", "agents");
-                requests.setAttribute("join", "false");
-                channels.appendChild(requests);
-                final Element replies = config.createElementNS(ns, "channel");
-                replies.setAttribute("name", "agent-replies");
-                replies.setAttribute("join", "true");
-                final Element filter = config.createElementNS(ns, "filter");
-                filter.setTextContent("requester=" + kebab);
-                replies.appendChild(filter);
-                channels.appendChild(replies);
-                bus.appendChild(channels);
-                messaging.appendChild(bus);
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
-    /** A join written by hand may not list the agents channel, and could not send: list it, unjoined. */
-    private static boolean ensureSendChannel(Document config, Element bus) {
-        Element channels = child(bus, "channels", null);
-        boolean changed = false;
-        if (channels == null) {
-            channels = config.createElementNS(bus.getNamespaceURI(), "channels");
-            bus.appendChild(channels);
-        }
-        if (child(channels, "channel", "agents") == null) {
-            final Element requests = config.createElementNS(bus.getNamespaceURI(), "channel");
-            requests.setAttribute("name", "agents");
-            requests.setAttribute("join", "false");
-            channels.insertBefore(requests, channels.getFirstChild());
-            changed = true;
-        }
-        return changed;
-    }
-
-    /**
-     * A join this class wrote: the agents bus with exactly {@code agents} (not joined) and {@code agent-replies}. An
-     * agent's own join also has {@code agent-broadcast} and joins {@code agents}, so it is never taken for one.
-     */
-    private static boolean isCallerJoin(Element bus) {
-        final Element channels = child(bus, "channels", null);
-        final List<Element> list = channels == null ? List.of() : children(channels, "channel");
-        return list.size() == 2
-            && "agents".equals(list.get(0).getAttribute("name")) && "false".equals(list.get(0).getAttribute("join"))
-            && "agent-replies".equals(list.get(1).getAttribute("name"));
     }
 
     private static void addHandler(Path appRoot, String service, List<String> handled, String method, String message, String body,

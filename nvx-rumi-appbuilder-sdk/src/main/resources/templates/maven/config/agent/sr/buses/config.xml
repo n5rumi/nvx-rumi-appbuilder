@@ -7,19 +7,12 @@
         </channel>
     </channels>
 </bus>
-<!-- Shared by every agent in the app: agents are addressed by name. A send resolves the key from the
-     message's own agentName / requester; each agent joins with a filter on its own name. Identical for
-     every agent service, so a second one adds nothing. -->
+<!-- Shared by every agent in the app, for discovery: each agent broadcasts its name and purpose here. Requests to an
+     agent and its answers no longer travel on this bus: they are Rumi request-reply (RUMI-642), through the
+     <service>-to-<agent> and <service>-replies buses App Builder enables for every service and every agent. Identical
+     for every agent service, so a second one adds nothing. -->
 <bus descriptor="${AGENT_BUS_DESCRIPTOR::${APP_BUS_DESCRIPTOR}}" name="{{AppTokenName}}-agents">
     <channels>
-        <channel name="agents" id="11">
-            <qos>Guaranteed</qos>
-            <key>AGENTS/${agentName}</key>
-        </channel>
-        <channel name="agent-replies" id="12">
-            <qos>Guaranteed</qos>
-            <key>AGENT-REPLIES/${requester}</key>
-        </channel>
         <channel name="agent-broadcast" id="13">
             <qos>BestEffort</qos>
             <key>AGENT-BROADCAST</key>

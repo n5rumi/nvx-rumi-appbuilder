@@ -660,9 +660,10 @@ public class ServiceBuilder {
         // and a service added to an app that has one joins on creation
         final ChangeSet.Builder joins = ChangeSet.builder();
         if (params.getServiceType() == ServiceType.AGENT) {
-            AgentCallers.joinAll(appRoot, false, joins);
-            otherServicesChanged = otherServicesChangedFrom(joins.build(), "every service in the app joined the agents' bus so it can call "
-                + params.getServiceName() + ": handlers added to each Main.java, an agents/AgentCalls.java for each, config.xml");
+            AgentCallers.joinAll(appRoot, params.getServiceName(), false, joins);
+            otherServicesChanged = otherServicesChangedFrom(joins.build(), "every service in the app was enabled for request-reply with "
+                + params.getServiceName() + " so it can call it (RUMI-642): handlers and generated classes in each service, an"
+                + " agents/AgentCalls.java for each that is not an agent, config.xml");
         }
         else if (AgentCallers.appHasAgent(appRoot, null)) {
             // the shared messages first: an app whose agent predates AgentCallTimeout lacks it, and the generated
