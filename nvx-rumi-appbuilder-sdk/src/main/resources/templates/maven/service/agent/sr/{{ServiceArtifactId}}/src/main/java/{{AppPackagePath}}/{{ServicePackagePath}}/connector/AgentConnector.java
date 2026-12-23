@@ -809,7 +809,7 @@ public class AgentConnector implements Connector {
 
     private static String connectorsAllowed() {
         String text = null;
-        try (java.io.InputStream in = AgentConnector.class.getResourceAsStream("/agent/" + Main.AGENT_NAME + "/connectors.txt")) {
+        try (java.io.InputStream in = AgentConnector.class.getResourceAsStream("/agent/{{ServiceTokenName}}/connectors.txt")) {
             text = in == null ? null : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
         catch (java.io.IOException unreadable) {
