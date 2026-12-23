@@ -862,8 +862,9 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
     an agent requester. It is recorded with the turn and passed to the tool call as a peer answer.
   - **Re-drive:** a re-driven turn's same ask (same message and payload hash) gets the recorded reply, or is re-sent
     with the same request number. `send_engine` goes out at most once per turn.
-  - **Timeouts and caps:** timeouts are ask_peer's. Replies and descriptions are capped at 30 000 characters (one Rumi
-    string).
+  - **Timeouts and caps:** timeouts are ask_peer's. Replies and descriptions are capped at 30 000 BYTES of UTF-8
+    (`clipUtf8`, never inside a character; a Rumi string holds 32767 bytes, and 30 000 characters of non-Latin text is
+    far more). `list_engines` drops whole entries instead, so what the process reads stays JSON.
   - ⚠️ **`message` is a RESERVED field name**: use `messageName`.
   - The gate's `AgentCallerTest` asks the assistant to run `engine:order-processor:LookupOrderRequest:{...}` for user 42.
 - **Peers (RUMI-560):** `list_peers` / `ask_peer` are in-process SDK MCP tools. An ask is an ordinary
