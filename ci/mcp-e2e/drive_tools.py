@@ -211,6 +211,26 @@ async def main():
         check("RUMI-594: adding the first agent reports the other services it joined",
               "proc/agents/AgentCalls.java" in changed and "web/agents/AgentCalls.java" in changed
               and "config.xml" in changed, json.dumps(added)[:400])
+        # RUMI-644: a credential service, a connector, a service using it and an agent's connections, over the wire
+        await call(mcp, "add_service", app_root=root, name="vault", type="credential", ha_model="STATE_REPLICATION")
+        await call(mcp, "add_credential_connector", app_root=root,
+                   connector={"id": "crm", "name": "CRM", "kind": "rest", "url": "https://api.crm.example", "auth": {"type": "bearer"}})
+        listed = await call(mcp, "list_credential_connectors", app_root=root)
+        check("add_credential_connector / list_credential_connectors", [c.get("id") for c in listed] == ["crm"], str(listed))
+        await call(mcp, "enable_credentials", app_root=root, service="proc", connectors=["crm"])
+        uses = await call(mcp, "list_credential_uses", app_root=root, service="proc")
+        check("enable_credentials / list_credential_uses", uses == ["crm"], str(uses))
+        await call(mcp, "set_agent_connections", app_root=root, agent="helper", connections={"crm": ["GET"]})
+        conns = await call(mcp, "get_agent_connections", app_root=root, agent="helper")
+        check("set_agent_connections / get_agent_connections", conns == {"crm": ["GET"]}, str(conns))
+        try:
+            await call(mcp, "add_credential_connector", app_root=root,
+                       connector={"id": "bad", "kind": "rest", "url": "http://api.example", "auth": {"type": "bearer"}})
+            refused = False
+        except Exception:
+            refused = True
+        check("a connector that is not https is refused", refused)
+
         # RUMI-642: a purpose for a service, and the engines an agent may call, over the wire
         await call(mcp, "set_service_purpose", app_root=root, service="proc", purpose="Places and answers orders.")
         purpose = await call(mcp, "get_service_purpose", app_root=root, service="proc")
