@@ -40,6 +40,9 @@
                  notifications and reply go out with sendReply from any later transaction, a new primary's included. -->
             <field name="activeRequestorId" type="String" id="11"/>
             <field name="activeRequestNumber" type="Long" id="12"/>
+            <!-- RUMI-642: the user the turn in flight acts for (0 for none), recorded before the turn starts; every ask the
+                 turn makes, to a peer or an engine, carries it, never a user the model names. -->
+            <field name="activeUserId" type="Long" id="13"/>
         </entity>
         <!-- One per peer agent, from its AgentBroadcast. -->
         <entity name="AgentPeer" id="3">

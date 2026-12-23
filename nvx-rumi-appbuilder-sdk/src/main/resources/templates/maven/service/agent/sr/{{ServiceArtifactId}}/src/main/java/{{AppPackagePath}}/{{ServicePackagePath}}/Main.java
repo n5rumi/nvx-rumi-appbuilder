@@ -346,6 +346,7 @@ public class Main {
                 session.setActiveRequester(request.getRequester());
                 session.setActiveRequestorId(_messageSender.isRequest(request) ? request.getMetadata().getRequestorId() : null);
                 session.setActiveRequestNumber(request.getRequestId());
+                session.setActiveUserId(request.getUserId());
                 session.setActivePrompt(request.getPrompt());
                 session.setActiveSeq(0);
                 repository.setActiveTurns(repository.getActiveTurns() + 1);
@@ -475,6 +476,9 @@ public class Main {
             request.setSessionId(record.getPeerSessionId());
             request.setTurnId(ask.getAskId());
             request.setPrompt(ask.getPrompt());
+            // the peer's turn acts for the same user as the turn that asks, from state, never from the model
+            final AgentSession asking = repository.getSessions().get(ask.getSessionId());
+            request.setUserId(asking == null ? 0L : asking.getActiveUserId());
             sendToPeer(ask.getPeer(), request, true);
             final AgentAskTimeout timeout = AgentAskTimeout.create();
             timeout.setAskId(ask.getAskId());
@@ -619,6 +623,7 @@ public class Main {
         session.setActiveRequester(null);
         session.setActiveRequestorId(null);
         session.setActiveRequestNumber(0L);
+        session.setActiveUserId(0L);
         session.setActivePrompt(null);
         session.setStopRequested(false);
     }

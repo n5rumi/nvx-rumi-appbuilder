@@ -97,7 +97,17 @@ public final class AgentCalls {
      * {@link #onTimeout} reports the call if no reply comes within timeoutMillis.
      */
     public void send(final String agent, final String sessionId, final String turnId, final String prompt, final long timeoutMillis) {
+        send(agent, sessionId, turnId, prompt, 0L, timeoutMillis);
+    }
+
+    /**
+     * As above, for the user {@code userId} (RUMI-642): the agent records the user with the turn and every ask the turn
+     * makes, to a peer or an engine, carries it. Pass the id of the user the work is for; 0 means none.
+     */
+    public void send(final String agent, final String sessionId, final String turnId, final String prompt, final long userId,
+                     final long timeoutMillis) {
         final AgentRequest request = AgentRequest.create();
+        request.setUserId(userId);
         request.setAgentName(agent);
         request.setSessionId(sessionId);
         request.setTurnId(turnId);
@@ -122,6 +132,12 @@ public final class AgentCalls {
      * in a transaction like any other; the generated {@code onAgentRequest} handler in {@code Main} does that.
      */
     public Event ask(final String agent, final String sessionId, final String prompt, final long timeoutMillis) throws InterruptedException {
+        return ask(agent, sessionId, prompt, 0L, timeoutMillis);
+    }
+
+    /** As above, for the user {@code userId} (see {@link #send(String, String, String, String, long, long)}). */
+    public Event ask(final String agent, final String sessionId, final String prompt, final long userId, final long timeoutMillis)
+            throws InterruptedException {
         final String turnId = UUID.randomUUID().toString();
         final String key = key(sessionId, turnId);
         final CompletableFuture<Event> answer = new CompletableFuture<Event>();
@@ -135,6 +151,7 @@ public final class AgentCalls {
             request.setTurnId(turnId);
             request.setRequester(REQUESTER);
             request.setPrompt(prompt);
+            request.setUserId(userId);
             _engine.injectMessage(request);
             event = answer.get(timeoutMillis, TimeUnit.MILLISECONDS);
         }
@@ -165,6 +182,7 @@ public final class AgentCalls {
             request.setTurnId(injected.getTurnId());
             request.setRequester(REQUESTER);
             request.setPrompt(injected.getPrompt());
+            request.setUserId(injected.getUserId());
             final Long timeout = _askTimeouts.get(key(injected.getSessionId(), injected.getTurnId()));
             sendRequest(request, timeout != null ? timeout.longValue() : 600_000L);
         }

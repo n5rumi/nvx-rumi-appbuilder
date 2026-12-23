@@ -116,6 +116,23 @@ public class AgentServiceScaffoldTest {
     }
 
     @Test
+    public void aTurnRecordsItsUserAndPassesItToItsPeerAsks() throws Exception {
+        // RUMI-642: the user a turn acts for comes in the AgentRequest, is recorded with the turn before it starts, and
+        // every ask the turn makes carries it from state, never from the model
+        assertTrue(roe, java.util.regex.Pattern.compile("name=\"AgentRequest\">(?:(?!</message>).)*name=\"userId\" type=\"Long\"",
+            java.util.regex.Pattern.DOTALL).matcher(roe).find());
+        final String main = read("test-demo-assistant/src/main/java/com/example/demo/assistant/Main.java");
+        assertTrue(main.contains("session.setActiveUserId(request.getUserId());"));
+        assertTrue(main.contains("request.setUserId(asking == null ? 0L : asking.getActiveUserId());"));
+        assertTrue(read("test-demo-assistant/src/main/models/com/example/demo/assistant/state/state.xml")
+            .contains("name=\"activeUserId\" type=\"Long\""));
+        // and it answers through request-reply, from the ids stored with the turn
+        assertTrue(main.contains("_messageSender.sendReply(session.getActiveRequestorId(), session.getActiveRequestNumber(), message);"));
+        assertTrue(read("test-demo-assistant/src/main/models/com/example/demo/assistant/api.xml")
+            .contains("<operation name=\"startTurn\" inMessage=\"AgentRequest\" outMessage=\"AgentReply\"/>"));
+    }
+
+    @Test
     public void theAgentShipsItsProcessScriptAndPinnedRequirements() throws Exception {
         final String requirements = read("test-demo-assistant/src/main/resources/agent/requirements.txt");
         final String connector = read("test-demo-assistant/src/main/java/com/example/demo/assistant/connector/AgentConnector.java");

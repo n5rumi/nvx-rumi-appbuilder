@@ -496,7 +496,8 @@ public class ServiceBuilder {
      * nothing. {@code turnId}, never {@code requestId}: that is a reserved field name.
      */
     private static final String[][] SHARED_AGENT_MESSAGES = {
-        { "AgentRequest", "agentName", "sessionId", "turnId", "requester", "prompt" },
+        // RUMI-642: userId, the user the turn acts for (a long; 0 for none), recorded with the turn
+        { "AgentRequest", "agentName", "sessionId", "turnId", "requester", "prompt", "userId:Long" },
         { "AgentNotification", "agentName", "requester", "sessionId", "turnId", "seq:Integer", "kind", "payload" },
         { "AgentReply", "agentName", "requester", "sessionId", "turnId", "status", "text" },
         { "AgentStop", "agentName", "requester", "sessionId", "turnId" },
