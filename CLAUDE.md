@@ -541,13 +541,19 @@ What it writes, for a requester and a target:
   a scheduled `RequestReplyTimeout`, and `onReply`/`onTimeout` that drop a repeat. Both are keyed by request id alone
   (unique per requester, so one call covers every target), and an entry leaves when its counterpart arrives, so nothing
   in flight is evicted under load (review of #63: a capped map keyed by bus reported answered requests as timed out).
+  Each send is numbered and its timeout carries the number (`send`), so a timeout scheduled by an earlier send of a
+  re-sent id is ignored rather than settling the re-send.
 - **`<service>.requests.<Target>Requests`** (marker `// @request-reply target=<engine> bus=<bus>`): a method per api.xml
   operation with a response, `op(request, timeoutMillis)` and `op(request, requestId, timeoutMillis)` (a re-sent
   request reuses its id, so an idempotent target can tell). Enabling again adds the methods of operations the target
   gained since.
 - **Handlers in Main**: `on<Reply>` per operation, calling `RequestReply.onReply` and NEVER the target's class (a reply
   type can be shared by targets, and disabling deletes the class, which left Main uncompilable: review of #63);
-  skipped when Main already handles that type, and the reason then says that handler must call `RequestReply.onReply`;
+  typed FULLY QUALIFIED to the ROE message; skipped when Main already handles that exact type (the reason then says that
+  handler must call `RequestReply.onReply`); named `on<Reply>`, or `on<Reply>From<Target>` when that name is taken.
+  A requester whose own model has a message of the reply's simple name is refused: Main imports single types, so two
+  imports of one name would not compile. Everything that can refuse (handlers, names, the injection point) is planned
+  before anything is written;
   `onRequestReplyTimeout`; the shared ROE message `RequestReplyTimeout` (bus, targetEngine, operation,
   `forRequest`, timeoutMillis; never `requestId`, which is reserved).
 

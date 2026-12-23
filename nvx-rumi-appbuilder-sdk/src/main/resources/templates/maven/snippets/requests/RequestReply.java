@@ -63,6 +63,12 @@ public final class RequestReply {
      */
     private final Set<Long> _answered = new HashSet<Long>();
     /**
+     * The latest send of each request id whose timeout has not fired, by send number: a timeout scheduled by an earlier
+     * send of a re-sent id is stale and ignored. An entry leaves when its timeout fires.
+     */
+    private final Map<Long, Long> _latestSend = new java.util.HashMap<Long, Long>();
+    private long _sends;
+    /**
      * Requests fully settled (answered and timed out, or timed out unanswered), the most recent {@link #SETTLED_KEPT}:
      * only for telling a repeated reply, or a reply after its timeout, from a first one.
      */
@@ -138,10 +144,14 @@ public final class RequestReply {
      */
     public long send(final String bus, final String targetEngine, final String operation, final IRogMessage request,
                      final long requestId, final long timeoutMillis) {
+        final long send;
         synchronized (_settled) {
-            // a fresh send of this id, a re-send included: its reply and its timeout count again
+            // a fresh send of this id, a re-send included: its reply and its own timeout count again, and a timeout an
+            // earlier send of the same id scheduled is ignored when it fires
             _settled.remove(Long.valueOf(requestId));
             _answered.remove(Long.valueOf(requestId));
+            send = ++_sends;
+            _latestSend.put(Long.valueOf(requestId), Long.valueOf(send));
         }
         request.setRequestId(requestId);
         request.setRequestorIdAsRaw(_clientId);
@@ -152,6 +162,7 @@ public final class RequestReply {
         timeout.setOperation(operation);
         timeout.setForRequest(requestId);
         timeout.setTimeoutMillis(timeoutMillis);
+        timeout.setSend(send);
         _engine.scheduleMessage(timeout, (int)Math.min(Integer.MAX_VALUE, Math.max(1L, timeoutMillis)));
         return requestId;
     }
@@ -173,10 +184,16 @@ public final class RequestReply {
      */
     public boolean onTimeout(final RequestReplyTimeout timeout) {
         final Long id = Long.valueOf(timeout.getForRequest());
-        final boolean noReply;
+        boolean noReply = false;
         synchronized (_settled) {
-            noReply = !_answered.remove(id) && !_settled.containsKey(id);
-            _settled.put(id, Boolean.TRUE);
+            final Long latest = _latestSend.get(id);
+            // a stale timeout (the id was sent again since) is ignored; with no record (after a failover) it counts
+            final boolean current = latest == null || latest.longValue() == timeout.getSend();
+            if (current) {
+                _latestSend.remove(id);
+                noReply = !_answered.remove(id) && !_settled.containsKey(id);
+                _settled.put(id, Boolean.TRUE);
+            }
         }
         if (noReply) {
             TRACER.log("No reply to " + timeout.getOperation() + " request " + timeout.getForRequest() + " within "

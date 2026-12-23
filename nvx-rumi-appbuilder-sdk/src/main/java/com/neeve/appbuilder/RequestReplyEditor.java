@@ -87,7 +87,7 @@ public final class RequestReplyEditor {
     /** A descriptor that is one variable, {@code ${NAME}} or {@code ${NAME::default}}. */
     private static final Pattern VARIABLE_ONLY = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_.]*)(?:::([^}]*))?\\}");
     static final String TIMEOUT_MESSAGE = "RequestReplyTimeout";
-    private static final String[] TIMEOUT_FIELDS = {"bus", "targetEngine", "operation", "forRequest:Long", "timeoutMillis:Long"};
+    private static final String[] TIMEOUT_FIELDS = {"bus", "targetEngine", "operation", "forRequest:Long", "timeoutMillis:Long", "send:Long"};
     private static final String SNIPPETS = "/templates/maven/snippets/requests/";
 
     /**
@@ -279,6 +279,13 @@ public final class RequestReplyEditor {
                 }
             }
         }
+        planHandlers(appRoot, plan);
+        Path main = AppIntrospector.resolveMainJavaFile(appRoot, requester);
+        String mainSource = Files.readString(main);
+        if (!mainSource.contains(BUSES_MARKER) && !mainSource.contains("@AppInjectionPoint")) {
+            throw new IllegalStateException(main + " has no @AppInjectionPoint to place the request-reply bus"
+                + " configuration beside; it is not a Main App Builder generated");
+        }
         plan.configChanged = wireConfig(plan);
         return plan;
     }
@@ -296,9 +303,15 @@ public final class RequestReplyEditor {
     }
 
     /** The fully qualified class of an operation's message, which must be in the shared ROE model. */
-    private static String roeType(Path appRoot, String target, String operation, String message, String roeNamespace) {
-        String fqn = JavaSourceEditor.resolveMessageFqn(appRoot, target, message);
-        if (fqn == null || !fqn.equals(roeNamespace + "." + simpleName(message))) {
+    private static String roeType(Path appRoot, String target, String operation, String message, String roeNamespace)
+            throws IOException {
+        // against ROE itself, never the target's model first: a same-named message of the target's own model must not
+        // hide the ROE message the operation uses
+        boolean qualifiedElsewhere = message.contains(".") && !message.equals(roeNamespace + "." + simpleName(message));
+        boolean inRoe = MessageIntrospector.getMessage(appRoot, null, simpleName(message),
+            FieldEditor.ModelScope.ROE_MESSAGES) != null;
+        String fqn = roeNamespace + "." + simpleName(message);
+        if (qualifiedElsewhere || !inRoe) {
             throw new IllegalArgumentException("operation '" + operation + "' of " + target + " uses " + message
                 + ", which is not in the shared ROE model; a requester builds against ROE, not against the target's own"
                 + " model, so declare request-reply messages in ROE (add_message with scope ROE)");
@@ -587,38 +600,79 @@ public final class RequestReplyEditor {
 
     // --- code ------------------------------------------------------------------------------------
 
-    /** A reply handler per operation and one timeout handler, each skipped when Main handles that message already. */
-    private static boolean addHandlers(Path appRoot, Plan plan, boolean dryRun, ChangeSet.Builder cs) throws IOException {
+    /**
+     * Which handlers to add: a reply handler per operation and one timeout handler, each typed to the ROE message
+     * (fully qualified, so a same-named message of the requester's own model is never taken for it), skipped when
+     * Main already handles that exact type, and named {@code on<Reply>} or, if a method already has that name,
+     * {@code on<Reply>From<Target>}. Worked out before anything is written; refused if neither name is free.
+     */
+    private static void planHandlers(Path appRoot, Plan plan) throws IOException {
         List<String> handled = new ArrayList<>();
+        List<String> methods = new ArrayList<>();
         for (HandlerDef handler : HandlerIntrospector.listHandlers(appRoot, plan.requesterKebab)) {
             String type = handler.getMessageType();
-            if (type != null) handled.add(type);
+            if (type != null) {
+                String fqn = type.contains(".") ? type : JavaSourceEditor.resolveMessageFqn(appRoot, plan.requesterKebab, type);
+                handled.add(fqn == null ? type : fqn);
+            }
+            methods.add(handler.getMethodName());
         }
+        for (Map.Entry<String, String[]> op : plan.operations.entrySet()) {
+            String fqn = op.getValue()[1];
+            String local = JavaSourceEditor.resolveMessageFqn(appRoot, plan.requesterKebab, simpleName(fqn));
+            if (local != null && !local.equals(fqn)) {
+                // Main imports single types: a handler for the ROE type beside the requester's own same-named one
+                // would put two imports of one simple name in Main, which does not compile
+                throw new IllegalStateException(plan.requesterKebab + "'s own model also has a message named "
+                    + simpleName(fqn) + ", the reply type of " + plan.targetKebab + "'s " + op.getKey() + " ("
+                    + fqn + "); rename one of them before enabling request-reply");
+            }
+            if (handled.contains(fqn)) {
+                if (!plan.sharedReplies.contains(simpleName(fqn))) plan.sharedReplies.add(simpleName(fqn));
+            } else {
+                String method = freeMethod(methods, "on" + simpleName(fqn), plan);
+                plan.replyHandlers.add(new String[] {method, fqn, op.getKey()});
+                handled.add(fqn);
+                methods.add(method);
+            }
+        }
+        String timeout = plan.roeNamespace + "." + TIMEOUT_MESSAGE;
+        if (!handled.contains(timeout)) {
+            plan.timeoutHandler = freeMethod(methods, "on" + TIMEOUT_MESSAGE, plan);
+        }
+    }
+
+    private static String freeMethod(List<String> taken, String name, Plan plan) {
+        String alternative = name + "From" + TokenUtils.toPascalCase(plan.targetKebab);
+        String free = !taken.contains(name) ? name : (!taken.contains(alternative) ? alternative : null);
+        if (free == null) {
+            throw new IllegalStateException(plan.requesterKebab + "'s Main already has methods named " + name + " and "
+                + alternative + " that handle other messages; rename one so a handler can be added");
+        }
+        return free;
+    }
+
+    /** Adds the handlers {@link #planHandlers} chose. */
+    private static boolean addHandlers(Path appRoot, Plan plan, boolean dryRun, ChangeSet.Builder cs) throws IOException {
         // RequestReply, never the target's class: a reply type can be shared by several targets, and disabling one
         // target deletes its class but must leave Main compiling
         String calls = "RequestReply.of(_engine, _messageSender)";
         List<String> imports = List.of(plan.servicePackage + ".requests.RequestReply");
         boolean changed = false;
-        for (Map.Entry<String, String[]> op : plan.operations.entrySet()) {
-            String reply = simpleName(op.getValue()[1]);
-            if (handles(handled, op.getValue()[1])) {
-                plan.sharedReplies.add(reply);
-            } else {
-                changed |= addHandler(appRoot, plan.requesterKebab, "on" + reply, reply,
-                    "if (" + calls + ".onReply(message.getRequestId())) {\n"
-                    + "    // The reply to a " + op.getKey() + " request this service sent to " + plan.targetKebab
-                    + ": find the context you\n"
-                    + "    // stored for it by message.getRequestId(), act on it, and remove it.\n"
-                    + "}", imports, dryRun, cs);
-                handled.add(op.getValue()[1]);
-            }
+        for (String[] handler : plan.replyHandlers) {
+            changed |= addHandler(appRoot, plan.requesterKebab, handler[0], handler[1],
+                "if (" + calls + ".onReply(message.getRequestId())) {\n"
+                + "    // The reply to a " + handler[2] + " request this service sent to " + plan.targetKebab
+                + ": find the context you\n"
+                + "    // stored for it by message.getRequestId(), act on it, and remove it.\n"
+                + "}", imports, dryRun, cs);
         }
-        if (!handles(handled, plan.roeNamespace + "." + TIMEOUT_MESSAGE)) {
-            changed |= addHandler(appRoot, plan.requesterKebab, "on" + TIMEOUT_MESSAGE, TIMEOUT_MESSAGE,
-                "if (RequestReply.of(_engine, _messageSender).onTimeout(message)) {\n"
+        if (plan.timeoutHandler != null) {
+            changed |= addHandler(appRoot, plan.requesterKebab, plan.timeoutHandler, plan.roeNamespace + "." + TIMEOUT_MESSAGE,
+                "if (" + calls + ".onTimeout(message)) {\n"
                 + "    // No reply in time to request message.getForRequest() (message.getOperation(), to\n"
                 + "    // message.getTargetEngine()). If you still hold a context for it, give up or send it again.\n"
-                + "}", List.of(plan.servicePackage + ".requests.RequestReply"), dryRun, cs);
+                + "}", imports, dryRun, cs);
         }
         return changed;
     }
@@ -634,11 +688,7 @@ public final class RequestReplyEditor {
         String source = Files.readString(main);
         boolean added = false;
         int at = source.indexOf("@AppInjectionPoint");
-        if (!source.contains(BUSES_MARKER)) {
-            if (at < 0) {
-                throw new IllegalStateException(main + " has no @AppInjectionPoint to place the request-reply bus"
-                    + " configuration beside; it is not a Main App Builder generated");
-            }
+        if (!source.contains(BUSES_MARKER) && at >= 0) {
             int lineStart = source.lastIndexOf('\n', at) + 1;
             String indent = source.substring(lineStart, at);
             String method = indent + BUSES_MARKER + ": each request-reply bus connects on its own on loopback (see"
@@ -654,20 +704,14 @@ public final class RequestReplyEditor {
         return added;
     }
 
-    /** Whether Main handles {@code fqn}: a handler's type as written may be qualified or simple. */
-    private static boolean handles(List<String> handled, String fqn) {
-        boolean found = false;
-        for (String type : handled) {
-            found |= type.equals(fqn) || (!type.contains(".") && type.equals(simpleName(fqn)));
-        }
-        return found;
-    }
-
     private static boolean addHandler(Path appRoot, String service, String method, String message, String body,
                                       List<String> imports, boolean dryRun, ChangeSet.Builder cs) throws IOException {
         ChangeSet added = JavaSourceEditor.addHandler(appRoot, service, method, message, body, imports, dryRun);
+        if (added.isNoop()) {
+            throw new IllegalStateException("could not add " + method + " to " + service + "'s Main: " + added.getReason());
+        }
         for (Path file : added.getFilesModified()) cs.addModified(file);
-        return !added.getFilesModified().isEmpty();
+        return true;
     }
 
     /**
@@ -769,6 +813,10 @@ public final class RequestReplyEditor {
         final List<String> oneWay = new ArrayList<>();
         /** Reply types Main already handled: those handlers must call RequestReply.onReply themselves. */
         final List<String> sharedReplies = new ArrayList<>();
+        /** Reply handlers to add: {method, reply class, operation}. */
+        final List<String[]> replyHandlers = new ArrayList<>();
+        /** The timeout handler's method name, or null when Main handles RequestReplyTimeout already. */
+        String timeoutHandler;
 
         Map<String, String> supportTokens() {
             Map<String, String> t = new HashMap<>();

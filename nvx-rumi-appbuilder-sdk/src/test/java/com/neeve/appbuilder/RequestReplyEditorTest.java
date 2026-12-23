@@ -348,14 +348,42 @@ public class RequestReplyEditorTest {
     }
 
     @Test
-    public void aSameNamedMessageOfAnotherModelDoesNotHideTheReplyType() throws Exception {
+    public void aSameNamedMessageOfTheRequestersOwnModelIsRefusedBeforeAnythingIsWritten() throws Exception {
         MessageEditor.addMessage(appRoot, REQUESTER, FieldEditor.ModelScope.SERVICE_MESSAGES, "OrderFound",
             List.of(new FieldDef("local", "String", Map.of())), false);
-        JavaSourceEditor.addHandler(appRoot, REQUESTER, "onLocalOrderFound",
-            "com.example.demo.caller.messages.OrderFound", "", false);
-        ChangeSet cs = enable();
-        assertFalse(cs.getReason(), cs.getReason().contains("Main already handled"));
-        assertTrue(Files.readString(requesterSource.resolve("Main.java")).contains("onOrderFound("));
+        String before = Files.readString(config);
+        assertRefused(() -> enable(), "own model also has a message named OrderFound");
+        assertEquals(before, Files.readString(config));
+        assertFalse(Files.exists(requesterSource.resolve("requests")));
+    }
+
+    @Test
+    public void aSameNamedMessageOfTheTargetsOwnModelDoesNotHideTheRoeOne() throws Exception {
+        MessageEditor.addMessage(appRoot, TARGET, FieldEditor.ModelScope.SERVICE_MESSAGES, "OrderFound",
+            List.of(new FieldDef("local", "String", Map.of())), false);
+        assertFalse(enable().isNoop());
+        String target = Files.readString(requesterSource.resolve("requests/OrderProcessorRequests.java"));
+        assertTrue(target, target.contains("import com.example.demo.roe.OrderFound;"));
+    }
+
+    @Test
+    public void aTakenHandlerNameGetsAFreeOne() throws Exception {
+        MessageEditor.addMessage(appRoot, REQUESTER, FieldEditor.ModelScope.ROE_MESSAGES, "Other",
+            List.of(new FieldDef("x", "String", Map.of())), false);
+        JavaSourceEditor.addHandler(appRoot, REQUESTER, "onOrderFound", "Other", "", false);
+        enable();
+        String main = Files.readString(requesterSource.resolve("Main.java"));
+        assertTrue(main, main.contains("onOrderFoundFromOrderProcessor("));
+    }
+
+    @Test
+    public void aMainWithoutAnInjectionPointIsRefusedBeforeAnythingIsWritten() throws Exception {
+        Path main = requesterSource.resolve("Main.java");
+        Files.writeString(main, Files.readString(main).replace("@AppInjectionPoint", "// injection point removed"));
+        String before = Files.readString(config);
+        assertRefused(() -> enable(), "no @AppInjectionPoint");
+        assertEquals(before, Files.readString(config));
+        assertFalse(Files.exists(requesterSource.resolve("requests")));
     }
 
     @Test
