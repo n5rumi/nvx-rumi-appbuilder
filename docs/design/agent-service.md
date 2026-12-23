@@ -306,6 +306,14 @@ one-way messages and the ROE documentation.
 - A reply finds its ask by `requestId`, is recorded, and is passed down the connector to the waiting tool call.
 - A matching ask in a re-driven turn gets the recorded reply without sending.
 - A stopped or ended turn removes its asks, and a reply for an unknown `requestId` is dropped.
+- **A timed-out ask logs a WARNING that names the bus, the `requests` key it used and the engine name expected.** A
+  request keyed wrongly (the bare service name, say) is answered by no one and logged nowhere else. RUMI-458's
+  unanswered-request warning exists only in Rumi's client library.
+
+*Proven on 4.0.669 (2026-12-23, details on RUMI-642):* send with `sendMessage("requests", request)`, never
+`sendMessageThroughBus`; the requester's bus descriptor carries `sma_metadata_version=3` (without it the target engine
+stops); keys are literal; request ids are unique across restarts. A requester's failover delivers the replies to
+the new primary only on a retaining binding, and that primary then stops on RUMI-584.
 
 ## Configuration (RUMI-561)
 
