@@ -477,8 +477,7 @@ public class Main {
             request.setTurnId(ask.getAskId());
             request.setPrompt(ask.getPrompt());
             // the peer's turn acts for the same user as the turn that asks, from state, never from the model
-            final AgentSession asking = repository.getSessions().get(ask.getSessionId());
-            request.setUserId(asking == null ? 0L : asking.getActiveUserId());
+            request.setUserId(asking.getActiveUserId());
             sendToPeer(ask.getPeer(), request, true);
             final AgentAskTimeout timeout = AgentAskTimeout.create();
             timeout.setAskId(ask.getAskId());

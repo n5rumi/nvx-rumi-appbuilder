@@ -123,7 +123,7 @@ public class AgentServiceScaffoldTest {
             java.util.regex.Pattern.DOTALL).matcher(roe).find());
         final String main = read("test-demo-assistant/src/main/java/com/example/demo/assistant/Main.java");
         assertTrue(main.contains("session.setActiveUserId(request.getUserId());"));
-        assertTrue(main.contains("request.setUserId(asking == null ? 0L : asking.getActiveUserId());"));
+        assertTrue(main.contains("request.setUserId(asking.getActiveUserId());"));
         assertTrue(read("test-demo-assistant/src/main/models/com/example/demo/assistant/state/state.xml")
             .contains("name=\"activeUserId\" type=\"Long\""));
         // and it answers through request-reply, from the ids stored with the turn
