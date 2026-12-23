@@ -137,7 +137,12 @@ public class EndpointIntegrationTest {
 
         HttpResponse<String> detailed = post("/v1/services?detail=true&app_root=" + enc(appRoot), "{\"name\":\"researcher\",\"type\":\"agent\"}");
         assertEquals(detailed.body(), 200, detailed.statusCode());
-        assertFalse("a second agent changes no other service: " + detailed.body(), detailed.body().contains("otherServicesChanged"));
+        // RUMI-642: every service is enabled for request-reply with the new agent too, so a second agent changes the others;
+        // its own files (its peer asks) are not reported among them
+        assertTrue("a second agent reports the services it enabled: " + detailed.body(),
+                   detailed.body().contains("otherServicesChanged") && detailed.body().contains("orders/requests/ResearcherRequests.java"));
+        assertFalse("the new agent's own files are not the others': " + detailed.body(),
+                    detailed.body().matches("(?s).*\"otherServicesChanged\".*test-trading-researcher/src.*"));
     }
 
     @Test

@@ -143,6 +143,35 @@ public class Services extends AbstractResource {
     }
 
     @GET
+    @Path("/{name}/allowed-engines")
+    @Operation(summary = "Get the engines an agent may call",
+               description = "Engine name to the messages the agent may send it (RUMI-642). 400 if the service is not an agent.")
+    public com.neeve.appbuilder.rest.dto.AllowedEngines getAllowedEngines(@QueryParam("app_root") String appRoot,
+                                                                         @PathParam("name") String name) throws IOException {
+        java.nio.file.Path root = requireAbsoluteAppRoot(appRoot);
+        if (com.neeve.appbuilder.AppIntrospector.resolveServiceType(root, name) != ServiceBuilder.ServiceType.AGENT) {
+            throw new IllegalArgumentException("service '" + name + "' is not an agent service");
+        }
+        return new com.neeve.appbuilder.rest.dto.AllowedEngines(com.neeve.appbuilder.EngineAccessEditor.getAllowedEngines(root, name));
+    }
+
+    @PUT
+    @Path("/{name}/allowed-engines")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Set the engines an agent may call",
+               description = "Exactly these engines and messages (RUMI-642): each engine a service with no agent in it, each message in "
+                           + "ROE and taken by the engine (an operation's request, or a handler's message). Enables request-reply with "
+                           + "each engine and copies its purpose and api.xml into the agent at every build. An empty map allows none. "
+                           + "Supports dry_run.")
+    public ChangeSet setAllowedEngines(@QueryParam("app_root") String appRoot,
+                                       @PathParam("name") String name,
+                                       @QueryParam("dry_run") @DefaultValue("false") boolean dryRun,
+                                       com.neeve.appbuilder.rest.dto.AllowedEngines req) throws IOException {
+        return com.neeve.appbuilder.EngineAccessEditor.setAllowedEngines(requireAbsoluteAppRoot(appRoot), name,
+            req == null || req.getEngines() == null ? java.util.Map.of() : req.getEngines(), dryRun);
+    }
+
+    @GET
     @Path("/{name}/agent")
     @Operation(summary = "Get an agent service's configuration",
                description = "Its model, max model turns per request, the tools it may use without asking, the purpose it "

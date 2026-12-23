@@ -503,6 +503,22 @@ def build_server(base_url: str | None = None) -> FastMCP:
         return rest.get(f"/v1/services/{webservice}/service-clients/{service}", {"app_root": app_root})
 
     @tool()
+    def get_allowed_engines(app_root: str, agent: str) -> dict[str, Any]:
+        """Return the engines an agent may call: engine name to the messages it may send it."""
+        return rest.get(f"/v1/services/{agent}/allowed-engines", {"app_root": app_root})
+
+    @tool()
+    def set_allowed_engines(
+        app_root: str, agent: str, engines: dict[str, list[str]], dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Set exactly which engines (services with no agent in them) an agent may call, and which messages it may send each: {"orders": ["LookupOrder", "CancelOrder"]}. Each message must be in ROE and taken by the engine: the request of one of its api.xml operations (the agent asks it with ask_engine and gets the reply) or a message one of its handlers takes (sent one way with send_engine). Enables request-reply with each engine; at every build the agent gets each engine's purpose and api.xml. An empty map allows none. Give every engine a purpose (set_service_purpose) and document its messages in ROE: that is what the agent reads."""
+        return rest.put(
+            f"/v1/services/{agent}/allowed-engines",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+            json={"engines": engines},
+        )
+
+    @tool()
     def get_service_purpose(app_root: str, service: str) -> dict[str, Any]:
         """Return a service's purpose: what it is for, in a sentence or two. Absent when it has none."""
         return rest.get(f"/v1/services/{service}/purpose", {"app_root": app_root})

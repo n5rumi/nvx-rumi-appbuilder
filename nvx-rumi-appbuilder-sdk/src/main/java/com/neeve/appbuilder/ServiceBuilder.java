@@ -662,7 +662,13 @@ public class ServiceBuilder {
         final ChangeSet.Builder joins = ChangeSet.builder();
         if (params.getServiceType() == ServiceType.AGENT) {
             AgentCallers.joinAll(appRoot, params.getServiceName(), false, joins);
-            otherServicesChanged = otherServicesChangedFrom(joins.build(), "every service in the app was enabled for request-reply with "
+            // the new agent's own files (its peer asks are enabled too) are not the OTHER services'
+            final Path ownModule = AppIntrospector.resolveServiceModuleDir(appRoot, params.getServiceName()).toAbsolutePath().normalize();
+            final ChangeSet all = joins.build();
+            final ChangeSet.Builder others = ChangeSet.builder();
+            for (Path f : all.getFilesCreated()) if (!f.toAbsolutePath().normalize().startsWith(ownModule)) others.addCreated(f);
+            for (Path f : all.getFilesModified()) if (!f.toAbsolutePath().normalize().startsWith(ownModule)) others.addModified(f);
+            otherServicesChanged = otherServicesChangedFrom(others.build(), "every service in the app was enabled for request-reply with "
                 + params.getServiceName() + " so it can call it (RUMI-642): handlers and generated classes in each service, an"
                 + " agents/AgentCalls.java for each that is not an agent, config.xml");
         }
