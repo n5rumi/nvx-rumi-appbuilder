@@ -380,7 +380,7 @@ public final class JavaSourceEditor {
     private static final Pattern IMPORT_FORM =
         Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*(\\.\\*)?");
 
-    private static String resolveMessageFqn(Path appRoot, String serviceName, String messageType) {
+    static String resolveMessageFqn(Path appRoot, String serviceName, String messageType) {
         if (messageType == null || messageType.trim().isEmpty()) {
             return null;
         }
