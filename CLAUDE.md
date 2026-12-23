@@ -637,12 +637,12 @@ Verified over the wire, not read off the source:
 
 | Primitive | Count | Notes |
 |---|---|---|
-| Tools | **65** | all 65 annotated |
-| — read-only | 29 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
-| — write, idempotent | 22 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
+| Tools | **69** | all 69 annotated |
+| — read-only | 31 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
+| — write, idempotent | 24 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
 | — destructive | 13 | `remove_`/`delete_`/`disable_` |
 | — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
-| Resources | **2** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593) |
+| Resources | **3** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593), `rumi-dev://guide/request-reply` (RUMI-643) |
 | Prompts | **0** | RUMI-524 |
 
 - **Annotations are derived from the tool NAME**, in `_annotations_for`, not
@@ -675,6 +675,10 @@ Verified over the wire, not read off the source:
   "what it does not cover" section is why the agent stopped hunting for a
   static-asset tool and wrote the page itself. A guide that lists only
   capabilities sends the model looking for commands that do not exist.
+- **`rumi-dev://guide/request-reply` (RUMI-643)** is the one place that says which of the six request-reply kinds to
+  use (own engine, webservice client, `enable_request_reply_with`, calling an agent, `ask_engine`, `ask_peer`). The
+  tools that start request-reply point to it. `test_request_reply_guide.py` fails if it names a tool that does not
+  exist, or a generated method the snippets do not have; keep both true when either side changes.
 - **Serve a browser page from a JAX-RS resource at `@Path("/")`**, leaving the
   scaffolded `HttpServer.java` byte-identical. The guide's own advice to add a
   static-content registration is worse: rewriting `HttpServer` is how the

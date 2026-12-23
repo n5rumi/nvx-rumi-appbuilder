@@ -543,6 +543,8 @@ public class ServiceBuilder {
     /**
      * As above, naming what was left out (RUMI-642: partitioned services, agents from an earlier App Builder). The
      * reason says so even when nothing else changed, so a caller printing it learns why (n5-rumi-cli-developer).
+     * ⚠️ The literal {@code "Left out:"} is a contract: {@code rumi dev service add} prints the reason whenever it
+     * contains it, noop or not (RUMI-669). Do not reword it.
      */
     static ChangeSet otherServicesChangedFrom(ChangeSet joined, String reason, List<String> leftOut) {
         final String left = leftOut.isEmpty() ? "" : ". Left out: " + String.join("; ", leftOut);

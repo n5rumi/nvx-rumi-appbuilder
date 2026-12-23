@@ -511,7 +511,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
     def set_allowed_engines(
         app_root: str, agent: str, engines: dict[str, list[str]], dry_run: bool = False
     ) -> dict[str, Any]:
-        """Set exactly which engines (services with no agent in them) an agent may call, and which messages it may send each: {"orders": ["LookupOrder", "CancelOrder"]}. Each message must be in ROE and taken by the engine: the request of one of its api.xml operations (the agent asks it with ask_engine and gets the reply) or a message one of its handlers takes (sent one way with send_engine). Enables request-reply with each engine; at every build the agent gets each engine's purpose and api.xml. An empty map allows none. Give every engine a purpose (set_service_purpose) and document its messages in ROE: that is what the agent reads."""
+        """Set exactly which engines (services with no agent in them) an agent may call, and which messages it may send each: {"orders": ["LookupOrder", "CancelOrder"]}. Each message must be in ROE and taken by the engine: the request of one of its api.xml operations (the agent asks it with ask_engine and gets the reply) or a message one of its handlers takes (sent one way with send_engine). Enables request-reply with each engine; at every build the agent gets each engine's purpose and api.xml. An empty map allows none. Give every engine a purpose (set_service_purpose) and document its messages in ROE: that is what the agent reads. See rumi-dev://guide/request-reply."""
         return rest.put(
             f"/v1/services/{agent}/allowed-engines",
             params={"app_root": app_root, "dry_run": str(dry_run).lower()},
@@ -564,7 +564,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
     def enable_request_reply_with(
         app_root: str, service: str, target: str, dry_run: bool = False
     ) -> dict[str, Any]:
-        """Prepare a service (any type, including an agent) to send requests to another service and get the replies WITHOUT blocking, with Rumi's own request-reply. Required before a handler sends a request to another service and waits for its answer. Writes the bus to the target, a <Target>Requests class with a method per operation in the target's api.xml, and handlers in Main for each reply type and for timeouts. The target answers with _messageSender.sendReply(request, response). Request-reply pairs must be api.xml operations whose messages are in ROE. A webservice's REST code that must wait for an answer uses add_service_client instead. One-way messages need neither. Idempotent."""
+        """Prepare a service (any type, including an agent) to send requests to another service and get the replies WITHOUT blocking, with Rumi's own request-reply. Required before a handler sends a request to another service and waits for its answer. Writes the bus to the target, a <Target>Requests class with a method per operation in the target's api.xml, and handlers in Main for each reply type and for timeouts. The target answers with _messageSender.sendReply(request, response). Request-reply pairs must be api.xml operations whose messages are in ROE. A webservice's REST code that must wait for an answer uses add_service_client instead. One-way messages need neither. Which kind to use: rumi-dev://guide/request-reply. Idempotent."""
         return rest.post(
             f"/v1/services/{service}/request-reply-targets",
             params={"app_root": app_root, "dry_run": str(dry_run).lower()},
@@ -1135,6 +1135,14 @@ created). Each gets a generated
 
 Needs no code: every agent's turn has `list_peers` and `ask_peer` tools, and asks go through the same messages.
 
+## Agents calling the app's other services
+
+An agent's turn can also call the app's services that are not agents (engines), with `list_engines`,
+`describe_engine`, `ask_engine` (request-reply) and `send_engine` (one way). It may call only what
+`set_allowed_engines` allows, and is told each service's purpose (`set_service_purpose`) and the documentation of its
+messages in the ROE model. The turn's `userId` goes on every message that has one. See
+`rumi-dev://guide/request-reply`.
+
 ## What it does not cover
 
 - **Failover of an agent service is not verified** until a Rumi fix ships (RUMI-584). Restart of a crashed
@@ -1145,6 +1153,105 @@ Needs no code: every agent's turn has `list_peers` and `ask_peer` tools, and ask
 
 The agent's generated `Main.java`: its class javadoc and handlers are the contract, and its
 `AgentConnector` and `agent_process.py` show what reaches the model.
+"""
+
+    # RUMI-643: every way one service asks another and gets an answer, in one place. Six kinds, set up by four
+    # different operations (or none), and the choice between them is the question a coding agent gets wrong: a
+    # webservice client in a handler, or a hand-built request where enable_request_reply_with writes it. A summary
+    # with pointers again; tests keep the tools and generated methods it names real.
+    @mcp.resource(
+        "rumi-dev://guide/request-reply",
+        name="request-reply",
+        title="Request-reply between services: which kind, how to set it up, how replies are matched",
+        mime_type="text/markdown",
+        description=(
+            "Read before one service sends another a request and needs the answer, or before letting an agent call "
+            "the app's services. Which of the six kinds to use, what sets each up, how a request and its reply are "
+            "modelled and matched, and what is not covered yet."
+        ),
+    )
+    def guide_request_reply() -> str:
+        return """# Request-reply between services
+
+In Rumi, a request and its reply are an **operation** in the answering service's `api.xml`: a request message in,
+a reply message out. The answering service handles the request like any message and answers with
+`_messageSender.sendReply(request, reply)`. Rumi carries the request's id and the requester's identity, so the reply
+reaches the service that asked, matched to its request. Nothing is shared by calling a method.
+
+## Pick the kind
+
+| Who asks | Whom | Waits? | Set up with | Ask with |
+|---|---|---|---|---|
+| A webservice's REST code | its own engine | yes | nothing | `_engineProvider.getEngine().injectRequestAndWaitForReply(request, timeoutMs)` |
+| A webservice's REST code | another service | yes (the HTTP thread) | `add_service_client` | `<Service>Client.get().<operation>(request)` |
+| Any service's handler | another service | no | `enable_request_reply_with` | `<Target>Requests.of(_engine, _messageSender).<operation>(request, timeoutMs)` |
+| Any service | an agent | no (or yes from REST code) | nothing: automatic | `AgentCalls` (see `rumi-dev://guide/agents`) |
+| An agent's turn | another service | the tool call waits | `set_allowed_engines` | the `ask_engine` tool |
+| An agent's turn | another agent | the tool call waits | nothing | the `ask_peer` tool |
+
+A message that needs no answer is not request-reply: send it one way, and the receiving service handles it. An agent
+does that with `send_engine`.
+
+**A handler never waits.** It sends the request and returns; the reply is a new message to a handler of its own.
+That is why a webservice client, which blocks, belongs only in REST code.
+
+## Model the operation (the answering service)
+
+1. Put the request and reply messages in the shared ROE model (`add_message` with scope `roe`): every service that
+   asks builds against ROE, never against another service's own model. Document them there (`<documentation>` on
+   the message and its fields); agents read that.
+2. `add_operation` on the answering service: name, `in_message`, `out_message`.
+3. `add_handler` for the request, answering with `_messageSender.sendReply(request, reply)`. A handler can also
+   answer later, from another transaction (with the request's requestor id and request id kept in state).
+
+Never name a field `requestId` (reserved by Rumi). A `userId` an agent should fill must be a `Long`.
+
+## Ask without waiting: enable_request_reply_with
+
+`enable_request_reply_with(service=<asker>, target=<answerer>)` writes, in the asker:
+
+- `requests/<Target>Requests.java`: two methods per operation with a reply, `<operation>(request, timeoutMs)` and
+  `<operation>(request, requestId, timeoutMs)`. Each sends at once and returns the request id. Enabling again adds
+  the methods of operations the target has gained since.
+- `requests/RequestReply.java`: request ids, timeouts, and the rule that a reply or timeout counts once.
+- In `Main`: an `on<Reply>` handler per reply type and `onRequestReplyTimeout`, each calling `RequestReply`, whose
+  `onReply(requestId)` / `onTimeout(timeout)` return true the first time only.
+- The buses and their configuration (requests go out on `<asker>-to-<target>`, replies come back on
+  `<asker>-replies`).
+
+How to use it:
+
+- **Keep your context in state, keyed by the request id, in the same handler that sends.** When the reply arrives,
+  look it up by `reply.getRequestId()`, act, and remove it. The generated classes keep nothing a failover needs.
+- **Every request has a timeout.** A request that reaches no one gets no reply, and nothing is logged on either side.
+  The timeout's warning names the bus, the key and the engine expected.
+- **Re-sending** with `<operation>(request, sameId, timeoutMs)` lets an answerer that remembers ids answer once.
+- `list_request_reply_targets` shows what a service may ask; `disable_request_reply_with` undoes it (refused while
+  code uses the class, unless forced). A service that others ask cannot be removed until they stop.
+
+## Agents and the app's services
+
+- **Calling an agent** is request-reply already: its api.xml has `startTurn`, and every service is enabled for it
+  automatically. Use the generated `AgentCalls`.
+- **An agent calling a service:** give each service a short purpose (`set_service_purpose`, or `add_service` with
+  `purpose`), then `set_allowed_engines(agent, {service: [Message, ...]})`. A message with a reply is asked with
+  `ask_engine`, and the reply comes back to the tool call. A message without one is sent with `send_engine`. At every
+  build the agent gets each service's purpose, api.xml and the ROE definitions, so what it is told cannot drift
+  from the models. `list_engines` / `describe_engine` show it all to the model.
+- The user the turn acts for (`userId`) is put on every message that has one, never taken from the model.
+
+## What it does not cover
+
+- **Partitioned services** can neither ask nor be asked with request-reply yet. They are left out, with the reason
+  given, when the app has an agent.
+- **A failover with requests in flight:** the new primary re-sends them and stops (RUMI-584, a Rumi fix).
+- **Waiting in a handler:** there is no blocking call for a handler, by design.
+- **Agents generated by an App Builder before 1.0.36** cannot be called with request-reply: regenerate them.
+
+## Where the detail is
+
+The generated `RequestReply.java` and `<Target>Requests.java` (their javadoc is the contract), the generated app's
+`README.md` (worked examples of the webservice kinds), and an agent's generated `Main.java` for the engine tools.
 """
 
     return mcp
