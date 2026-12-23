@@ -31,9 +31,10 @@ from .usage import ToolUsage
 # both; neither list can derive itself.
 # compile_ (RUMI-416) is here because it is not read-only (it writes build output under the app's
 # target/ directories) yet is idempotent and destroys nothing.
+# enable_/disable_ (RUMI-666): enabling request-reply is an idempotent change; disabling removes generated code.
 _MUTATING_PREFIXES = ("add_", "apply_", "create_", "update_", "set_", "rename_",
-                      "deprecate_", "snap_", "compile_")
-_DESTRUCTIVE_PREFIXES = ("remove_", "delete_")
+                      "deprecate_", "snap_", "compile_", "enable_")
+_DESTRUCTIVE_PREFIXES = ("remove_", "delete_", "disable_")
 _READ_ONLY_PREFIXES = ("list_", "get_", "inspect_", "validate_", "describe_")
 
 
@@ -512,6 +513,34 @@ def build_server(base_url: str | None = None) -> FastMCP:
         """Remove a webservice's client for a service, with its dependency and config. Refused while code in the webservice still uses it, unless force."""
         return rest.delete(
             f"/v1/services/{webservice}/service-clients/{service}",
+            params={"app_root": app_root, "force": str(force).lower(), "dry_run": str(dry_run).lower()},
+        )
+
+    # ---- Async request-reply between services (RUMI-666) -------------
+
+    @tool()
+    def list_request_reply_targets(app_root: str, service: str) -> list[dict[str, Any]]:
+        """List the services a service is enabled to send requests to: each target's engine, the bus the requests go out on, the generated class, and the operations it offers."""
+        return rest.get(f"/v1/services/{service}/request-reply-targets", {"app_root": app_root})
+
+    @tool()
+    def enable_request_reply_with(
+        app_root: str, service: str, target: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Prepare a service (any type, including an agent) to send requests to another service and get the replies WITHOUT blocking, with Rumi's own request-reply. Required before a handler sends a request to another service and waits for its answer. Writes the bus to the target, a <Target>Requests class with a method per operation in the target's api.xml, and handlers in Main for each reply type and for timeouts. The target answers with _messageSender.sendReply(request, response). Request-reply pairs must be api.xml operations whose messages are in ROE. A webservice's REST code that must wait for an answer uses add_service_client instead. One-way messages need neither. Idempotent."""
+        return rest.post(
+            f"/v1/services/{service}/request-reply-targets",
+            params={"app_root": app_root, "dry_run": str(dry_run).lower()},
+            json={"target": target},
+        )
+
+    @tool()
+    def disable_request_reply_with(
+        app_root: str, service: str, target: str, force: bool = False, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Undo enable_request_reply_with: removes the generated <Target>Requests class and the bus to the target. Reply handlers stay, as the app's code. Refused while other code uses the class, unless force."""
+        return rest.delete(
+            f"/v1/services/{service}/request-reply-targets/{target}",
             params={"app_root": app_root, "force": str(force).lower(), "dry_run": str(dry_run).lower()},
         )
 

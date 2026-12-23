@@ -220,6 +220,24 @@ public class MutatingOperationValidityTest {
         ProjectValidity.assertProjectValid(appRoot);
     }
 
+    // --- async request-reply between services (RUMI-666) ------------------
+
+    @Test
+    public void enablingAndDisablingRequestReplyLeavesTheProjectValid() throws Exception {
+        TestAppFactory.addProcessor(appRoot, "order-processor");
+        TestAppFactory.addProcessor(appRoot, "caller");
+        MessageEditor.addMessage(appRoot, "order-processor", FieldEditor.ModelScope.ROE_MESSAGES,
+            "LookupOrder", List.of(new FieldDef("orderId", "String", Map.of())), false);
+        MessageEditor.addMessage(appRoot, "order-processor", FieldEditor.ModelScope.ROE_MESSAGES,
+            "OrderFound", List.of(new FieldDef("status", "String", Map.of())), false);
+        ApiOperationEditor.addOperation(appRoot, "order-processor", "lookupOrder", "LookupOrder", "OrderFound", false);
+
+        valid(RequestReplyEditor.enableRequestReplyWith(appRoot, "caller", "order-processor", false));
+        ProjectValidity.assertProjectValid(appRoot);
+        valid(RequestReplyEditor.disableRequestReplyWith(appRoot, "caller", "order-processor", false, false));
+        ProjectValidity.assertProjectValid(appRoot);
+    }
+
     // --- agents (RUMI-561) ----------------------------------------------
 
     @Test

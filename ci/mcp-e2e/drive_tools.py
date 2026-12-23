@@ -188,6 +188,22 @@ async def main():
         callers = await call(mcp, "list_service_clients", app_root=root, service="proc")
         check("remove_rest_endpoint + remove_service_client leave no callers", callers == [], str(callers)[:200])
 
+        # --- RUMI-666: async request-reply between services over the wire ---
+        enabled = await call(mcp, "enable_request_reply_with", app_root=root, service="web", target="proc")
+        created = " ".join(enabled.get("filesCreated", []))
+        check("enable_request_reply_with wrote the generated classes",
+              "requests/ProcRequests.java" in created and "requests/RequestReply.java" in created,
+              json.dumps(enabled)[:400])
+        targets = await call(mcp, "list_request_reply_targets", app_root=root, service="web")
+        check("list_request_reply_targets reports the target, its bus and its operations",
+              [t.get("target") for t in targets] == ["proc"] and targets[0].get("bus") == "web-to-proc"
+              and any("ping" in o for o in targets[0].get("operations", [])), str(targets)[:300])
+        again = await call(mcp, "enable_request_reply_with", app_root=root, service="web", target="proc")
+        check("enabling request-reply again changes nothing", again.get("noop") is True, json.dumps(again)[:300])
+        await call(mcp, "disable_request_reply_with", app_root=root, service="web", target="proc")
+        targets = await call(mcp, "list_request_reply_targets", app_root=root, service="web")
+        check("disable_request_reply_with leaves no target", targets == [], str(targets)[:200])
+
         # RUMI-561: an agent service, configured through the MCP tools and read back through REST.
         added = await call(mcp, "add_service", app_root=root, name="helper", type="agent", clustered=True)
         others = added.get("otherServicesChanged") or {}
