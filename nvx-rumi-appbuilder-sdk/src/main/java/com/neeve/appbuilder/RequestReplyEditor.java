@@ -357,10 +357,14 @@ public final class RequestReplyEditor {
                 descriptor = "${" + perBus + "}";
                 for (Element env : ServiceClientEditor.profileEnvsWithAppBus(doc)) {
                     Element source = ServiceClientEditor.directChild(env, var.group(1));
+                    if (source == null) {
+                        Element global = ServiceClientEditor.directChild(doc.getDocumentElement(), "env");
+                        source = global == null ? null : ServiceClientEditor.directChild(global, var.group(1));
+                    }
                     String value = source != null ? source.getTextContent().trim() : var.group(2);
                     if (value == null || value.isEmpty()) {
                         throw new IllegalStateException("the client bus of " + plan.targetEngine + " takes its address"
-                            + " from " + var.group(1) + ", which a profile does not set; set it there first");
+                            + " from " + var.group(1) + ", which neither a profile nor the global <env> sets; set it first");
                     }
                     if (ServiceClientEditor.directChild(env, perBus) == null) {
                         Element rr = doc.createElementNS(env.getNamespaceURI(), perBus);
@@ -378,7 +382,13 @@ public final class RequestReplyEditor {
         Element root = doc.getDocumentElement();
         String ns = root.getNamespaceURI();
         Element buses = XmlDomUtils.getOrCreateChild(root, "buses");
-        if (ServiceClientEditor.childNamed(buses, "bus", plan.bus) == null) {
+        Element existing = ServiceClientEditor.childNamed(buses, "bus", plan.bus);
+        if (existing != null && !requestsKey.equals(requestsKeyOf(existing))) {
+            throw new IllegalStateException("config.xml already has a bus named " + plan.bus + " whose requests go to "
+                + requestsKeyOf(existing) + ", not " + requestsKey + ": two service pairs give the same name. Rename one of"
+                + " the services, or disable the other pair's request-reply first");
+        }
+        if (existing == null) {
             Element bus = doc.createElementNS(ns, "bus");
             bus.setAttribute("name", plan.bus);
             bus.setAttribute("descriptor", descriptor);
@@ -422,6 +432,19 @@ public final class RequestReplyEditor {
                 + " so there is nowhere to join " + plan.requesterKebab + " to its replies");
         }
         return changed;
+    }
+
+    /** The key a bus's requests channel is configured with, or null. */
+    private static String requestsKeyOf(Element bus) {
+        String key = null;
+        Element channels = ServiceClientEditor.directChild(bus, "channels");
+        if (channels != null) {
+            for (Element channel : ServiceClientEditor.elementChildren(channels)) {
+                Element k = ServiceClientEditor.directChild(channel, "key");
+                if ("requests".equals(channel.getAttribute("name")) && k != null) key = k.getTextContent().trim();
+            }
+        }
+        return key;
     }
 
     /** A client bus address plus request-reply metadata, and on Solace a client name of its own. */
@@ -510,7 +533,7 @@ public final class RequestReplyEditor {
         List<String> handled = new ArrayList<>();
         for (HandlerDef handler : HandlerIntrospector.listHandlers(appRoot, plan.requesterKebab)) {
             String type = handler.getMessageType();
-            if (type != null) handled.add(simpleName(type));
+            if (type != null) handled.add(type);
         }
         // RequestReply, never the target's class: a reply type can be shared by several targets, and disabling one
         // target deletes its class but must leave Main compiling
@@ -519,7 +542,7 @@ public final class RequestReplyEditor {
         boolean changed = false;
         for (Map.Entry<String, String[]> op : plan.operations.entrySet()) {
             String reply = simpleName(op.getValue()[1]);
-            if (handled.contains(reply)) {
+            if (handles(handled, op.getValue()[1])) {
                 plan.sharedReplies.add(reply);
             } else {
                 changed |= addHandler(appRoot, plan.requesterKebab, "on" + reply, reply,
@@ -528,10 +551,10 @@ public final class RequestReplyEditor {
                     + ": find the context you\n"
                     + "    // stored for it by message.getRequestId(), act on it, and remove it.\n"
                     + "}", imports, dryRun, cs);
-                handled.add(reply);
+                handled.add(op.getValue()[1]);
             }
         }
-        if (!handled.contains(TIMEOUT_MESSAGE)) {
+        if (!handles(handled, plan.roeNamespace + "." + TIMEOUT_MESSAGE)) {
             changed |= addHandler(appRoot, plan.requesterKebab, "on" + TIMEOUT_MESSAGE, TIMEOUT_MESSAGE,
                 "if (RequestReply.of(_engine, _messageSender).onTimeout(message)) {\n"
                 + "    // No reply in time to request message.getForRequest() (message.getOperation(), to\n"
@@ -539,6 +562,15 @@ public final class RequestReplyEditor {
                 + "}", List.of(plan.servicePackage + ".requests.RequestReply"), dryRun, cs);
         }
         return changed;
+    }
+
+    /** Whether Main handles {@code fqn}: a handler's type as written may be qualified or simple. */
+    private static boolean handles(List<String> handled, String fqn) {
+        boolean found = false;
+        for (String type : handled) {
+            found |= type.equals(fqn) || (!type.contains(".") && type.equals(simpleName(fqn)));
+        }
+        return found;
     }
 
     private static boolean addHandler(Path appRoot, String service, String method, String message, String body,
@@ -655,6 +687,7 @@ public final class RequestReplyEditor {
             t.put("AppTokenName", tokens.get(TokenUtils.toToken("AppTokenName")));
             t.put("ServicePackageName", TokenUtils.toPackagePath(requesterKebab));
             t.put("RequesterEngine", requesterEngine);
+            t.put("RoeNamespace", roeNamespace);
             return t;
         }
 

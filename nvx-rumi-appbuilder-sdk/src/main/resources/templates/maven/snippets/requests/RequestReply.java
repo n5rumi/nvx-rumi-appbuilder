@@ -15,7 +15,7 @@ import com.neeve.lang.XString;
 import com.neeve.rog.IRogMessage;
 import com.neeve.trace.Tracer;
 
-import {{AppPackageName}}.roe.RequestReplyTimeout;
+import {{RoeNamespace}}.RequestReplyTimeout;
 
 /**
  * Asynchronous request-reply from this service to other services, with Rumi's own request-reply (RUMI-666). Each
@@ -103,6 +103,11 @@ public final class RequestReply {
      */
     public long send(final String bus, final String targetEngine, final String operation, final IRogMessage request,
                      final long requestId, final long timeoutMillis) {
+        synchronized (_settled) {
+            // a fresh send of this id, a re-send included: its reply and its timeout count again
+            _settled.remove(Long.valueOf(requestId));
+            _answered.remove(Long.valueOf(requestId));
+        }
         request.setRequestId(requestId);
         request.setRequestorIdAsRaw(_clientId);
         _sender.sendMessage(bus, "requests", request);

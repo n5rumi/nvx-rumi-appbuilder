@@ -320,6 +320,63 @@ public class RequestReplyEditorTest {
     }
 
     @Test
+    public void removingTheLastServiceClientKeepsTheClientBusARequesterSendsThrough() throws Exception {
+        TestAppFactory.addWebservice(appRoot, "gateway");
+        ServiceClientEditor.addServiceClient(appRoot, "gateway", TARGET, false);
+        enable();
+        ServiceClientEditor.removeServiceClient(appRoot, "gateway", TARGET, true, false);
+        String cfg = Files.readString(config);
+        assertTrue(cfg, cfg.contains("name=\"demo-order-processor-1_client_bus\""));
+        assertTrue(cfg.contains("<REST_CLIENT_BUS_DESCRIPTOR>"));
+    }
+
+    @Test
+    public void theSupportClassImportsTheTimeoutFromTheRoeModelsOwnNamespace() throws Exception {
+        enable();
+        String support = Files.readString(requesterSource.resolve("requests/RequestReply.java"));
+        assertTrue(support, support.contains("import com.example.demo.roe.RequestReplyTimeout;"));
+        assertFalse(support.contains("{{"));
+    }
+
+    @Test
+    public void aSameNamedMessageOfAnotherModelDoesNotHideTheReplyType() throws Exception {
+        MessageEditor.addMessage(appRoot, REQUESTER, FieldEditor.ModelScope.SERVICE_MESSAGES, "OrderFound",
+            List.of(new FieldDef("local", "String", Map.of())), false);
+        JavaSourceEditor.addHandler(appRoot, REQUESTER, "onLocalOrderFound",
+            "com.example.demo.caller.messages.OrderFound", "", false);
+        ChangeSet cs = enable();
+        assertFalse(cs.getReason(), cs.getReason().contains("Main already handled"));
+        assertTrue(Files.readString(requesterSource.resolve("Main.java")).contains("onOrderFound("));
+    }
+
+    @Test
+    public void aDeclaredClientBusVariableSetOnlyInTheGlobalEnvIsUsed() throws Exception {
+        String cfg = Files.readString(config);
+        cfg = cfg.replace("</buses>", "<bus name=\"demo-order-processor-1_client_bus\" descriptor=\"${ORDERS_BUS}\"/></buses>");
+        Files.writeString(config, cfg);
+        Path cfgPath = config;
+        org.w3c.dom.Document doc = XmlDomUtils.parseXmlDocument(cfgPath);
+        org.w3c.dom.Element env = XmlDomUtils.getOrCreateChild(doc.getDocumentElement(), "env");
+        org.w3c.dom.Element var = doc.createElementNS(doc.getDocumentElement().getNamespaceURI(), "ORDERS_BUS");
+        var.setTextContent("loopback://demo-client");
+        env.appendChild(var);
+        XmlDomUtils.saveXmlDocument(doc, cfgPath);
+        enable();
+        assertTrue(Files.readString(config).contains(
+            "<CALLER_TO_ORDER_PROCESSOR_BUS_DESCRIPTOR>loopback://demo-client&amp;sma_metadata_version=3</CALLER_TO_ORDER_PROCESSOR_BUS_DESCRIPTOR>"));
+    }
+
+    @Test
+    public void twoPairsThatWouldShareABusNameAreRefused() throws Exception {
+        TestAppFactory.addProcessor(appRoot, "x");
+        TestAppFactory.addProcessor(appRoot, "y-to-z");
+        TestAppFactory.addProcessor(appRoot, "x-to-y");
+        TestAppFactory.addProcessor(appRoot, "z");
+        RequestReplyEditor.enableRequestReplyWith(appRoot, "x", "y-to-z", false);
+        assertRefused(() -> RequestReplyEditor.enableRequestReplyWith(appRoot, "x-to-y", "z", false), "same name");
+    }
+
+    @Test
     public void aSolaceAddressGetsAClientNameOfItsOwn() {
         assertEquals("solace://h:55555&vpn_name=v&sma_metadata_version=3&use_default_queue_name_as_default_client_id=true",
             RequestReplyEditor.withRequestReply("solace://h:55555&vpn_name=v"));

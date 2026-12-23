@@ -187,8 +187,11 @@ public final class ServiceClientEditor {
         boolean configChanged = false;
         if (engine != null) {
             configChanged |= removeClientConfig(doc, engine, layout.clientName());
+            // the client bus is shared with request-reply (RUMI-666): it stays while any requester sends through it
             boolean heldElsewhere = ServiceClientIntrospector.listClientsOf(appRoot, targetKebab).stream()
-                .anyMatch(c -> !c.getWebService().equals(layout.webKebab));
+                .anyMatch(c -> !c.getWebService().equals(layout.webKebab))
+                || RequestReplyEditor.listRequestReplyTargets(appRoot, null).stream()
+                    .anyMatch(t -> t.getTarget().equals(targetKebab));
             if (!heldElsewhere) configChanged |= removeClientBus(doc, engine);
         }
         if (configChanged) {
