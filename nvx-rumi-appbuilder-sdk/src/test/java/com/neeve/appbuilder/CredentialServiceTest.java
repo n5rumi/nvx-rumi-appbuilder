@@ -115,7 +115,9 @@ public class CredentialServiceTest {
             CredentialConnectorEditor.removeCredentialConnector(app, "crm", false);
             fail("in use");
         } catch (IllegalStateException expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().contains("orders"));
+            // RUMI-687: one service "uses", and the real tool and its CLI command are named
+            assertTrue(expected.getMessage(), expected.getMessage().contains("orders uses its credentials")
+                       && expected.getMessage().contains("disable_credentials first; CLI: rumi dev credential-use remove"));
         }
         CredentialUseEditor.stopUsingCredentials(app, "orders", List.of("crm"), false);
         CredentialConnectorEditor.removeCredentialConnector(app, "crm", false);
