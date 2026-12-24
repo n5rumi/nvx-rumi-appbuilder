@@ -626,12 +626,22 @@ public final class RequestReplyEditor {
      */
     private static void planHandlers(Path appRoot, Plan plan) throws IOException {
         List<String> handled = new ArrayList<>();
+        // handlers that already pass their reply to RequestReply (the ones an earlier enable generated): no warning for them
+        List<String> wired = new ArrayList<>();
         List<String> methods = new ArrayList<>();
-        for (HandlerDef handler : HandlerIntrospector.listHandlers(appRoot, plan.requesterKebab)) {
+        for (HandlerDef handler : HandlerIntrospector.listHandlers(appRoot, plan.requesterKebab, true)) {
             String type = handler.getMessageType();
             if (type != null) {
                 String fqn = type.contains(".") ? type : JavaSourceEditor.resolveMessageFqn(appRoot, plan.requesterKebab, type);
                 handled.add(fqn == null ? type : fqn);
+                String body = handler.getBody() == null ? "" : handler.getBody();
+                // generated for THIS target by an earlier enable: nothing to say on a re-run
+                if (body.contains("RequestReply.of(") && body.contains(".onReply(") && body.contains("sent to " + plan.targetKebab + ":")) {
+                    wired.add(fqn == null ? type : fqn);
+                }
+                else if (body.contains("RequestReply.of(") && body.contains(".onReply(")) {
+                    plan.alsoReceives.add(fqn == null ? type : fqn);
+                }
             }
             methods.add(handler.getMethodName());
         }
@@ -646,7 +656,14 @@ public final class RequestReplyEditor {
                     + fqn + "); rename one of them before enabling request-reply");
             }
             if (handled.contains(fqn)) {
-                if (!plan.sharedReplies.contains(simpleName(fqn))) plan.sharedReplies.add(simpleName(fqn));
+                // RUMI-691: only a handler that does not already call RequestReply's onReply is worth a warning
+                if (plan.alsoReceives.contains(fqn)) {
+                    // it already calls onReply (generated for another target): it now gets this target's replies too
+                    if (!plan.sharedWiredReplies.contains(simpleName(fqn))) plan.sharedWiredReplies.add(simpleName(fqn));
+                }
+                else if (!wired.contains(fqn) && !plan.sharedReplies.contains(simpleName(fqn))) {
+                    plan.sharedReplies.add(simpleName(fqn));
+                }
             } else {
                 String method = freeMethod(methods, "on" + simpleName(fqn), plan);
                 plan.replyHandlers.add(new String[] {method, fqn, op.getKey()});
@@ -840,6 +857,10 @@ public final class RequestReplyEditor {
         final List<String> oneWay = new ArrayList<>();
         /** Reply types Main already handled: those handlers must call RequestReply.onReply themselves. */
         final List<String> sharedReplies = new ArrayList<>();
+        /** Reply types whose handler, generated for another target, already calls onReply: it now gets this target's too. */
+        final List<String> sharedWiredReplies = new ArrayList<>();
+        /** Handled types whose handler calls onReply but was generated for another target. */
+        final List<String> alsoReceives = new ArrayList<>();
         /** Reply handlers to add: {method, reply class, operation}. */
         final List<String[]> replyHandlers = new ArrayList<>();
         /** The timeout handler's method name, or null when Main handles RequestReplyTimeout already. */
@@ -942,6 +963,11 @@ public final class RequestReplyEditor {
                 s.append(" Main already handled ").append(String.join(", ", sharedReplies)).append(", so no handler was added")
                     .append(" for it: that handler must call RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())")
                     .append(" and act only when it returns true, or every such reply also times out.");
+            }
+            if (!sharedWiredReplies.isEmpty()) {
+                s.append(" Main's handler for ").append(String.join(", ", sharedWiredReplies)).append(", written for another")
+                    .append(" target, now also receives ").append(TokenUtils.possessive(targetKebab)).append(" replies: it already passes them to")
+                    .append(" RequestReply, so tell them apart by message.getRequestId() in the context you stored.");
             }
             if (!oneWay.isEmpty()) {
                 s.append(" Operations without a response are one-way and get no method: ").append(String.join(", ", oneWay))

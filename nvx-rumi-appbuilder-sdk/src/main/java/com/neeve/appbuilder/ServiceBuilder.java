@@ -796,7 +796,8 @@ public class ServiceBuilder {
             for (Path f : all.getFilesModified()) if (!f.toAbsolutePath().normalize().startsWith(ownModule)) others.addModified(f);
             otherServicesChanged = otherServicesChangedFrom(others.build(), "every service in the app was enabled for request-reply with "
                 + params.getServiceName() + " so it can call it (RUMI-642): handlers and generated classes in each service, an"
-                + " agents/AgentCalls.java for each that is not an agent, config.xml", skipped);
+                + " agents/AgentCalls.java for each that is not an agent, config.xml. The new agent was also enabled for"
+                + " request-reply with each agent already there, for its peer asks (its own requests/ classes)", skipped);
         }
         else if (AgentCallers.appHasAgent(appRoot, null)) {
             // the shared messages first: an app whose agent predates AgentCallTimeout lacks it, and the generated
@@ -804,9 +805,16 @@ public class ServiceBuilder {
             addSharedAgentMessages(appRoot, params.getServiceName());
             // only the new service's own files and its own template in config.xml: nothing of another service changes
             final List<String> skipped = AgentCallers.join(appRoot, params.getServiceName(), false, joins);
-            if (!skipped.isEmpty()) {
-                otherServicesChanged = otherServicesChangedFrom(ChangeSet.builder().build(), "", skipped);
-            }
+            // its own files are part of its creation; what it changed outside its module (the shared config.xml, its buses
+            // to every agent) is reported, so the caller learns it can call the agents (RUMI-691: it used to say nothing)
+            final Path ownModule = AppIntrospector.resolveServiceModuleDir(appRoot, params.getServiceName()).toAbsolutePath().normalize();
+            final ChangeSet all = joins.build();
+            final ChangeSet.Builder outside = ChangeSet.builder();
+            for (Path f : all.getFilesCreated()) if (!f.toAbsolutePath().normalize().startsWith(ownModule)) outside.addCreated(f);
+            for (Path f : all.getFilesModified()) if (!f.toAbsolutePath().normalize().startsWith(ownModule)) outside.addModified(f);
+            otherServicesChanged = otherServicesChangedFrom(outside.build(), params.getServiceName() + " was enabled for request-reply"
+                + " with every agent in the app, so it can call them (RUMI-642): its buses to them in config.xml, and in its own"
+                + " module agents/AgentCalls.java and requests/ classes", skipped);
         }
 
         // done

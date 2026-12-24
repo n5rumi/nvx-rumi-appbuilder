@@ -223,6 +223,10 @@ public class RequestReplyEditorTest {
         assertTrue(ConfigValidator.validate(appRoot).isOk());
         assertTrue(RequestReplyEditor.listRequestReplyTargets(appRoot, REQUESTER).isEmpty());
         assertTrue(RequestReplyEditor.disableRequestReplyWith(appRoot, REQUESTER, TARGET, false, false).isNoop());
+        // RUMI-691: enabled again, the handlers the first enable generated are not warned about
+        RequestReplyEditor.enableRequestReplyWith(appRoot, REQUESTER, TARGET, false);
+        String again = RequestReplyEditor.enableRequestReplyWith(appRoot, REQUESTER, TARGET, false).getReason();
+        assertFalse(again, again != null && again.contains("already handled"));
     }
 
     @Test
@@ -282,8 +286,10 @@ public class RequestReplyEditorTest {
         TestAppFactory.addProcessor(appRoot, "archive");
         ApiOperationEditor.addOperation(appRoot, "archive", "findOrder", "LookupOrder", "OrderFound", false);
         ChangeSet cs = RequestReplyEditor.enableRequestReplyWith(appRoot, REQUESTER, "archive", false);
-        assertTrue(cs.getReason(), cs.getReason().contains("Main already handled OrderFound")
-            && cs.getReason().contains("RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())"));
+        // the handler the first enable generated already calls onReply: it is told it now gets archive's replies too,
+        // not told to call onReply (RUMI-691)
+        assertTrue(cs.getReason(), cs.getReason().contains("handler for OrderFound, written for another target, now also receives archive")
+            && !cs.getReason().contains("Main already handled OrderFound"));
     }
 
     @Test

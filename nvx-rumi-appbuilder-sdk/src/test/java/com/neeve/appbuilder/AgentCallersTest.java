@@ -269,8 +269,14 @@ public class AgentCallersTest {
         }
         assertFalse("the agent's own files are not the others'", others.getFilesModified().stream().anyMatch(p -> p.toString().contains("assistant")));
 
-        // A service added after the agent changes only itself; a second agent changes every service, which can then call it.
-        assertTrue(new ServiceBuilder().createService(params("feeder", ServiceBuilder.ServiceType.DRIVER)).getOtherServicesChanged().isNoop());
+        // A service added after the agent changes no other service's module, but the shared config.xml gains its buses to
+        // the agent, and that is reported (RUMI-691); a second agent changes every service, which can then call it.
+        final com.neeve.appbuilder.model.ChangeSet feeder =
+            new ServiceBuilder().createService(params("feeder", ServiceBuilder.ServiceType.DRIVER)).getOtherServicesChanged();
+        assertFalse(feeder.getReason(), feeder.isNoop());
+        assertTrue(feeder.getReason(), feeder.getReason().contains("feeder was enabled for request-reply with every agent"));
+        assertEquals("only the shared config.xml: " + feeder.getFilesModified(), java.util.List.of(config.toAbsolutePath().normalize()),
+                     feeder.getFilesModified().stream().map(p -> p.toAbsolutePath().normalize()).collect(java.util.stream.Collectors.toList()));
         assertFalse(new ServiceBuilder().createService(params("researcher", ServiceBuilder.ServiceType.AGENT)).getOtherServicesChanged().isNoop());
     }
 
