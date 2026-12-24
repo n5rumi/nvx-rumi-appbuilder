@@ -166,7 +166,7 @@ public final class RequestReplyEditor {
             if (generated && !force) {
                 List<String> users = usersOf(requestsDir.getParent(), className(targetKebab), targetFile);
                 if (!users.isEmpty()) {
-                    throw new IllegalStateException("cannot disable " + requesterKebab + "'s request-reply with "
+                    throw new IllegalStateException("cannot disable " + TokenUtils.possessive(requesterKebab) + " request-reply with "
                         + targetKebab + ": " + className(targetKebab) + " is still used by " + String.join(", ", users)
                         + " (change those first, or force it: force=true, CLI --force)");
                 }
@@ -180,8 +180,8 @@ public final class RequestReplyEditor {
                 if (!dryRun) ServiceClientEditor.saveConfig(config, configPath);
                 cs.addModified(configPath);
             }
-            result = cs.reason("The reply handlers in " + requesterKebab + "'s Main were left: they are the app's code."
-                + " Remove them with remove_handler if nothing else sends those requests.").applied(!dryRun).build();
+            result = cs.reason("The reply handlers in " + TokenUtils.possessive(requesterKebab) + " Main were left: they are the app's code."
+                + " Remove them with remove_handler (CLI: rumi dev handler remove) if nothing else sends those requests.").applied(!dryRun).build();
         }
         return result;
     }
@@ -637,8 +637,8 @@ public final class RequestReplyEditor {
             if (local != null && !local.equals(fqn)) {
                 // Main imports single types: a handler for the ROE type beside the requester's own same-named one
                 // would put two imports of one simple name in Main, which does not compile
-                throw new IllegalStateException(plan.requesterKebab + "'s own model also has a message named "
-                    + simpleName(fqn) + ", the reply type of " + plan.targetKebab + "'s " + op.getKey() + " ("
+                throw new IllegalStateException(TokenUtils.possessive(plan.requesterKebab) + " own model also has a message named "
+                    + simpleName(fqn) + ", the reply type of " + TokenUtils.possessive(plan.targetKebab) + " " + op.getKey() + " ("
                     + fqn + "); rename one of them before enabling request-reply");
             }
             if (handled.contains(fqn)) {
@@ -660,7 +660,7 @@ public final class RequestReplyEditor {
         String alternative = name + "From" + TokenUtils.toPascalCase(plan.targetKebab);
         String free = !taken.contains(name) ? name : (!taken.contains(alternative) ? alternative : null);
         if (free == null) {
-            throw new IllegalStateException(plan.requesterKebab + "'s Main already has methods named " + name + " and "
+            throw new IllegalStateException(TokenUtils.possessive(plan.requesterKebab) + " Main already has methods named " + name + " and "
                 + alternative + " that handle other messages; rename one so a handler can be added");
         }
         return free;
@@ -731,7 +731,7 @@ public final class RequestReplyEditor {
                                       List<String> imports, boolean dryRun, ChangeSet.Builder cs) throws IOException {
         ChangeSet added = JavaSourceEditor.addHandler(appRoot, service, method, message, body, imports, dryRun);
         if (added.isNoop()) {
-            throw new IllegalStateException("could not add " + method + " to " + service + "'s Main: " + added.getReason());
+            throw new IllegalStateException("could not add " + method + " to " + TokenUtils.possessive(service) + " Main: " + added.getReason());
         }
         for (Path file : added.getFilesModified()) cs.addModified(file);
         return true;
@@ -910,7 +910,7 @@ public final class RequestReplyEditor {
         private String methodsFor(String operation, String[] types) {
             String request = simpleName(types[0]);
             String reply = simpleName(types[1]);
-            return "\n    /**\n     * Sends a {@code " + request + "} to " + targetKebab + "'s " + operation + " operation; its {@code "
+            return "\n    /**\n     * Sends a {@code " + request + "} to " + TokenUtils.possessive(targetKebab) + " " + operation + " operation; its {@code "
                 + reply + "} arrives later at this service's handler for it.\n     *\n"
                 + "     * @return the request id: store your context under it, in this transaction\n     */\n"
                 + "    public long " + operation + "(final " + request + " request, final long timeoutMillis) {\n"
@@ -927,7 +927,7 @@ public final class RequestReplyEditor {
             s.append("From a handler in ").append(requesterKebab).append(": ").append(className)
                 .append(".of(_engine, _messageSender).<operation>(request, timeoutMillis) sends without waiting and returns the")
                 .append(" request id; store your context under it in the same transaction. The reply arrives at ")
-                .append(requesterKebab).append("'s handler for the reply type, with the same message.getRequestId(), and a")
+                .append(TokenUtils.possessive(requesterKebab)).append(" handler for the reply type, with the same message.getRequestId(), and a")
                 .append(" missing reply at onRequestReplyTimeout. ").append(targetKebab)
                 .append(" answers each request with _messageSender.sendReply(request, response).");
             if (operations.isEmpty()) {

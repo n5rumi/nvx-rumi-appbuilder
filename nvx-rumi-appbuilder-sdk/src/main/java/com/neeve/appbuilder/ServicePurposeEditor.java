@@ -65,7 +65,7 @@ public final class ServicePurposeEditor {
         String current = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8).trim() : "";
         ChangeSet result;
         if (current.equals(text)) {
-            result = ChangeSet.noop(text.isEmpty() ? service + " has no purpose" : service + "'s purpose is already that");
+            result = ChangeSet.noop(text.isEmpty() ? service + " has no purpose" : TokenUtils.possessive(service) + " purpose is already that");
         } else if (text.isEmpty()) {
             if (!dryRun) Files.delete(file);
             result = ChangeSet.builder().addDeleted(file).applied(!dryRun).build();
