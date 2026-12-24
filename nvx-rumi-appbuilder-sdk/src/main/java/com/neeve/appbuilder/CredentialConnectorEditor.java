@@ -124,7 +124,7 @@ public final class CredentialConnectorEditor {
 
         ChangeSet result;
         if (same && !configChanged) {
-            result = ChangeSet.noop("connector '" + id + "' is already in " + service + "'s catalog, as given");
+            result = ChangeSet.noop("connector '" + id + "' is already in " + TokenUtils.possessive(service) + " catalog, as given");
         } else {
             ChangeSet.Builder cs = ChangeSet.builder();
             if (!same) {
@@ -135,8 +135,8 @@ public final class CredentialConnectorEditor {
                 if (!dryRun) save(config, configPath);
                 cs.addModified(configPath);
             }
-            result = cs.reason((replaced ? "replaced" : "added") + " connector '" + id + "' in " + service
-                + "'s catalog; it is published on " + CredentialConfig.busName(tokens) + "/" + CredentialConfig.channel(id)
+            result = cs.reason((replaced ? "replaced" : "added") + " connector '" + id + "' in " + TokenUtils.possessive(service)
+                + " catalog; it is published on " + CredentialConfig.busName(tokens) + "/" + CredentialConfig.channel(id)
                 + ". A service that calls it needs use_credentials; its users connect it through the credential service's"
                 + " API (setCredential, or startConnect for a sign-in).").applied(!dryRun).build();
         }
@@ -154,7 +154,7 @@ public final class CredentialConnectorEditor {
         }
         ChangeSet result;
         if (kept.size() == connectors.size()) {
-            result = ChangeSet.noop("connector '" + id + "' is not in " + service + "'s catalog");
+            result = ChangeSet.noop("connector '" + id + "' is not in " + TokenUtils.possessive(service) + " catalog");
         } else {
             Map<String, String> tokens = AppIntrospector.loadAppParams(appRoot).getTokenMap();
             Path configPath = ConnectorSupport.configPath(appRoot, tokens);

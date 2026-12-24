@@ -210,6 +210,9 @@ public class RequestReplyEditorTest {
     public void disablingRemovesTheClassAndTheBusButLeavesTheHandlers() throws Exception {
         enable();
         ChangeSet cs = RequestReplyEditor.disableRequestReplyWith(appRoot, REQUESTER, TARGET, false, false);
+        // RUMI-684: the reason names the CLI command beside the tool
+        assertTrue(cs.getReason(), cs.getReason().contains("remove_handler (CLI: rumi dev handler remove)")
+                   && cs.getReason().contains("caller's Main"));
         assertFalse(cs.isNoop());
         assertFalse(Files.exists(requesterSource.resolve("requests/OrderProcessorRequests.java")));
         String cfg = Files.readString(config);
@@ -446,5 +449,18 @@ public class RequestReplyEditorTest {
         } catch (Exception e) {
             throw new AssertionError("unexpected " + e, e);
         }
+    }
+
+    @Test
+    public void listingAServiceThatDoesNotExistIsRefused() throws Exception {
+        // RUMI-684: a typo used to list as a service that asks no one
+        assertRefused(() -> RequestReplyEditor.listRequestReplyTargets(appRoot, "ordrs"), "not found");
+    }
+
+    @Test
+    public void aPossessiveIsSpelledForTheName() {
+        // RUMI-684: "orders'" not "orders's"
+        assertEquals("orders'", TokenUtils.possessive("orders"));
+        assertEquals("gateway's", TokenUtils.possessive("gateway"));
     }
 }

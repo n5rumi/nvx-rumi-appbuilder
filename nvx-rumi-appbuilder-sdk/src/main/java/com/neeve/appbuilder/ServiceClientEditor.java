@@ -163,7 +163,7 @@ public final class ServiceClientEditor {
         if (!force) {
             List<String> users = usersOf(layout, layout.clientClassName(targetKebab), clientFile);
             if (!users.isEmpty()) {
-                throw new IllegalStateException("cannot remove " + layout.webKebab + "'s client for " + targetKebab
+                throw new IllegalStateException("cannot remove " + TokenUtils.possessive(layout.webKebab) + " client for " + targetKebab
                     + ": still used by " + String.join(", ", users)
                     + " (change those first, or force the removal: force=true, CLI --force)");
             }

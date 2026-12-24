@@ -32,6 +32,11 @@ class TokenUtils {
         return TOKEN_PREFIX + name + TOKEN_SUFFIX;
     }
 
+    /** "orders" -> "orders'", "gateway" -> "gateway's": a name's possessive, for reasons and refusals (RUMI-684). */
+    static String possessive(String name) {
+        return name == null ? "its" : name.endsWith("s") ? name + "'" : name + "'s";
+    }
+
     static String toKebabCase(String name) {
         return name
                 .replaceAll("([a-z])([A-Z])", "$1-$2")
