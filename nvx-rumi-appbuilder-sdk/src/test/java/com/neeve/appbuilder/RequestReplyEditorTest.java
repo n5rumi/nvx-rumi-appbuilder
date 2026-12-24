@@ -452,6 +452,12 @@ public class RequestReplyEditorTest {
     }
 
     @Test
+    public void listingAServiceThatDoesNotExistIsRefused() throws Exception {
+        // RUMI-684: a typo used to list as a service that asks no one
+        assertRefused(() -> RequestReplyEditor.listRequestReplyTargets(appRoot, "ordrs"), "not found");
+    }
+
+    @Test
     public void aPossessiveIsSpelledForTheName() {
         // RUMI-684: "orders'" not "orders's"
         assertEquals("orders'", TokenUtils.possessive("orders"));

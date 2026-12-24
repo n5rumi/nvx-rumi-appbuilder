@@ -188,6 +188,10 @@ public final class RequestReplyEditor {
 
     /** The targets {@code requester} is enabled for, or every requester's targets when it is null. */
     public static List<RequestReplyTargetDef> listRequestReplyTargets(Path appRoot, String requester) throws IOException {
+        // a requester that does not exist is refused, never listed as one that asks no one (RUMI-684: a typo read as "none")
+        if (requester != null && !Files.isDirectory(AppIntrospector.resolveServiceModuleDir(appRoot, requester))) {
+            throw new IllegalArgumentException("service '" + requester + "' not found under " + appRoot);
+        }
         List<String> requesters = requester == null
             ? ServiceIntrospector.listServiceNames(appRoot)
             : Collections.singletonList(requester);
