@@ -959,7 +959,9 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   `@JsonUnwrapped`; absent for a noop, UNLESS its reason names what was `Left out:` (RUMI-642, review of #65); a service that cannot be read back is an error, never `{}`), passed through by the
   Dev MCP. ⚠️ The CLI does NOT print it yet: `rumi dev service add` discards the builder; n5-rumi-cli-developer
   adds it at the 1.0.33 pin. Only adding an agent
-  changes OTHER services; a service added later changes only itself. ⚠️ A webservice sends THROUGH THE ENGINE (`ask` injects; `onAgentRequest` forwards) never from
+  changes OTHER services; a service added later changes no other module, but the shared config.xml gains its buses to
+  every agent, and the report says so (RUMI-691; it used to report nothing). A second agent's report also says it was
+  enabled for request-reply with the agents already there. ⚠️ A webservice sends THROUGH THE ENGINE (`ask` injects; `onAgentRequest` forwards) never from
   the REST thread. Gate: `AgentCallerTest` (a 40000-char answer whole, a call to no agent times out).
 - **Configuration (RUMI-561):** `AgentEditor` (REST `GET/PUT /v1/services/{name}/agent`) edits model,
   maxTurns, allowedTools (global env entries whose keys it reads from the connector descriptor), purpose
