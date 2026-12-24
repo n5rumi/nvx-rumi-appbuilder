@@ -92,7 +92,7 @@ public final class AgentConnectionsEditor {
             String kind = kinds.get(e.getKey());
             if (kind == null) {
                 throw new IllegalArgumentException("'" + e.getKey() + "' is not a connector of the app's credential service"
-                    + (kinds.isEmpty() ? " (add_credential_connector)" : " (" + String.join(", ", kinds.keySet()) + ")"));
+                    + (kinds.isEmpty() ? " (add_credential_connector; CLI: rumi dev credential-connector add)" : " (" + String.join(", ", kinds.keySet()) + ")"));
             }
             List<String> allowed = new ArrayList<>();
             for (String item : e.getValue() == null ? List.<String>of() : e.getValue()) {

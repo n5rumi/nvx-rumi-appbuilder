@@ -94,7 +94,7 @@ public final class CredentialUseEditor {
         for (String connector : connectors) {
             if (!known.contains(connector)) {
                 throw new IllegalArgumentException("'" + connector + "' is not a connector of the app's credential service"
-                    + (known.isEmpty() ? " (it has none: add_credential_connector)" : " (" + String.join(", ", known) + ")"));
+                    + (known.isEmpty() ? " (it has none: add_credential_connector; CLI: rumi dev credential-connector add)" : " (" + String.join(", ", known) + ")"));
             }
         }
         Map<String, String> tokens = AppIntrospector.loadAppParams(appRoot).getTokenMap();

@@ -137,7 +137,7 @@ public final class CredentialConnectorEditor {
             }
             result = cs.reason((replaced ? "replaced" : "added") + " connector '" + id + "' in " + TokenUtils.possessive(service)
                 + " catalog; it is published on " + CredentialConfig.busName(tokens) + "/" + CredentialConfig.channel(id)
-                + ". A service that calls it needs use_credentials; its users connect it through the credential service's"
+                + ". A service that calls it needs enable_credentials (CLI: rumi dev credential-use add <service> " + id + "); its users connect it through the credential service's"
                 + " API (setCredential, or startConnect for a sign-in).").applied(!dryRun).build();
         }
         return result;
@@ -165,7 +165,8 @@ public final class CredentialConnectorEditor {
             }
             if (!users.isEmpty()) {
                 throw new IllegalStateException("cannot remove connector '" + id + "': " + String.join(", ", users)
-                    + " use its credentials (stop_using_credentials first)");
+                    + (users.size() == 1 ? " uses" : " use") + " its credentials (disable_credentials first; CLI: rumi dev credential-use"
+                    + " remove <service> " + id + ")");
             }
             CredentialConfig.unlistChannel(config, tokens, service, id);
             CredentialConfig.removeChannel(config, tokens, id);
@@ -183,7 +184,7 @@ public final class CredentialConnectorEditor {
     private static String requireService(Path appRoot) throws IOException {
         String service = CredentialConfig.credentialService(appRoot);
         if (service == null) {
-            throw new IllegalArgumentException("the app has no credential service: add one first (add_service type=credential)");
+            throw new IllegalArgumentException("the app has no credential service: add one first (add_service type=credential; CLI: rumi dev service add <name> -t credential)");
         }
         return service;
     }
