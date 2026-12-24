@@ -35,7 +35,7 @@ the protection for the credential service's store and transaction log.
 A **connector** here is an external API or MCP server the app's users connect to (Slack, Sybill, Q2...). It is not
 App Builder's `connector` *service type*; the operations say `credential connector` to keep the two apart.
 
-The catalog lives in the credential service's module, `src/main/resources/credentials/connectors.json`, written by
+The catalog lives in the credential service's module, `src/main/resources/credentials/<service>/connectors.json`, written by
 `add_credential_connector` / `remove_credential_connector` and listed by `list_credential_connectors`. An entry:
 
 ```json
@@ -81,7 +81,7 @@ result comes back as a message: **(G)** service-to-service communication is neve
 
 ## Services that use credentials
 
-`use_credentials(service, connectors)` joins the service to those channels and writes:
+`enable_credentials(service, connectors)` (SDK `CredentialUseEditor.useCredentials`) joins the service to those channels and writes:
 
 - `<service>.credentials.Credentials`: an in-memory cache keyed by user and connector, never replicated state.
   `Credentials.get(userId, connector)` returns the connection (URL and headers) or null when absent or aged out.
@@ -90,7 +90,7 @@ result comes back as a message: **(G)** service-to-service communication is neve
 ## Agents
 
 An agent's configuration lists the connectors it may use and, per connector, which tools (MCP) or HTTP methods (REST)
-**(G: the allow list replaces a separate read-only setting)**. The agent uses credentials too (`use_credentials`).
+**(G: the allow list replaces a separate read-only setting)**. The agent uses credentials too (`enable_credentials`, done by `set_agent_connections`).
 
 At the start of each turn the agent's **connector** (the Java side that owns the agent process) looks up the turn
 user's connection for each allowed connector in the in-memory cache and adds them to the turn it writes to the

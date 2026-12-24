@@ -555,7 +555,7 @@ What it writes, for a requester and a target:
   imports of one name would not compile. Everything that can refuse (handlers, names, the injection point) is planned
   before anything is written;
   `onRequestReplyTimeout`; the shared ROE message `RequestReplyTimeout` (bus, targetEngine, operation,
-  `forRequest`, timeoutMillis; never `requestId`, which is reserved).
+  `forRequest`, timeoutMillis, `send`, the send's number; never `requestId`, which is reserved).
 
 Rules that fail silently or worse if broken (each found by the spike):
 - ⚠️ **Without metadata version 3 the TARGET engine stops** at its first `sendReply` ("not a request message"), and on
