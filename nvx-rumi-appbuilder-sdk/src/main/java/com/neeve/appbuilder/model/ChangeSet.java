@@ -50,9 +50,14 @@ public final class ChangeSet {
 
     private ChangeSet(Builder b) {
         this.applied = b.applied;
-        this.filesCreated = Collections.unmodifiableList(new ArrayList<>(b.filesCreated));
-        this.filesModified = Collections.unmodifiableList(new ArrayList<>(b.filesModified));
-        this.filesDeleted = Collections.unmodifiableList(new ArrayList<>(b.filesDeleted));
+        // each file once, in the order first reported, and a file created is not also "modified": an operation made of
+        // several steps reports a file each step touches (RUMI-686)
+        java.util.LinkedHashSet<Path> created = new java.util.LinkedHashSet<>(b.filesCreated);
+        java.util.LinkedHashSet<Path> modified = new java.util.LinkedHashSet<>(b.filesModified);
+        modified.removeAll(created);
+        this.filesCreated = Collections.unmodifiableList(new ArrayList<>(created));
+        this.filesModified = Collections.unmodifiableList(new ArrayList<>(modified));
+        this.filesDeleted = Collections.unmodifiableList(new ArrayList<>(new java.util.LinkedHashSet<>(b.filesDeleted)));
         this.factoryIdsReserved = Collections.unmodifiableList(new ArrayList<>(b.factoryIdsReserved));
         this.factoryIdsReleased = Collections.unmodifiableList(new ArrayList<>(b.factoryIdsReleased));
         this.noop = b.noop;

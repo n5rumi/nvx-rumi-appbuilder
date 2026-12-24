@@ -109,6 +109,10 @@ public class EngineAccessEditorTest {
         ChangeSet cs = EngineAccessEditor.setAllowedEngines(appRoot, "assistant", Map.of("orders", List.of("LookupOrder")), false);
         assertFalse(cs.isNoop());
         assertTrue("an engine without a purpose is warned about: " + cs.getReason(), cs.getReason().contains("no purpose"));
+        // RUMI-686: the warning names the CLI command, and every file is reported once
+        assertTrue(cs.getReason(), cs.getReason().contains("(CLI: rumi dev service purpose <service> --set)"));
+        assertEquals("each file once: " + cs.getFilesModified(), new java.util.HashSet<>(cs.getFilesModified()).size(),
+                     cs.getFilesModified().size());
         assertEquals(Map.of("orders", List.of("LookupOrder")), EngineAccessEditor.getAllowedEngines(appRoot, "assistant"));
         String pom = Files.readString(agentModule.resolve("pom.xml"));
         assertTrue(pom, pom.contains(EngineAccessEditor.POM_BEGIN));

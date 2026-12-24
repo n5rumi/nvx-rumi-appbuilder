@@ -124,7 +124,8 @@ public final class EngineAccessEditor {
             }
             result = cs.reason(unexplained.isEmpty() ? "The agent's list_engines shows these at its next build."
                 : "The agent's list_engines shows these at its next build. WARNING: " + String.join(", ", unexplained)
-                + " has no purpose, so the agent is told only its operations and messages: set one with set_service_purpose.")
+                + " has no purpose, so the agent is told only its operations and messages: set one with set_service_purpose"
+                + " (CLI: rumi dev service purpose <service> --set).")
                 .applied(!dryRun).build();
         }
         return result;
