@@ -57,6 +57,7 @@ public final class AgentConnectionsEditor {
 
     /** connector -> what the agent may do with it; empty when none. */
     public static Map<String, List<String>> getAgentConnections(Path appRoot, String agent) throws IOException {
+        AppIntrospector.requireService(appRoot, agent);
         Path list = AppIntrospector.resolveServiceModuleDir(appRoot, agent).resolve(listFile(TokenUtils.toKebabCase(agent)));
         Map<String, List<String>> out = new LinkedHashMap<>();
         if (Files.exists(list)) {

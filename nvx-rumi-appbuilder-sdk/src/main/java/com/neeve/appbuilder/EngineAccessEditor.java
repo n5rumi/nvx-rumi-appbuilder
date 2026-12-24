@@ -132,6 +132,7 @@ public final class EngineAccessEditor {
 
     /** The engines {@code agent} may call, with their messages; empty when none. */
     public static Map<String, List<String>> getAllowedEngines(Path appRoot, String agent) throws IOException {
+        AppIntrospector.requireService(appRoot, agent);
         Path list = AppIntrospector.resolveServiceModuleDir(appRoot, agent).resolve(listFile(TokenUtils.toKebabCase(agent)));
         Map<String, List<String>> out = new LinkedHashMap<>();
         if (Files.exists(list)) {

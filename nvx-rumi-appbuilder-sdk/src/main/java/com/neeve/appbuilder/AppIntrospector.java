@@ -140,6 +140,16 @@ public final class AppIntrospector {
      * for that if needed. The top-level Main.java is where
      * {@code @EventHandler} methods live.
      */
+    /**
+     * Refuses a service the app does not have, naming it: a lookup must not answer "none" for a typo (RUMI-684,
+     * RUMI-685).
+     */
+    public static void requireService(Path appRoot, String serviceName) throws IOException {
+        if (serviceName == null || serviceName.isBlank() || !Files.isDirectory(resolveServiceModuleDir(appRoot, serviceName))) {
+            throw new IllegalArgumentException("service '" + serviceName + "' not found under " + appRoot);
+        }
+    }
+
     public static Path resolveMainJavaFile(Path appRoot, String serviceName) throws IOException {
         ApplicationBuilder.AppParams params = loadAppParams(appRoot);
         Path moduleDir = resolveServiceModuleDir(appRoot, serviceName);
