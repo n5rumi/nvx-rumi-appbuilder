@@ -308,6 +308,11 @@ public final class RequestReplyEditor {
         return partitioned;
     }
 
+    /** Java source with its line and block comments removed, for telling a real call from one a comment mentions. */
+    static String withoutComments(String source) {
+        return source.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " ");
+    }
+
     /** The one engine serving {@code kebab}: a partitioned service has several, and a requester or target has one. */
     private static String singleEngine(Document config, Map<String, String> tokens, String kebab, String role) {
         String engine;
@@ -635,11 +640,15 @@ public final class RequestReplyEditor {
                 String fqn = type.contains(".") ? type : JavaSourceEditor.resolveMessageFqn(appRoot, plan.requesterKebab, type);
                 handled.add(fqn == null ? type : fqn);
                 String body = handler.getBody() == null ? "" : handler.getBody();
+                // the CALL is looked for in the code, never in a comment (a TODO quoting the old warning is not a call;
+                // review of #72); the target the generated handler names is in its comment, so that is read from the whole body
+                String code = withoutComments(body);
+                boolean calls = code.contains("RequestReply.of(") && code.contains(".onReply(");
                 // generated for THIS target by an earlier enable: nothing to say on a re-run
-                if (body.contains("RequestReply.of(") && body.contains(".onReply(") && body.contains("sent to " + plan.targetKebab + ":")) {
+                if (calls && body.contains("sent to " + plan.targetKebab + ":")) {
                     wired.add(fqn == null ? type : fqn);
                 }
-                else if (body.contains("RequestReply.of(") && body.contains(".onReply(")) {
+                else if (calls) {
                     plan.alsoReceives.add(fqn == null ? type : fqn);
                 }
             }

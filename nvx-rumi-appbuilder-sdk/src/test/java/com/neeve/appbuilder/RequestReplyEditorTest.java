@@ -469,4 +469,13 @@ public class RequestReplyEditorTest {
         assertEquals("orders'", TokenUtils.possessive("orders"));
         assertEquals("gateway's", TokenUtils.possessive("gateway"));
     }
+
+    @Test
+    public void aCommentQuotingTheCallIsNotTheCall() {
+        // review of #72: a TODO that quotes onReply is not a handler that calls it
+        String todo = "// TODO: RequestReply.of(_engine, _messageSender).onReply(message.getRequestId())\nprocess(message);";
+        String code = RequestReplyEditor.withoutComments(todo);
+        assertFalse(code, code.contains(".onReply("));
+        assertTrue(RequestReplyEditor.withoutComments("if (RequestReply.of(_engine, _messageSender).onReply(id)) { }").contains(".onReply("));
+    }
 }
