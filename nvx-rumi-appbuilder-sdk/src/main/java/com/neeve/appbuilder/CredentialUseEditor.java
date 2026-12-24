@@ -52,6 +52,9 @@ public final class CredentialUseEditor {
 
     /** service -> the connectors whose credentials it uses; every service of the app when {@code service} is null. */
     public static Map<String, List<String>> listCredentialUses(Path appRoot, String service) throws IOException {
+        if (service != null) {
+            AppIntrospector.requireService(appRoot, service);
+        }
         Map<String, String> tokens = AppIntrospector.loadAppParams(appRoot).getTokenMap();
         Document config = ServiceClientEditor.loadConfig(ConnectorSupport.configPath(appRoot, tokens));
         Map<String, List<String>> out = new LinkedHashMap<>();

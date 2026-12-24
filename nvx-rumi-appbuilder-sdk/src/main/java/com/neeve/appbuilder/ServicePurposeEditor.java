@@ -105,6 +105,7 @@ public final class ServicePurposeEditor {
 
     /** {@code service}'s purpose, or null when it has none. */
     public static String getPurpose(Path appRoot, String service) throws IOException {
+        AppIntrospector.requireService(appRoot, service);
         Path file = AppIntrospector.resolveServiceModuleDir(appRoot, service).resolve(FILE);
         String text = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8).trim() : "";
         return text.isEmpty() ? null : text;
