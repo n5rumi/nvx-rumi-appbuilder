@@ -188,10 +188,13 @@ CP="${REPO_DIR}/nvx-rumi-appbuilder-sdk/target/classes:$(cat "${WORK_DIR}/sdk-cp
 
 info "Preparing the scaffolding driver"
 cat > "${WORK_DIR}/Build.java" <<'EOF'
+import com.neeve.appbuilder.AgentConnectionsEditor;
 import com.neeve.appbuilder.AgentEditor;
 import com.neeve.appbuilder.ApiOperationEditor;
 import com.neeve.appbuilder.AppIntrospector;
 import com.neeve.appbuilder.ConnectorEditor;
+import com.neeve.appbuilder.CredentialConnectorEditor;
+import com.neeve.appbuilder.CredentialUseEditor;
 import com.neeve.appbuilder.EngineAccessEditor;
 import com.neeve.appbuilder.EntityEditor;
 import com.neeve.appbuilder.FieldEditor;
@@ -199,6 +202,7 @@ import com.neeve.appbuilder.JavaSourceEditor;
 import com.neeve.appbuilder.MessageEditor;
 import com.neeve.appbuilder.RequestReplyEditor;
 import com.neeve.appbuilder.RestEndpointEditor;
+import com.neeve.appbuilder.ServiceBuilder;
 import com.neeve.appbuilder.ServiceBuilder.ServiceHAModel;
 import com.neeve.appbuilder.ServiceClientEditor;
 import com.neeve.appbuilder.ServicePurposeEditor;
@@ -336,6 +340,87 @@ public class Build {
           + "    return Response.serverError().build();\n"
           + "}",
             List.of("com.example.demo.gateway.agents.AgentCalls"), false);
+
+        // RUMI-644: a credential service, one connector (a bearer token), and the gateway both calling its API (through a
+        // client) and using the connector's credentials. CredentialTest stores user 42's token, sees it reach the
+        // gateway's in-memory cache as a header, reads a status that holds no secret, deletes it, and sees it dropped.
+        new ServiceBuilder().createService(new ServiceBuilder.ServiceParams(app.toString(), "vault",
+            ServiceBuilder.ServiceType.CREDENTIAL, ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 1));
+        CredentialConnectorEditor.addCredentialConnector(app,
+            "{\"id\":\"crm\",\"name\":\"CRM\",\"kind\":\"rest\",\"url\":\"http://localhost:1/crm\",\"auth\":{\"type\":\"bearer\"}}", false);
+        ServiceClientEditor.addServiceClient(app, "gateway", "vault", false);
+        // and one the credential service gets a token for (client credentials), from a stub CredentialTest runs on loopback
+        CredentialConnectorEditor.addCredentialConnector(app,
+            "{\"id\":\"ledger-api\",\"kind\":\"rest\",\"url\":\"http://localhost:18099/api\",\"auth\":{\"type\":\"oauth_client_credentials\",\"tokenUrl\":\"http://localhost:18099/token\",\"scopes\":[\"read\"]}}", false);
+        CredentialUseEditor.useCredentials(app, "gateway", List.of("crm", "ledger-api"), false);
+        // the assistant's turns may GET the CRM: a stub "connections:" turn reports what it was given, by name only
+        AgentConnectionsEditor.setAgentConnections(app, "assistant", Map.of("crm", List.of("GET")), false);
+        RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/credentials",
+            "try {\n"
+          + "    final com.example.demo.roe.CredentialSet set = com.example.demo.roe.CredentialSet.create();\n"
+          + "    set.setUserId(42L);\n"
+          + "    set.setConnector(\"crm\");\n"
+          + "    set.setFieldsJson(\"{\\\"token\\\":\\\"t-42\\\"}\");\n"
+          + "    final com.example.demo.roe.CredentialStatus stored = VaultClient.get().setCredential(set);\n"
+          + "    Credentials.Connection held = null;\n"
+          + "    for (int i = 0; i < 100 && held == null; i++) {\n"
+          + "        held = Credentials.get(42L, \"crm\");\n"
+          + "        if (held == null) Thread.sleep(100);\n"
+          + "    }\n"
+          + "    final com.example.demo.roe.CredentialStatusRequest ask = com.example.demo.roe.CredentialStatusRequest.create();\n"
+          + "    ask.setUserId(42L);\n"
+          + "    final String statuses = VaultClient.get().getCredentialStatus(ask).getStatusesJson();\n"
+          + "    String agentSaw = \"\";\n"
+          + "    for (int i = 0; i < 50 && !agentSaw.contains(\"crm\"); i++) {\n"
+          + "        agentSaw = AgentCalls.of(_engineProvider.getEngine()).ask(\"assistant\", java.util.UUID.randomUUID().toString(),\n"
+          + "            \"connections:\", 42L, 30000).getText();\n"
+          + "        if (!agentSaw.contains(\"crm\")) Thread.sleep(200);\n"
+          + "    }\n"
+          + "    final com.example.demo.roe.CredentialDelete delete = com.example.demo.roe.CredentialDelete.create();\n"
+          + "    delete.setUserId(42L);\n"
+          + "    delete.setConnector(\"crm\");\n"
+          + "    VaultClient.get().deleteCredential(delete);\n"
+          + "    boolean dropped = false;\n"
+          + "    for (int i = 0; i < 100 && !dropped; i++) {\n"
+          + "        dropped = Credentials.get(42L, \"crm\") == null;\n"
+          + "        if (!dropped) Thread.sleep(100);\n"
+          + "    }\n"
+          + "    return Response.ok(stored.getStatus()\n"
+          + "        + \" header=\" + (held != null && \"Bearer t-42\".equals(held.headers.get(\"Authorization\")))\n"
+          + "        + \" statusHasNoSecret=\" + (statuses.contains(\"\\\"connected\\\"\") && !statuses.contains(\"t-42\"))\n"
+          + "        + \" agent=\" + (agentSaw.contains(\"\\\"id\\\": \\\"crm\\\"\") && agentSaw.contains(\"Authorization\") && !agentSaw.contains(\"t-42\"))\n"
+          + "        + \" dropped=\" + dropped).build();\n"
+          + "} catch (Exception e) {\n"
+          + "    return Response.serverError().entity(e.toString()).build();\n"
+          + "}",
+            List.of("com.example.demo.gateway.rest.VaultClient", "com.example.demo.gateway.credentials.Credentials",
+                    "com.example.demo.gateway.agents.AgentCalls"), false);
+
+        RestEndpointEditor.addEndpoint(app, "gateway", "GET", "/credentials-oauth",
+            "try {\n"
+          + "    final com.example.demo.roe.CredentialSet set = com.example.demo.roe.CredentialSet.create();\n"
+          + "    set.setUserId(42L);\n"
+          + "    set.setConnector(\"ledger-api\");\n"
+          + "    set.setFieldsJson(\"{\\\"client_id\\\":\\\"app\\\",\\\"client_secret\\\":\\\"s3cret\\\"}\");\n"
+          + "    final String first = VaultClient.get().setCredential(set).getStatus();\n"
+          + "    Credentials.Connection held = null;\n"
+          + "    for (int i = 0; i < 100 && held == null; i++) {\n"
+          + "        held = Credentials.get(42L, \"ledger-api\");\n"
+          + "        if (held == null) Thread.sleep(100);\n"
+          + "    }\n"
+          + "    final com.example.demo.roe.CredentialSet wrong = com.example.demo.roe.CredentialSet.create();\n"
+          + "    wrong.setUserId(42L);\n"
+          + "    wrong.setConnector(\"ledger-api\");\n"
+          + "    wrong.setFieldsJson(\"{\\\"client_id\\\":\\\"app\\\",\\\"client_secret\\\":\\\"wrong\\\"}\");\n"
+          + "    final com.example.demo.roe.CredentialStatus refused = VaultClient.get().setCredential(wrong);\n"
+          + "    Thread.sleep(500);\n"
+          + "    final Credentials.Connection after = Credentials.get(42L, \"ledger-api\");\n"
+          + "    return Response.ok(first + \" token=\" + (held != null && \"Bearer cc-1\".equals(held.headers.get(\"Authorization\")))\n"
+          + "        + \" wrongSecret=\" + refused.getStatus() + \" kept=\" + (after != null && \"Bearer cc-1\".equals(after.headers.get(\"Authorization\")))).build();\n"
+          + "} catch (Exception e) {\n"
+          + "    return Response.serverError().entity(e.toString()).build();\n"
+          + "}",
+            List.of("com.example.demo.gateway.rest.VaultClient", "com.example.demo.gateway.credentials.Credentials"), false);
 
         // RUMI-459: with samples, the two request-reply kinds the README shows,
         // added exactly as it says: the gateway's own echo by injection, and the
@@ -716,7 +801,7 @@ verify_mode() {
     # With samples, SampleEchoTest also calls the processor's sample echo
     # through its client (RUMI-459); it needs a JVM of its own for the same reason.
     # AgentServiceTest (RUMI-557) too: it runs two clustered agents and sets system properties.
-    local own_jvm=(RestEndpointTest AgentServiceTest AgentCallerTest)
+    local own_jvm=(RestEndpointTest AgentServiceTest AgentCallerTest CredentialTest)
     [[ "${include_samples}" == "true" ]] && own_jvm+=(SampleEchoTest)
     local t2
     for t2 in "${own_jvm[@]}"; do

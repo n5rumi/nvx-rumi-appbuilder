@@ -134,6 +134,8 @@ public final class Main {
             register(com.neeve.appbuilder.rest.resources.ServiceCallers.class);
             register(com.neeve.appbuilder.rest.resources.ServiceClients.class);
             register(com.neeve.appbuilder.rest.resources.RequestReplyTargets.class);
+            register(com.neeve.appbuilder.rest.resources.CredentialConnectors.class);
+            register(com.neeve.appbuilder.rest.resources.CredentialUses.class);
             register(com.neeve.appbuilder.rest.resources.Messages.class);
             register(com.neeve.appbuilder.rest.resources.Fields.class);
             register(com.neeve.appbuilder.rest.resources.Model.class);

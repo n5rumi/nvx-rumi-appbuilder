@@ -244,6 +244,8 @@ public final class AppIntrospector {
      */
     /** The agent process script an agent service ships (RUMI-557); its presence marks the agent type. */
     static final String AGENT_PROCESS_RESOURCE = "src/main/resources/agent/agent_process.py";
+    /** RUMI-644: where a credential service keeps its connector catalog, {@code <dir>/<service>/connectors.json}. */
+    static final String CREDENTIAL_CATALOG_DIR = "src/main/resources/credentials";
 
     public static ServiceBuilder.ServiceType resolveServiceType(Path appRoot, String serviceName) throws IOException {
         Path moduleDir = resolveServiceModuleDir(appRoot, serviceName);
@@ -259,6 +261,11 @@ public final class AppIntrospector {
         // Before the processor check: an agent service also has a state model.
         else if (Files.exists(moduleDir.resolve(AGENT_PROCESS_RESOURCE))) {
             type = ServiceBuilder.ServiceType.AGENT;
+        }
+        // RUMI-644: before the processor check too; a credential service is recognised by its connector catalog
+        // its own catalog FILE, not just a credentials directory, which any service may have for its own files (review of #66)
+        else if (Files.isRegularFile(moduleDir.resolve(CREDENTIAL_CATALOG_DIR).resolve(TokenUtils.toKebabCase(serviceName)).resolve("connectors.json"))) {
+            type = ServiceBuilder.ServiceType.CREDENTIAL;
         }
         else if (Files.exists(resolveStateXmlFile(appRoot, serviceName))) {
             type = ServiceBuilder.ServiceType.PROCESSOR;

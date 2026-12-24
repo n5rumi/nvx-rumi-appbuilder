@@ -21,6 +21,9 @@
             <!-- RUMI-559: the turn was in flight on an agent process that is gone (a failover or a process restart);
                  the new process continues it rather than starting it afresh. -->
             <field name="redrive" type="Boolean" id="5"/>
+            <!-- RUMI-644: the user the turn acts for. The connector adds that user's connections (from the in-memory
+                 credentials, never from this message) when it writes the turn to the process. -->
+            <field name="userId" type="Long" id="6"/>
         </message>
         <message name="AgentProcessEvent" id="2">
             <field name="sessionId" type="String" id="1"/>

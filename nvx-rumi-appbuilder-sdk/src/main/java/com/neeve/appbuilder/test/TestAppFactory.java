@@ -129,6 +129,12 @@ public final class TestAppFactory {
      * Recursively delete {@code root}. Safe to call on a non-existent
      * path (no-op). Useful for test tear-down.
      */
+    /** RUMI-644: the app's credential service (state-replicated, one partition). */
+    public static void addCredentialService(Path appRoot, String serviceName) throws Exception {
+        new ServiceBuilder().createService(new ServiceBuilder.ServiceParams(appRoot.toString(), serviceName,
+            ServiceBuilder.ServiceType.CREDENTIAL, ServiceBuilder.ServiceHAModel.STATE_REPLICATION, false, 1));
+    }
+
     public static void deleteRecursive(Path root) throws IOException {
         if (root == null || !Files.exists(root)) return;
         try (Stream<Path> walk = Files.walk(root)) {

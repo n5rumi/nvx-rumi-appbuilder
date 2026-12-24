@@ -175,6 +175,35 @@ public class Services extends AbstractResource {
     }
 
     @GET
+    @Path("/{name}/connections")
+    @Operation(summary = "Get the connectors an agent's turns may use",
+               description = "Connector id to what its turns may do with it (RUMI-644): HTTP methods for a REST connector, tools"
+                           + " (or *) for an MCP connector. 400 if the service is not an agent.")
+    public java.util.Map<String, java.util.List<String>> getAgentConnections(@QueryParam("app_root") String appRoot,
+                                                                            @PathParam("name") String name) throws IOException {
+        java.nio.file.Path root = requireAbsoluteAppRoot(appRoot);
+        if (com.neeve.appbuilder.AppIntrospector.resolveServiceType(root, name) != ServiceBuilder.ServiceType.AGENT) {
+            throw new IllegalArgumentException("service '" + name + "' is not an agent service");
+        }
+        return com.neeve.appbuilder.AgentConnectionsEditor.getAgentConnections(root, name);
+    }
+
+    @PUT
+    @Path("/{name}/connections")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Set the connectors an agent's turns may use",
+               description = "Exactly these connectors of the credential service (RUMI-644), each with what its turns may do: HTTP"
+                           + " methods for REST, tools or * for MCP. Each turn gets its user's connections to them. An empty map"
+                           + " allows none. Supports dry_run.")
+    public ChangeSet setAgentConnections(@QueryParam("app_root") String appRoot,
+                                         @PathParam("name") String name,
+                                         @QueryParam("dry_run") @DefaultValue("false") boolean dryRun,
+                                         java.util.Map<String, java.util.List<String>> req) throws IOException {
+        return com.neeve.appbuilder.AgentConnectionsEditor.setAgentConnections(requireAbsoluteAppRoot(appRoot), name,
+            req == null ? java.util.Map.of() : req, dryRun);
+    }
+
+    @GET
     @Path("/{name}/agent")
     @Operation(summary = "Get an agent service's configuration",
                description = "Its model, max model turns per request, the tools it may use without asking, the purpose it "
