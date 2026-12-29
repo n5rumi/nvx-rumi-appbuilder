@@ -629,6 +629,16 @@ Sutra's (SUT-431), and so is carrying the user on the app's own messages.
 - Gate: `CredentialTest` (own JVM): user 42's bearer token set through the gateway's client, held by the gateway as a
   header, never in the status read, given to the assistant's turn by header NAME only, and dropped on delete.
 
+## A container's cloud host is its own name (RUMI-701)
+
+Decided by Girish (2026-12-28, for N5 Cloud's deploy-from-XAR, SUT-473): in every service type's CLOUD profile a
+container's host (`SERVICE_HOST`, and the replicator's local address) is the container's name plus the zone,
+`{{ServiceName}}-{{ServicePartition}}-{{ServiceInstance}}.${<app>.zone::rumi.local}` (a driver or connector has no
+instance number). A deployment launches one server per host, named after it, and Hetzner and Civo refuse a dotted name
+on a server that publishes a port. `CloudHostNamesTest` holds every container's host to its name. ⚠️ Generated config
+writes `<xvm enabled=... name=...>` (attributes come out alphabetically): match `name` anywhere in the tag. The standalone
+profile keeps its dotted replicator address: a separate decision.
+
 ## The REST service listens on loopback (RUMI-532)
 
 - **`127.0.0.1` by default**, for both the HTTP port (`rumi.appbuilder.rest.host`, env
