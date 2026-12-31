@@ -93,6 +93,56 @@ public class JavaSourceEditorTest {
     }
 
     @Test
+    public void addHandler_keepsTheBodysCommentsAsWritten() throws Exception {
+        // RUMI-715: an inserted method was printed without its comments, so a body's comments (and the generated
+        // request-reply guidance) never reached the file.
+        writeEmptyMain("feeder");
+        String body = "// lead comment\nif (message != null) {\n    // only a comment in this block\n}\n/* trailing */ int x = 1;";
+        JavaSourceEditor.addHandler(appRoot, "feeder", "onTick", "Tick", body, false);
+        String written = readMain("feeder");
+        for (String comment : new String[] {"// lead comment", "// only a comment in this block", "/* trailing */"}) {
+            assertTrue(comment + " was dropped:\n" + written, written.contains(comment));
+        }
+        assertFalse("no placeholder left behind", written.contains("__rumiHandlerBody"));
+        // read back as written: the body round-trips through get and update without change
+        String read = HandlerIntrospector.listHandlers(appRoot, "feeder", true).get(0).getBody();
+        assertTrue(read, read.contains("// only a comment in this block") && read.contains("int x = 1;"));
+        assertTrue("updating with what was read changes nothing",
+                   JavaSourceEditor.updateHandler(appRoot, "feeder", "onTick", read, false).isNoop());
+    }
+
+    @Test
+    public void aBodyEndingInALineCommentIsAccepted() throws Exception {
+        // "{" + body + "}" put the closing brace inside the comment, so such a body did not parse (RUMI-715)
+        writeEmptyMain("feeder");
+        JavaSourceEditor.addHandler(appRoot, "feeder", "onTick", "Tick", "int x = 1; // set x", false);
+        assertTrue(readMain("feeder"), readMain("feeder").contains("int x = 1; // set x"));
+        assertTrue(JavaSourceEditor.updateHandler(appRoot, "feeder", "onTick", "int y = 2; // set y", false).isApplied());
+        // review of #79: the method's closing brace must not end up inside the comment; the file still parses
+        List<HandlerDef> handlers = HandlerIntrospector.listHandlers(appRoot, "feeder", true);
+        assertEquals(1, handlers.size());
+        assertTrue(handlers.get(0).getBody(), handlers.get(0).getBody().contains("int y = 2; // set y"));
+        assertTrue(readMain("feeder"), readMain("feeder").contains("int y = 2; // set y\n"));
+    }
+
+    @Test
+    public void spliceBodyKeepsCodeBeforeThePlaceholderOutOfTheBody() {
+        // review of #79: if the printer ever put code before the placeholder, it must not be copied onto every line
+        String rendered = "class Main {\n    void m() { __P(); }\n}\n";
+        String out = JavaSourceEditor.spliceBody(rendered, "__P", "int a = 1;\nint b = 2;");
+        assertEquals("class Main {\n    void m() {\n        int a = 1;\n        int b = 2;\n    }\n}\n", out);
+        assertEquals("    int a = 1;\n    int b = 2;",
+                     JavaSourceEditor.spliceBody("    __P();", "__P", "int a = 1;\nint b = 2;"));
+    }
+
+    @Test
+    public void addHandler_withNoBodyKeepsItsTodo() throws Exception {
+        writeEmptyMain("feeder");
+        JavaSourceEditor.addHandler(appRoot, "feeder", "onTick", "Tick", null, false);
+        assertTrue(readMain("feeder"), readMain("feeder").contains("// TODO: implement handler"));
+    }
+
+    @Test
     public void addHandler_isIdempotent() throws Exception {
         writeEmptyMain("feeder");
 

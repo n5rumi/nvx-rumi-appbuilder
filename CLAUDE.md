@@ -298,6 +298,14 @@ Builder parent POM is `com.neeve:nvx-os-parent:1.1.6`.
   the one with `imports`; the 6-arg form is preserved for existing callers, and
   the field is wired through `AddHandlerRequest`, `Handlers.add()` and the MCP
   tool.
+- ⚠️ **`addHandler` writes the caller's body as given, comments included** (RUMI-715). `LexicalPreservingPrinter`
+  prints a method built in code WITHOUT any of its comments, so from the start every comment in an `add_handler`
+  body was dropped, and so was the guidance RequestReplyEditor writes into each generated reply and timeout handler
+  (every app of 1.0.36 and 1.0.37 got empty `if` blocks). The method is now built around a one-off placeholder
+  statement and, after printing, `spliceBody` replaces that line with the caller's text, indented as the placeholder
+  was; the text is parsed first, so a bad body is still caught. `update_handler` always spliced text and was
+  unaffected. ⚠️ Parse a body as `"{" + body + "\n}"`: with `"}"` a body ending in a line comment put the brace
+  inside the comment and did not parse.
 - ⚠️ **A state-replication handler receives its state; it never fetches it** (RUMI-533).
   Rumi passes an SR service's state root to a handler as an optional second parameter,
   `onX(final X message, final Repository repository)`, and that is the only form we generate
@@ -551,6 +559,9 @@ What it writes, for a requester and a target:
   type can be shared by targets, and disabling deletes the class, which left Main uncompilable: review of #63);
   typed FULLY QUALIFIED to the ROE message; skipped when Main already handles that exact type (the reason then says that
   handler must call `RequestReply.onReply`); named `on<Reply>`, or `on<Reply>From<Target>` when that name is taken.
+  A handler that already passes a reply to RequestReply is reported as "written for another target" only when one of
+  the requester's OTHER targets replies with its type (RUMI-715): the target named in its generated comment was the
+  only sign before, and that comment never reached the file in 1.0.36 and 1.0.37.
   A requester whose own model has a message of the reply's simple name is refused: Main imports single types, so two
   imports of one name would not compile. Everything that can refuse (handlers, names, the injection point) is planned
   before anything is written;

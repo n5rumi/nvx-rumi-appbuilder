@@ -137,6 +137,34 @@ public class RequestReplyEditorTest {
     }
 
     @Test
+    public void theGeneratedHandlerKeepsItsGuidanceAndARerunSaysNothingAboutIt() throws Exception {
+        // RUMI-715: the comment inside the generated handler was dropped, and the re-run then called that handler
+        // "written for another target".
+        enable();
+        String main = Files.readString(requesterSource.resolve("Main.java"));
+        assertTrue(main, main.contains("sent to " + TARGET + ": find the context you"));
+        assertTrue(main, main.contains("No reply in time to request message.getForRequest()"));
+        ChangeSet again = enable();
+        assertTrue(again.isNoop());
+        assertFalse(again.getReason(), again.getReason().contains("written for another target"));
+    }
+
+    @Test
+    public void aHandlerFromAnAppWhoseCommentWasLostIsStillRecognisedOnARerun() throws Exception {
+        // Apps of 1.0.36 and 1.0.37 have the generated handler without its comment: with no other target replying
+        // with its type, it is this target's.
+        enable();
+        Path mainFile = requesterSource.resolve("Main.java");
+        String main = Files.readString(mainFile);
+        String stripped = main.replaceAll("(?m)^\\s*// (The reply to a|stored for it by|No reply in time|message\\.getTargetEngine).*\\R", "");
+        assertFalse("the comments were stripped for the test", stripped.contains("sent to " + TARGET + ":"));
+        Files.writeString(mainFile, stripped);
+        ChangeSet again = enable();
+        assertTrue(again.isNoop());
+        assertFalse(again.getReason(), again.getReason().contains("written for another target"));
+    }
+
+    @Test
     public void aDryRunWritesNothing() throws Exception {
         String before = Files.readString(config);
         ChangeSet cs = RequestReplyEditor.enableRequestReplyWith(appRoot, REQUESTER, TARGET, true);
@@ -278,6 +306,17 @@ public class RequestReplyEditorTest {
         assertEquals("the existing method is not added twice", 1, count(target, "public long lookupOrder(final LookupOrder request, final long timeoutMillis)"));
         assertTrue(Files.readString(requesterSource.resolve("Main.java")).contains("onCancelAck("));
         assertTrue(enable().isNoop());
+    }
+
+    @Test
+    public void aHandlerWhoseCommentNamesAnotherTargetIsReportedEvenWhenThatTargetCannotBeRead() throws Exception {
+        // Review of #79: the comment is believed; the other targets' api.xml is only for handlers that lost it.
+        enable();
+        TestAppFactory.addProcessor(appRoot, "archive");
+        ApiOperationEditor.addOperation(appRoot, "archive", "findOrder", "LookupOrder", "OrderFound", false);
+        Files.delete(AppIntrospector.resolveApiXmlFile(appRoot, TARGET));
+        ChangeSet cs = RequestReplyEditor.enableRequestReplyWith(appRoot, REQUESTER, "archive", false);
+        assertTrue(cs.getReason(), cs.getReason().contains("handler for OrderFound, written for another target, now also receives archive"));
     }
 
     @Test

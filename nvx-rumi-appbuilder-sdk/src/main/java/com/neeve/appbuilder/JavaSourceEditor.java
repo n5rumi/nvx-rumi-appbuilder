@@ -48,6 +48,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.UUID;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -154,7 +155,15 @@ public final class JavaSourceEditor {
 
         final String stateType = stateTypeForHandlers(clazz);
         refuseStateFetch(stateType, body);
-        MethodDeclaration method = buildHandlerMethod(methodName, messageType, stateType, body);
+        // RUMI-715: the printer drops every comment of a method built here (an
+        // inserted node is printed without them), so the generated guidance and
+        // the caller's own comments were lost. The method is built around a
+        // placeholder statement, and the caller's body text, which has been
+        // parsed, replaces it verbatim after printing, comments and all.
+        final String placeholder = "__rumiHandlerBody" + UUID.randomUUID().toString().replace("-", "");
+        final String bodyText = body == null || body.isBlank() ? "// TODO: implement handler" : body;
+        final boolean parses = parsesAsBlock(bodyText);
+        MethodDeclaration method = buildHandlerMethod(methodName, messageType, stateType, parses ? placeholder : null, body);
         clazz.addMember(method);
         // LexicalPreservingPrinter setup happens in parse() before any
         // modification. Calling setup() again after adding a programmatically-
@@ -162,6 +171,9 @@ public final class JavaSourceEditor {
         // new node has no source range.
 
         String rendered = LexicalPreservingPrinter.print(cu);
+        if (parses) {
+            rendered = spliceBody(rendered, placeholder, bodyText);
+        }
         ChangeSet.Builder cs = ChangeSet.builder().addModified(mainJava);
         if (dryRun) {
             return cs.applied(false).build();
@@ -204,7 +216,7 @@ public final class JavaSourceEditor {
 
         // Validate before touching anything on disk.
         try {
-            StaticJavaParser.parseBlock("{" + newBody + "}");
+            StaticJavaParser.parseBlock("{" + newBody + "\n}");
         } catch (Exception e) {
             throw new IllegalArgumentException(
                 "handler body does not parse, so '" + methodName + "' was left unchanged: " + e.getMessage(), e);
@@ -250,7 +262,15 @@ public final class JavaSourceEditor {
             return ChangeSet.noop("handler '" + methodName + "' already has this body");
         }
 
-        String rendered = source.substring(0, open + 1) + newBody + source.substring(close);
+        // A body whose last line is a line comment would comment out the method's closing brace: it goes on a line of
+        // its own, indented as the line it was on (review of #79). Otherwise the text is spliced as given.
+        String closing = source.substring(close);
+        if (!parsesAs("{" + newBody + "}")) {
+            int lineStart = source.lastIndexOf('\n', close) + 1;
+            String before = source.substring(lineStart, close);
+            closing = "\n" + before.substring(0, before.length() - before.stripLeading().length()) + closing;
+        }
+        String rendered = source.substring(0, open + 1) + newBody + closing;
         ChangeSet.Builder cs = ChangeSet.builder().addModified(mainJava);
         if (dryRun) {
             return cs.applied(false).build();
@@ -541,7 +561,7 @@ public final class JavaSourceEditor {
         if (stateType != null && body != null) {
             boolean fetches = false;
             try {
-                final BlockStmt parsed = StaticJavaParser.parseBlock("{" + body + "}");
+                final BlockStmt parsed = StaticJavaParser.parseBlock("{" + body + "\n}");
                 fetches = parsed.findAll(VariableDeclarator.class).stream()
                               .anyMatch(v -> "repository".equals(v.getNameAsString()))
                           || parsed.findAll(MethodCallExpr.class).stream()
@@ -559,7 +579,60 @@ public final class JavaSourceEditor {
         }
     }
 
-    private static MethodDeclaration buildHandlerMethod(String methodName, String messageType, String stateType, String body) {
+    private static boolean parsesAsBlock(final String body) {
+        return parsesAs("{" + body + "\n}");
+    }
+
+    private static boolean parsesAs(final String block) {
+        boolean parses = true;
+        try {
+            StaticJavaParser.parseBlock(block);
+        } catch (Exception e) {
+            parses = false;
+        }
+        return parses;
+    }
+
+    /**
+     * Replaces the line holding the placeholder statement with the body, each line indented as the placeholder was.
+     * The body is the caller's own text, already parsed, so it is written as given (RUMI-715).
+     */
+    static String spliceBody(final String rendered, final String placeholder, final String body) {
+        final int at = rendered.indexOf(placeholder + "();");
+        if (at < 0 || rendered.indexOf(placeholder, at + 1) >= 0) {
+            throw new IllegalStateException("could not place the handler body: the placeholder was not printed exactly once");
+        }
+        final int lineStart = rendered.lastIndexOf('\n', at) + 1;
+        final int lineEnd = rendered.indexOf('\n', at);
+        final String prefix = rendered.substring(lineStart, at);
+        // Normally the placeholder is alone on its line. If the printer ever puts code before it (a one-line method),
+        // that code stays where it is and the body goes on lines of its own under it (review of #79).
+        final boolean alone = prefix.isBlank();
+        final String lineIndent = prefix.substring(0, prefix.length() - prefix.stripLeading().length());
+        final String indent = alone ? prefix : lineIndent + "    ";
+        final StringBuilder text = new StringBuilder(alone ? "" : prefix.stripTrailing() + "\n");
+        boolean first = true;
+        for (String line : body.strip().split("\\R", -1)) {
+            if (!first) {
+                text.append('\n');
+            }
+            if (!line.isBlank()) {
+                text.append(indent).append(line);
+            }
+            first = false;
+        }
+        final int after = at + placeholder.length() + "();".length();
+        final String rest = alone ? (lineEnd < 0 ? "" : rendered.substring(lineEnd))
+                                  : "\n" + lineIndent + rendered.substring(after).stripLeading();
+        return rendered.substring(0, lineStart) + text + rest;
+    }
+
+    /**
+     * The handler method. With a {@code placeholder} its body is that one call, which {@link #spliceBody} replaces
+     * with the body text after printing; without one (a body that does not parse) it is the old fallback comment.
+     */
+    private static MethodDeclaration buildHandlerMethod(String methodName, String messageType, String stateType,
+                                                        String placeholder, String body) {
         MethodDeclaration method = new MethodDeclaration();
         method.setName(methodName);
         method.setType(new VoidType());
@@ -583,10 +656,13 @@ public final class JavaSourceEditor {
         method.setParameters(params);
 
         BlockStmt blockStmt = new BlockStmt();
-        if (body != null && !body.isBlank()) {
+        if (placeholder != null) {
+            blockStmt.addStatement(placeholder + "();");
+        }
+        else if (body != null && !body.isBlank()) {
             // Parse as a block to catch syntax errors early; if that fails, fall back to raw text.
             try {
-                BlockStmt parsed = StaticJavaParser.parseBlock("{" + body + "}");
+                BlockStmt parsed = StaticJavaParser.parseBlock("{" + body + "\n}");
                 blockStmt = parsed;
             } catch (Exception e) {
                 blockStmt.addStatement("// invalid body provided; left empty for hand-editing: " + e.getMessage());
