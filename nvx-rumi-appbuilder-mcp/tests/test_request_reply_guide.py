@@ -85,3 +85,13 @@ async def test_the_agents_guide_points_to_it(mcp) -> None:
     chunks = list(await mcp.read_resource("rumi-dev://guide/agents"))
     agents = "".join(getattr(c, "content", "") or "" for c in chunks)
     assert URI in agents and "ask_engine" in agents
+
+
+def test_the_generated_readme_does_not_contradict_it() -> None:
+    """RUMI-712: every generated app's README said handlers could not do request-reply between services, which
+    1.0.36's enable_request_reply_with made untrue. Sutra reads the README, so the stale line steered builds away
+    from the tool. The README now points here."""
+    readme = (REPO / "nvx-rumi-appbuilder-sdk/src/main/resources/templates/maven/app/{{ParentArtifactId}}/README.md"
+              ).read_text(encoding="utf-8")
+    assert "is not available: a handler" not in readme
+    assert "`enable_request_reply_with`" in readme and URI in readme
