@@ -270,7 +270,10 @@ public class Build {
         TestAppFactory.addAgent(app, "researcher", true);
         // RUMI-561: configured through the editor; AgentServiceTest's whoami turn proves the running agent got it.
         AgentEditor.updateAgentConfig(app, "assistant", "claude-haiku-5-5", 7, List.of("Read", "WebFetch", "Bash(git status:*)"),
-            "Answers questions for the demo.", null, false);
+            "Answers questions for the demo.", "Gate prompt for the assistant.\n", false);
+        // RUMI-671: a different prompt for each agent; both run in AgentServiceTest's one JVM, where a shared resource
+        // path gave both the first jar's prompt.
+        AgentEditor.updateAgentConfig(app, "researcher", null, null, null, null, "Gate prompt for the researcher.\n", false);
         // A custom connector snapped into an existing service — a different
         // code path from the `connector` service type above.
         ConnectorEditor.addConnector(app, "order-processor", "audit", false);

@@ -1161,7 +1161,7 @@ give it work with messages, and get its progress and answer back as messages.
 
 - `add_service` with `type="agent"`; `clustered=True` gives it a backup that holds its conversations.
 - `get_agent_config` / `update_agent_config`: model, max turns, allowed tools, purpose (the one line other agents
-  see) and system prompt (`src/main/resources/agent/system_prompt.md` in its module). Rebuild to take effect.
+  see) and system prompt (`src/main/resources/agent/<agent>/system_prompt.md` in its module). Rebuild to take effect.
 
 ## Calling an agent
 

@@ -416,8 +416,11 @@ async def stub_turn(req):
         await STORE.append(key, [{"type": "user", "uuid": str(uuid.uuid4()), "prompt": prompt}])
     if prompt.startswith("whoami:"):
         # What this process was started with, so a test can see the service's configuration reach the agent.
+        # and the first line of the system prompt it loaded, so a test can tell two agents' prompts apart (RUMI-671)
+        first = ((_system_prompt() or "").strip().splitlines() or [""])[0]
         reply = "whoami: " + json.dumps({name: os.environ.get(name) for name in
-                                         ("RUMI_AGENT_MODEL", "RUMI_AGENT_MAX_TURNS", "RUMI_AGENT_ALLOWED_TOOLS")}, sort_keys=True)
+                                         ("RUMI_AGENT_MODEL", "RUMI_AGENT_MAX_TURNS", "RUMI_AGENT_ALLOWED_TOOLS")},
+                                        sort_keys=True) + " prompt: " + first
     elif prompt.startswith("peers:"):
         reply = "peers: " + json.dumps(await PEERS.list(sid))
     elif prompt.startswith("engine:"):

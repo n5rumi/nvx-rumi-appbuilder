@@ -895,9 +895,16 @@ refused), templates `service/agent/sr` and `config/agent/sr`. Rules learned buil
   fragment declares its private connector bus AND the shared `<app>-agents` bus. A second agent's identical
   agents-bus fragment is skipped, so the app has one. The test profile gives that bus its own loopback
   (`AGENT_BUS_DESCRIPTOR`), since two buses may not share a loopback namespace.
-- **The agent process script and system prompt ship in the service jar** (`src/main/resources/agent/`); the
+- **The agent process script and system prompt ship in the service jar** (`src/main/resources/agent/<agent>/`); the
   connector extracts them to the agent's workspace on every open. `AppIntrospector` recognises an agent by
-  that script.
+  that script. ⚠️ **Under the agent's own name since RUMI-671:** at the shared `agent/` path, several agents' jars
+  in one classloader (the in-process runner, the tests) all read the first jar's prompt. Agents generated before
+  1.0.38 keep `agent/<file>`, which their own connector still reads, so `AppIntrospector.agentResource` finds either
+  (own name first) and `AgentEditor` edits whichever is there. The gate gives each agent its own prompt and the
+  stub's `whoami:` reports the first line of the prompt it loaded; `AgentServiceTest` requires each agent's own. The
+  layout is chosen once per agent, from where its SCRIPT is (the connector reads every file from one directory), so a
+  half-moved agent is never edited where it does not read (review of #78). `requirements.txt` stays at the shared
+  `agent/` path on purpose: nothing reads it from the classpath; the agent image build reads it from the module.
 - **The connector refuses to start unless the host has exactly the pinned claude-agent-sdk** (it asks the
   Python it will run). Python resolves: `agent_python` setting, `$RUMI_AGENT_PYTHON`, the agent worker image's
   `/opt/rumi/agent-runtime/bin/python` (RUMI-563), then `python3`. Moving the pin (requirements.txt and
