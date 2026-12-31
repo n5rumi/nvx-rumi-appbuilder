@@ -261,6 +261,25 @@ async def main():
             refused = True
         check("update_agent_config on a processor is refused", refused)
 
+        # --- RUMI-711: send_xar's link reaches REST in the body, under the name REST reads ---
+        # Unbuilt, the app has no XAR: REST must say to build it. "upload_url is required" here would mean MCP and
+        # REST disagree on the field's name; a link in the message would mean the credential leaked.
+        link = "https://cloud.example/api/v1/xar-uploads/e2e-secret-token"
+        try:
+            await call(mcp, "send_xar", app_root=root, upload_url=link)
+            said = ""
+        except Exception as e:  # noqa: BLE001
+            said = str(e)
+        check("send_xar on an unbuilt app says to build it, and never echoes the link",
+              "mvn -B package" in said and "e2e-secret-token" not in said, said[:300])
+        try:
+            await call(mcp, "send_xar", app_root=root, upload_url=link.replace("https:", "http:"))
+            said = ""
+        except Exception as e:  # noqa: BLE001
+            said = str(e)
+        check("send_xar refuses a link that is not https", "https" in said and "e2e-secret-token" not in said,
+              said[:300])
+
         # --- RUMI-608: a service follows the app's samples choice unless told otherwise ---
         sroot_dir = os.path.join(workspace, "samples")
         os.makedirs(sroot_dir, exist_ok=True)

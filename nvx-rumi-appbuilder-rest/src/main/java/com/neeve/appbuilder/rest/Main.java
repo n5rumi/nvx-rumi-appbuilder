@@ -146,6 +146,7 @@ public final class Main {
             register(com.neeve.appbuilder.rest.resources.Config.class);
             register(com.neeve.appbuilder.rest.resources.FactoryIds.class);
             register(com.neeve.appbuilder.rest.resources.Compile.class);
+            register(com.neeve.appbuilder.rest.resources.XarUploads.class);
 
             // Swagger UI + OpenAPI YAML.
             register(com.neeve.appbuilder.rest.resources.SwaggerUI.class);

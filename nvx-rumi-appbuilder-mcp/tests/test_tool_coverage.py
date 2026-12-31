@@ -137,7 +137,7 @@ async def test_mutating_tools_use_a_mutating_http_method(mcp) -> None:
     # apply_model (RUMI-412) - so each would have been skipped by this guard.
     # A new verb needs adding here; the list cannot derive itself.
     prefixes = ("add_", "apply_", "create_", "update_", "remove_", "delete_", "rename_", "deprecate_",
-                "compile_", "enable_", "disable_")
+                "compile_", "enable_", "disable_", "send_")
     wrong: list[str] = []
     for tool in await _registered_tools(mcp):
         if not tool.name.startswith(prefixes):
@@ -284,8 +284,21 @@ async def test_destructive_tools_are_annotated_destructive(mcp) -> None:
     )
 
 
+# The one tool that reaches beyond this machine: send_xar PUTs a built XAR to an N5 Cloud upload link (RUMI-711).
+# A second entry needs the same justification.
+OPEN_WORLD_TOOLS: set[str] = {"send_xar"}
+
+
+async def test_open_world_tools_say_so(mcp) -> None:
+    """The other direction: a tool that reaches N5 Cloud must not look local, and a single-use link is not idempotent."""
+    tools = {t.name: t for t in await _registered_tools(mcp)}
+    for name in OPEN_WORLD_TOOLS:
+        ann = tools[name].annotations
+        assert ann.openWorldHint and not ann.readOnlyHint and not ann.idempotentHint, name
+
+
 async def test_no_tool_claims_an_open_world(mcp) -> None:
-    """Every tool here acts on one app directory on this machine.
+    """Every tool here acts on one app directory on this machine, except those in OPEN_WORLD_TOOLS.
 
     ``openWorldHint`` true would tell a client the tool reaches an open-ended
     external system, which would be false for all 59 and would discourage a
@@ -293,6 +306,6 @@ async def test_no_tool_claims_an_open_world(mcp) -> None:
     """
     wrong = [
         t.name for t in await _registered_tools(mcp)
-        if t.annotations and t.annotations.openWorldHint
+        if t.annotations and t.annotations.openWorldHint and t.name not in OPEN_WORLD_TOOLS
     ]
     assert not wrong, "these claim an open world and do not have one: " + ", ".join(wrong)

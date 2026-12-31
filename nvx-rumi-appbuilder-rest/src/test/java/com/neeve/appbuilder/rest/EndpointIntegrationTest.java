@@ -108,6 +108,21 @@ public class EndpointIntegrationTest {
     }
 
     @Test
+    public void xarUploadsRefuseWhatTheyCannotSendWithoutEchoingTheLink() throws Exception {
+        // RUMI-711: the link travels in the body; a refusal is a 400 or 422 whose description never carries it.
+        HttpResponse<String> http = post("/v1/xar-uploads?app_root=" + enc(appRoot),
+            "{\"upload_url\":\"http://cloud.example/api/v1/xar-uploads/secret-token\"}");
+        assertEquals(http.body(), 400, http.statusCode());
+        assertTrue(http.body(), http.body().contains("https"));
+        assertFalse(http.body(), http.body().contains("secret-token"));
+        HttpResponse<String> unbuilt = post("/v1/xar-uploads?app_root=" + enc(appRoot),
+            "{\"upload_url\":\"https://cloud.example/api/v1/xar-uploads/secret-token\"}");
+        assertEquals(unbuilt.body(), 422, unbuilt.statusCode());
+        assertTrue(unbuilt.body(), unbuilt.body().contains("mvn -B package"));
+        assertFalse(unbuilt.body(), unbuilt.body().contains("secret-token"));
+    }
+
+    @Test
     public void apps_info_returnsAppMetadata() throws Exception {
         HttpResponse<String> r = get("/v1/apps/info?app_root=" + enc(appRoot));
         assertEquals(200, r.statusCode());

@@ -48,8 +48,8 @@ def _annotations_for(name: str) -> ToolAnnotations:
     `readOnlyHint` is worse than none: it invites a client to call something
     freely that writes to the user's app.
 
-    `openWorldHint` is False throughout. Every tool here acts on one app
-    directory on this machine; none reaches an open-ended external system.
+    `openWorldHint` is False for every derived annotation (send_xar, which reaches N5 Cloud, is annotated
+    by hand). Every other tool acts on one app directory on this machine.
     """
     read_only = name.startswith(_READ_ONLY_PREFIXES)
     destructive = name.startswith(_DESTRUCTIVE_PREFIXES)
@@ -1024,6 +1024,32 @@ def build_server(base_url: str | None = None) -> FastMCP:
             params={"app_root": app_root, "service": service, "timeout_seconds": timeout_seconds},
             # The HTTP wait must outlast the build itself, which the REST side bounds by timeout_seconds.
             timeout=float(timeout_seconds) + 30.0,
+        )
+
+    # Annotated by hand: send_xar reaches N5 Cloud, the one tool here that does (an open world), and a link is
+    # single use, so a repeat is not idempotent. It writes nothing in the app.
+    @tool(annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def send_xar(app_root: str, upload_url: str, xar_path: str | None = None) -> dict[str, Any]:
+        """Send the app's built XAR to N5 Cloud, to deploy it with the N5 Cloud connector (RUMI-711).
+
+        First build the app (`mvn -B package -DskipTests` in app_root), then get a one-time upload link from
+        the N5 Cloud connector's `begin_xar_upload(cloudAccountId)`, and pass its `upload_url` here unchanged.
+        The XAR is streamed over https with its SHA-256; nothing passes through the model. Returns N5 Cloud's
+        reply unchanged: `xar` (the digest to deploy with), `system`, `version`, `size_bytes`.
+
+        The link is single use and expires 15 minutes after begin_xar_upload: if it has expired or been used,
+        the error says so; get a new one. Without `xar_path`, sends the one XAR under the app's -system
+        module's target (give `xar_path`, absolute, when there are several).
+        """
+        # The link goes in the BODY, never the query string, so it stays out of URLs and logs. ASYNC, like
+        # compile_app: an upload can take a while, and a sync tool would hold FastMCP's event loop.
+        return await asyncio.to_thread(
+            rest.post,
+            "/v1/xar-uploads",
+            params={"app_root": app_root},
+            json={"upload_url": upload_url, "xar_path": xar_path},
+            timeout=1860.0,
         )
 
     @tool()

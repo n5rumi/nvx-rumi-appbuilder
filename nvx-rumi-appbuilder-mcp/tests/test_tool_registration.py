@@ -103,6 +103,7 @@ EXPECTED_TOOLS: set[str] = {
     "next_factory_id",
     # Compile (RUMI-416)
     "compile_app",
+    "send_xar",
     # Instrumentation (RUMI-415) — reports on the surface, is not part of it
     "tool_usage_report",
 }
