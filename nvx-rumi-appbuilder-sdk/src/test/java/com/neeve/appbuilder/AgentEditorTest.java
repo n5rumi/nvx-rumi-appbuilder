@@ -250,4 +250,20 @@ public class AgentEditorTest {
         assertFalse("the moved prompt was not changed", Files.readString(dir.resolve("assistant/system_prompt.md"),
                                                                           StandardCharsets.UTF_8).contains("Edited."));
     }
+
+    @Test
+    public void aMultiWordAgentsFolderIsTheOneItsConnectorReads() throws Exception {
+        // review of #78: the folder is {{ServiceTokenName}}, the kebab-case name, which agentResource derives too
+        TestAppFactory.addAgent(app, "orderHelper");
+        final Path dir = agentResources("order-helper");
+        assertTrue(Files.isRegularFile(dir.resolve("order-helper/agent_process.py")));
+        assertEquals(ServiceBuilder.ServiceType.AGENT, AppIntrospector.resolveServiceType(app, "orderHelper"));
+        AgentEditor.updateAgentConfig(app, "orderHelper", null, null, null, null, "Helps with orders.\n", false);
+        assertEquals("Helps with orders.\n", Files.readString(dir.resolve("order-helper/system_prompt.md"), StandardCharsets.UTF_8));
+        final Path connector;
+        try (java.util.stream.Stream<Path> files = Files.walk(AppIntrospector.resolveServiceModuleDir(app, "orderHelper"))) {
+            connector = files.filter(f -> f.getFileName().toString().equals("AgentConnector.java")).findFirst().get();
+        }
+        assertTrue(Files.readString(connector, StandardCharsets.UTF_8).contains("\"/agent/order-helper/\""));
+    }
 }
