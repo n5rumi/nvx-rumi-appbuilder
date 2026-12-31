@@ -189,4 +189,81 @@ public class AgentEditorTest {
             assertTrue("'" + refusal.getMessage() + "' should contain '" + expected + "'", refusal.getMessage().contains(expected));
         }
     }
+
+    private Path agentResources(final String agent) throws Exception {
+        return AppIntrospector.resolveServiceModuleDir(app, agent).resolve("src/main/resources/agent");
+    }
+
+    @Test
+    public void eachAgentKeepsItsScriptAndPromptUnderItsOwnName() throws Exception {
+        // RUMI-671: agents' jars can share one classloader (in-process, tests), where a shared path gave every agent the
+        // first jar's prompt.
+        for (String agent : new String[] {"assistant", "researcher"}) {
+            final Path dir = agentResources(agent);
+            assertTrue(agent, Files.isRegularFile(dir.resolve(agent).resolve("agent_process.py")));
+            assertTrue(agent, Files.isRegularFile(dir.resolve(agent).resolve("system_prompt.md")));
+            assertFalse(agent + " still ships the shared path", Files.exists(dir.resolve("agent_process.py")));
+            assertFalse(agent + " still ships the shared path", Files.exists(dir.resolve("system_prompt.md")));
+            final Path connector;
+            try (java.util.stream.Stream<Path> files = Files.walk(AppIntrospector.resolveServiceModuleDir(app, agent))) {
+                connector = files.filter(f -> f.getFileName().toString().equals("AgentConnector.java")).findFirst().get();
+            }
+            assertTrue("the connector reads its own agent's resources",
+                       Files.readString(connector, StandardCharsets.UTF_8).contains("\"/agent/" + agent + "/\""));
+        }
+        AgentEditor.updateAgentConfig(app, "assistant", null, null, null, null, "You assist.\n", false);
+        assertEquals("You assist.\n", Files.readString(agentResources("assistant").resolve("assistant/system_prompt.md"),
+                                                         StandardCharsets.UTF_8));
+        assertFalse("the other agent's prompt is its own",
+                    "You assist.\n".equals(AgentEditor.getAgentConfig(app, "researcher").getSystemPrompt()));
+    }
+
+    @Test
+    public void anAgentGeneratedBefore1038KeepsItsSharedPaths() throws Exception {
+        // Its own connector still reads agent/<file>, so the editor and the type check must find it there.
+        final Path dir = agentResources("assistant");
+        Files.move(dir.resolve("assistant/agent_process.py"), dir.resolve("agent_process.py"));
+        Files.move(dir.resolve("assistant/system_prompt.md"), dir.resolve("system_prompt.md"));
+        Files.delete(dir.resolve("assistant"));
+        assertEquals(ServiceBuilder.ServiceType.AGENT, AppIntrospector.resolveServiceType(app, "assistant"));
+        AgentEditor.updateAgentConfig(app, "assistant", null, null, null, null, "Old layout.\n", false);
+        assertEquals("Old layout.\n", Files.readString(dir.resolve("system_prompt.md"), StandardCharsets.UTF_8));
+        assertEquals("Old layout.\n", AgentEditor.getAgentConfig(app, "assistant").getSystemPrompt());
+        assertFalse("no new-layout copy is made beside it", Files.exists(dir.resolve("assistant")));
+    }
+
+    @Test
+    public void aHalfMovedAgentIsEditedWhereItsConnectorReads() throws Exception {
+        // Review of #78: the layout follows the script, never each file on its own. Script still at the old path, prompt
+        // moved: the old connector reads agent/system_prompt.md, so that is the file meant; it is missing, and the
+        // read says so rather than editing a prompt the agent would never load.
+        final Path dir = agentResources("assistant");
+        Files.move(dir.resolve("assistant/agent_process.py"), dir.resolve("agent_process.py"));
+        assertEquals(ServiceBuilder.ServiceType.AGENT, AppIntrospector.resolveServiceType(app, "assistant"));
+        try {
+            AgentEditor.updateAgentConfig(app, "assistant", null, null, null, null, "Edited.\n", false);
+            fail("edited the moved prompt, which the agent's connector does not read");
+        }
+        catch (java.nio.file.NoSuchFileException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().endsWith("agent/system_prompt.md"));
+        }
+        assertFalse("the moved prompt was not changed", Files.readString(dir.resolve("assistant/system_prompt.md"),
+                                                                          StandardCharsets.UTF_8).contains("Edited."));
+    }
+
+    @Test
+    public void aMultiWordAgentsFolderIsTheOneItsConnectorReads() throws Exception {
+        // review of #78: the folder is {{ServiceTokenName}}, the kebab-case name, which agentResource derives too
+        TestAppFactory.addAgent(app, "orderHelper");
+        final Path dir = agentResources("order-helper");
+        assertTrue(Files.isRegularFile(dir.resolve("order-helper/agent_process.py")));
+        assertEquals(ServiceBuilder.ServiceType.AGENT, AppIntrospector.resolveServiceType(app, "orderHelper"));
+        AgentEditor.updateAgentConfig(app, "orderHelper", null, null, null, null, "Helps with orders.\n", false);
+        assertEquals("Helps with orders.\n", Files.readString(dir.resolve("order-helper/system_prompt.md"), StandardCharsets.UTF_8));
+        final Path connector;
+        try (java.util.stream.Stream<Path> files = Files.walk(AppIntrospector.resolveServiceModuleDir(app, "orderHelper"))) {
+            connector = files.filter(f -> f.getFileName().toString().equals("AgentConnector.java")).findFirst().get();
+        }
+        assertTrue(Files.readString(connector, StandardCharsets.UTF_8).contains("\"/agent/order-helper/\""));
+    }
 }

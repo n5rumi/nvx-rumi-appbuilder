@@ -51,14 +51,15 @@ import org.w3c.dom.NodeList;
  *     {@code <env>} entry, nested by the key's dots, and leaves the descriptor alone. A profile's own {@code <env>}
  *     still wins over it, as it does for every DDL variable.</li>
  * <li><b>purpose</b>: the {@code AGENT_PURPOSE} constant in the service's {@code Main.java}.</li>
- * <li><b>systemPrompt</b>: {@code src/main/resources/agent/system_prompt.md} in the service's module.</li>
+ * <li><b>systemPrompt</b>: {@code src/main/resources/agent/<agent>/system_prompt.md} in the service's module
+ *     ({@code agent/system_prompt.md} in an agent generated before 1.0.38, RUMI-671).</li>
  * </ul>
  * A value that would not work is refused with {@link IllegalArgumentException}, naming the rule, before anything is
  * written.
  */
 public final class AgentEditor {
-    /** The system prompt's file in an agent service's module. */
-    static final String SYSTEM_PROMPT_RESOURCE = "src/main/resources/agent/system_prompt.md";
+    /** The system prompt's file name, in the agent's own resources (AppIntrospector.agentResource). */
+    static final String SYSTEM_PROMPT_FILE = "system_prompt.md";
 
     static final int MAX_TURNS_LIMIT = 1000;
     static final int MAX_PURPOSE_CHARS = 500;
@@ -368,7 +369,8 @@ public final class AgentEditor {
             final String kebab = TokenUtils.toKebabCase(serviceName);
             final String appToken = AppIntrospector.loadAppParams(appRoot).getAppTokenName();
             return new Layout(kebab, ConfigFragmentEditor.resolveConfigPath(appRoot), AppIntrospector.resolveMainJavaFile(appRoot, serviceName),
-                              AppIntrospector.resolveServiceModuleDir(appRoot, serviceName).resolve(SYSTEM_PROMPT_RESOURCE),
+                              AppIntrospector.agentResource(AppIntrospector.resolveServiceModuleDir(appRoot, serviceName),
+                                                            serviceName, SYSTEM_PROMPT_FILE),
                               appToken + "-" + kebab + "-agent");
         }
 

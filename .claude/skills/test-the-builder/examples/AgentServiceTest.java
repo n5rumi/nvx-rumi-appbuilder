@@ -122,6 +122,15 @@ public class AgentServiceTest extends AbstractTest {
         assertTrue("the agent process runs with the configured settings: " + tail(transcript(ab, who)),
                    transcript(ab, who).replace("\\\"", "\"").contains(
                        "{\"RUMI_AGENT_ALLOWED_TOOLS\": \"Read,WebFetch,Bash(git status:*)\", \"RUMI_AGENT_MAX_TURNS\": \"7\", \"RUMI_AGENT_MODEL\": \"claude-haiku-5-5\"}"));
+        // RUMI-671: both agents run in this one JVM, so their jars share a classloader. Each must still start with its
+        // OWN system prompt; at a shared resource path, the first jar on the classpath gave both agents the same one.
+        assertTrue("the assistant runs with its own system prompt: " + tail(transcript(ab, who)),
+                   transcript(ab, who).contains("prompt: Gate prompt for the assistant."));
+        final String whoPeer = UUID.randomUUID().toString();
+        a.injectMessage(request("assistant", whoPeer, "wp1", "ask:researcher:whoami:"));
+        waitFor("the researcher answered whoami", () -> turnEnded(ab, whoPeer, 1), 20_000);
+        assertTrue("the researcher runs with its own system prompt: " + tail(transcript(ab, whoPeer)),
+                   transcript(ab, whoPeer).contains("prompt: Gate prompt for the researcher."));
 
         // RUMI-559: the agent process dies mid-turn. The connector replaces it, and the service re-drives the turn on the
         // new process, which continues it: the turn ends normally, its prompt recorded once.
