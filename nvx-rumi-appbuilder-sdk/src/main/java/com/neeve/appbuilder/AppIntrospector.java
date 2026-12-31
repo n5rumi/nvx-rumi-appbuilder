@@ -252,8 +252,22 @@ public final class AppIntrospector {
      * @throws IllegalArgumentException if the service module directory does
      *         not exist.
      */
+    /** Where an agent service's script and prompt are in its module: under the agent's own name since RUMI-671. */
+    static final String AGENT_RESOURCES_DIR = "src/main/resources/agent";
     /** The agent process script an agent service ships (RUMI-557); its presence marks the agent type. */
-    static final String AGENT_PROCESS_RESOURCE = "src/main/resources/agent/agent_process.py";
+    static final String AGENT_PROCESS_SCRIPT = "agent_process.py";
+
+    /**
+     * One of an agent's own resources ({@code agent_process.py}, {@code system_prompt.md}) in its module:
+     * {@code agent/<agent>/<file>} (RUMI-671), or {@code agent/<file>} in an agent generated before 1.0.38, whose own
+     * connector still reads it there. The new place when neither exists.
+     */
+    static Path agentResource(final Path moduleDir, final String serviceName, final String file) {
+        final Path dir = moduleDir.resolve(AGENT_RESOURCES_DIR);
+        final Path own = dir.resolve(TokenUtils.toKebabCase(serviceName)).resolve(file);
+        final Path shared = dir.resolve(file);
+        return !Files.exists(own) && Files.exists(shared) ? shared : own;
+    }
     /** RUMI-644: where a credential service keeps its connector catalog, {@code <dir>/<service>/connectors.json}. */
     static final String CREDENTIAL_CATALOG_DIR = "src/main/resources/credentials";
 
@@ -269,7 +283,7 @@ public final class AppIntrospector {
             type = ServiceBuilder.ServiceType.WEBSERVICE;
         }
         // Before the processor check: an agent service also has a state model.
-        else if (Files.exists(moduleDir.resolve(AGENT_PROCESS_RESOURCE))) {
+        else if (Files.exists(agentResource(moduleDir, serviceName, AGENT_PROCESS_SCRIPT))) {
             type = ServiceBuilder.ServiceType.AGENT;
         }
         // RUMI-644: before the processor check too; a credential service is recognised by its connector catalog

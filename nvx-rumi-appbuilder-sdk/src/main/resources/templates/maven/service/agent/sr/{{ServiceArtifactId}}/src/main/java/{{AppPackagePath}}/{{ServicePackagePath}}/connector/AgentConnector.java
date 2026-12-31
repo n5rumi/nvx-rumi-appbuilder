@@ -700,6 +700,13 @@ public class AgentConnector implements Connector {
     }
 
     /**
+     * Where this agent's script and prompt are in its jar: under the agent's own name, because several agents' jars
+     * can share one classloader (the in-process runner, the tests), where a shared path gives every agent the first
+     * jar's prompt (RUMI-671).
+     */
+    private static final String AGENT_RESOURCES = "/agent/{{ServiceTokenName}}/";
+
+    /**
      * The agent process script and its system prompt ship in this service's jar; both are written to the
      * workspace on every open, so the deployed jar is always what runs.
      */
@@ -711,12 +718,12 @@ public class AgentConnector implements Connector {
     }
 
     private static void extract(final String name, final Path target, final boolean required) throws IOException {
-        try (InputStream in = AgentConnector.class.getResourceAsStream("/agent/" + name)) {
+        try (InputStream in = AgentConnector.class.getResourceAsStream(AGENT_RESOURCES + name)) {
             if (in != null) {
                 Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
             }
             else if (required) {
-                throw new IOException("agent/" + name + " is missing from this service's jar");
+                throw new IOException(AGENT_RESOURCES.substring(1) + name + " is missing from this service's jar");
             }
         }
     }

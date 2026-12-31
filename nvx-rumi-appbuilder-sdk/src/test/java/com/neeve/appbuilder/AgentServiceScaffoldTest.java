@@ -141,7 +141,7 @@ public class AgentServiceScaffoldTest {
         assertTrue("the connector checks the host for the same SDK version requirements.txt pins",
                    connector.contains("AGENT_SDK_VERSION = \"" + pin.group(1) + "\""));
         assertTrue(requirements.contains("mcp>=1.10,<2"));
-        assertTrue(Files.isRegularFile(app.resolve("test-demo-assistant/src/main/resources/agent/agent_process.py")));
+        assertTrue(Files.isRegularFile(app.resolve("test-demo-assistant/src/main/resources/agent/assistant/agent_process.py")));
     }
 
     @Test
