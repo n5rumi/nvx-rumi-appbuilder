@@ -634,6 +634,20 @@ public final class RequestReplyEditor {
         // handlers that already pass their reply to RequestReply (the ones an earlier enable generated): no warning for them
         List<String> wired = new ArrayList<>();
         List<String> methods = new ArrayList<>();
+        // RUMI-715: the reply types the requester's OTHER targets answer with. A handler that already passes a reply to
+        // RequestReply was "written for another target" only if one of them replies with its type; read from the
+        // generated comment alone, a handler whose comment was lost (every app of 1.0.36 and 1.0.37) was always one.
+        final java.util.Set<String> otherReplies = new java.util.HashSet<>();
+        for (RequestReplyTargetDef other : listRequestReplyTargets(appRoot, plan.requesterKebab)) {
+            if (!other.getTarget().equals(plan.targetKebab)) {
+                for (String operation : other.getOperations()) {
+                    final int arrow = operation.lastIndexOf(" -> ");
+                    if (arrow >= 0) {
+                        otherReplies.add(operation.substring(arrow + 4).trim());
+                    }
+                }
+            }
+        }
         for (HandlerDef handler : HandlerIntrospector.listHandlers(appRoot, plan.requesterKebab, true)) {
             String type = handler.getMessageType();
             if (type != null) {
@@ -644,8 +658,9 @@ public final class RequestReplyEditor {
                 // review of #72); the target the generated handler names is in its comment, so that is read from the whole body
                 String code = withoutComments(body);
                 boolean calls = code.contains("RequestReply.of(") && code.contains(".onReply(");
-                // generated for THIS target by an earlier enable: nothing to say on a re-run
-                if (calls && body.contains("sent to " + plan.targetKebab + ":")) {
+                // generated for THIS target by an earlier enable, or no other target replies with this type: nothing to
+                // say on a re-run
+                if (calls && (body.contains("sent to " + plan.targetKebab + ":") || !otherReplies.contains(simpleName(type)))) {
                     wired.add(fqn == null ? type : fqn);
                 }
                 else if (calls) {
