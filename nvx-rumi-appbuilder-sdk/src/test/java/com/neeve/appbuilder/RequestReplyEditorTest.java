@@ -309,6 +309,17 @@ public class RequestReplyEditorTest {
     }
 
     @Test
+    public void aHandlerWhoseCommentNamesAnotherTargetIsReportedEvenWhenThatTargetCannotBeRead() throws Exception {
+        // Review of #79: the comment is believed; the other targets' api.xml is only for handlers that lost it.
+        enable();
+        TestAppFactory.addProcessor(appRoot, "archive");
+        ApiOperationEditor.addOperation(appRoot, "archive", "findOrder", "LookupOrder", "OrderFound", false);
+        Files.delete(AppIntrospector.resolveApiXmlFile(appRoot, TARGET));
+        ChangeSet cs = RequestReplyEditor.enableRequestReplyWith(appRoot, REQUESTER, "archive", false);
+        assertTrue(cs.getReason(), cs.getReason().contains("handler for OrderFound, written for another target, now also receives archive"));
+    }
+
+    @Test
     public void aSecondTargetSharingAReplyTypeIsToldToCallOnReply() throws Exception {
         enable();
         TestAppFactory.addProcessor(appRoot, "archive");

@@ -262,7 +262,15 @@ public final class JavaSourceEditor {
             return ChangeSet.noop("handler '" + methodName + "' already has this body");
         }
 
-        String rendered = source.substring(0, open + 1) + newBody + source.substring(close);
+        // A body whose last line is a line comment would comment out the method's closing brace: it goes on a line of
+        // its own, indented as the line it was on (review of #79). Otherwise the text is spliced as given.
+        String closing = source.substring(close);
+        if (!parsesAs("{" + newBody + "}")) {
+            int lineStart = source.lastIndexOf('\n', close) + 1;
+            String before = source.substring(lineStart, close);
+            closing = "\n" + before.substring(0, before.length() - before.stripLeading().length()) + closing;
+        }
+        String rendered = source.substring(0, open + 1) + newBody + closing;
         ChangeSet.Builder cs = ChangeSet.builder().addModified(mainJava);
         if (dryRun) {
             return cs.applied(false).build();
@@ -572,9 +580,13 @@ public final class JavaSourceEditor {
     }
 
     private static boolean parsesAsBlock(final String body) {
+        return parsesAs("{" + body + "\n}");
+    }
+
+    private static boolean parsesAs(final String block) {
         boolean parses = true;
         try {
-            StaticJavaParser.parseBlock("{" + body + "\n}");
+            StaticJavaParser.parseBlock(block);
         } catch (Exception e) {
             parses = false;
         }
@@ -592,17 +604,27 @@ public final class JavaSourceEditor {
         }
         final int lineStart = rendered.lastIndexOf('\n', at) + 1;
         final int lineEnd = rendered.indexOf('\n', at);
-        final String indent = rendered.substring(lineStart, at);
-        final StringBuilder text = new StringBuilder();
+        final String prefix = rendered.substring(lineStart, at);
+        // Normally the placeholder is alone on its line. If the printer ever puts code before it (a one-line method),
+        // that code stays where it is and the body goes on lines of its own under it (review of #79).
+        final boolean alone = prefix.isBlank();
+        final String lineIndent = prefix.substring(0, prefix.length() - prefix.stripLeading().length());
+        final String indent = alone ? prefix : lineIndent + "    ";
+        final StringBuilder text = new StringBuilder(alone ? "" : prefix.stripTrailing() + "\n");
+        boolean first = true;
         for (String line : body.strip().split("\\R", -1)) {
-            if (text.length() > 0) {
+            if (!first) {
                 text.append('\n');
             }
             if (!line.isBlank()) {
                 text.append(indent).append(line);
             }
+            first = false;
         }
-        return rendered.substring(0, lineStart) + text + (lineEnd < 0 ? "" : rendered.substring(lineEnd));
+        final int after = at + placeholder.length() + "();".length();
+        final String rest = alone ? (lineEnd < 0 ? "" : rendered.substring(lineEnd))
+                                  : "\n" + lineIndent + rendered.substring(after).stripLeading();
+        return rendered.substring(0, lineStart) + text + rest;
     }
 
     /**

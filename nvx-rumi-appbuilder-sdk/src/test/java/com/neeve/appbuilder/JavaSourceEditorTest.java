@@ -118,7 +118,21 @@ public class JavaSourceEditorTest {
         JavaSourceEditor.addHandler(appRoot, "feeder", "onTick", "Tick", "int x = 1; // set x", false);
         assertTrue(readMain("feeder"), readMain("feeder").contains("int x = 1; // set x"));
         assertTrue(JavaSourceEditor.updateHandler(appRoot, "feeder", "onTick", "int y = 2; // set y", false).isApplied());
-        assertTrue(readMain("feeder"), readMain("feeder").contains("int y = 2; // set y"));
+        // review of #79: the method's closing brace must not end up inside the comment; the file still parses
+        List<HandlerDef> handlers = HandlerIntrospector.listHandlers(appRoot, "feeder", true);
+        assertEquals(1, handlers.size());
+        assertTrue(handlers.get(0).getBody(), handlers.get(0).getBody().contains("int y = 2; // set y"));
+        assertTrue(readMain("feeder"), readMain("feeder").contains("int y = 2; // set y\n"));
+    }
+
+    @Test
+    public void spliceBodyKeepsCodeBeforeThePlaceholderOutOfTheBody() {
+        // review of #79: if the printer ever put code before the placeholder, it must not be copied onto every line
+        String rendered = "class Main {\n    void m() { __P(); }\n}\n";
+        String out = JavaSourceEditor.spliceBody(rendered, "__P", "int a = 1;\nint b = 2;");
+        assertEquals("class Main {\n    void m() {\n        int a = 1;\n        int b = 2;\n    }\n}\n", out);
+        assertEquals("    int a = 1;\n    int b = 2;",
+                     JavaSourceEditor.spliceBody("    __P();", "__P", "int a = 1;\nint b = 2;"));
     }
 
     @Test

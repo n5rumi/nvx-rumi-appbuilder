@@ -629,6 +629,9 @@ public final class RequestReplyEditor {
      * Main already handles that exact type, and named {@code on<Reply>} or, if a method already has that name,
      * {@code on<Reply>From<Target>}. Worked out before anything is written; refused if neither name is free.
      */
+    /** The target a generated reply handler's comment names (RequestReplyEditor writes "... sent to <target>: ..."). */
+    private static final java.util.regex.Pattern SENT_TO = java.util.regex.Pattern.compile("sent to ([a-z0-9][a-z0-9-]*):");
+
     private static void planHandlers(Path appRoot, Plan plan) throws IOException {
         List<String> handled = new ArrayList<>();
         // handlers that already pass their reply to RequestReply (the ones an earlier enable generated): no warning for them
@@ -658,9 +661,15 @@ public final class RequestReplyEditor {
                 // review of #72); the target the generated handler names is in its comment, so that is read from the whole body
                 String code = withoutComments(body);
                 boolean calls = code.contains("RequestReply.of(") && code.contains(".onReply(");
-                // generated for THIS target by an earlier enable, or no other target replies with this type: nothing to
-                // say on a re-run
-                if (calls && (body.contains("sent to " + plan.targetKebab + ":") || !otherReplies.contains(simpleName(type)))) {
+                // Whom it was generated for: its comment names the target ("sent to <target>:"). A handler whose
+                // comment was lost (1.0.36, 1.0.37) is another target's only if one of them replies with its type;
+                // a comment naming another target is believed even when that target's api.xml cannot be read
+                // (review of #79).
+                java.util.regex.Matcher named = SENT_TO.matcher(body);
+                String namedTarget = named.find() ? named.group(1) : null;
+                boolean forThisTarget = namedTarget != null ? namedTarget.equals(plan.targetKebab)
+                                                            : !otherReplies.contains(simpleName(type));
+                if (calls && forThisTarget) {
                     wired.add(fqn == null ? type : fqn);
                 }
                 else if (calls) {
