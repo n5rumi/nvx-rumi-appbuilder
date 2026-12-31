@@ -154,12 +154,12 @@ public class XarSenderTest {
         return bytes;
     }
 
-    private IllegalStateException refused() throws Exception {
-        IllegalStateException refusal = null;
+    private RuntimeException refused() throws Exception {
+        RuntimeException refusal = null;
         try {
             new XarSender(client).send(app, null, link());
             fail("the upload was not refused");
-        } catch (IllegalStateException expected) {
+        } catch (IllegalStateException | XarSender.UploadFailedException expected) {
             refusal = expected;
         }
         assertFalse("the message carries the link: " + refusal.getMessage(), refusal.getMessage().contains(TOKEN));
@@ -186,7 +186,10 @@ public class XarSenderTest {
         buildXar("demo-system-1.0.0.xar");
         status = 410;
         reply = "{\"error\":\"UploadLinkExpired\",\"message\":\"The upload link expired or was already used\"}";
-        String message = refused().getMessage();
+        RuntimeException refusal = refused();
+        assertTrue("a refusal is its own type, so REST maps it to 422 whatever it says",
+                   refusal instanceof XarSender.UploadFailedException);
+        String message = refusal.getMessage();
         assertTrue(message, message.contains("HTTP 410, UploadLinkExpired"));
         assertTrue(message, message.contains("begin_xar_upload"));
     }
@@ -198,6 +201,48 @@ public class XarSenderTest {
         reply = "{\"error\":\"InvalidRequest\",\"message\":\"no config.xml in " + link() + "\"}";
         String message = refused().getMessage();
         assertTrue(message, message.contains("InvalidRequest: no config.xml in <upload link>"));
+    }
+
+    @Test
+    public void theTokenAndThePathAreTakenOutToo() throws Exception {
+        // Review of #76: replacing only the whole link let a message naming the bare token through.
+        buildXar("demo-system-1.0.0.xar");
+        status = 400;
+        reply = "{\"error\":\"InvalidRequest\",\"message\":\"token " + TOKEN + " at /api/v1/xar-uploads/" + TOKEN
+                + " is not valid\"}";
+        String message = refused().getMessage();
+        assertTrue(message, message.contains("token <upload link> at <upload link> is not valid"));
+    }
+
+    @Test
+    public void anyTwoHundredIsASuccessEvenWithNoReply() throws Exception {
+        // Review of #76: a 202 or 204 means N5 Cloud kept the file and the link is used; "refused" would send the
+        // caller round begin_xar_upload for nothing.
+        buildXar("demo-system-1.0.0.xar");
+        status = 202;
+        reply = "";
+        Map<String, Object> result = new XarSender(client).send(app, null, link());
+        assertEquals(202, result.get("status"));
+        assertTrue(String.valueOf(result.get("note")), String.valueOf(result.get("note")).contains("Do not send it again"));
+    }
+
+    @Test
+    public void aXarOutsideTheAppIsRefused() throws Exception {
+        // Review of #76: the file goes wherever the link points, so only this app's XARs may be named.
+        Path outside = tmp.newFolder("elsewhere").toPath().resolve("other-system-1.0.0.xar");
+        Files.write(outside, new byte[] {1, 2, 3});
+        Path link = target.resolve("linked.xar");
+        Files.createSymbolicLink(link, outside);
+        for (Path path : new Path[] {outside, link, target.resolve("..").resolve("..").resolve("..").resolve("elsewhere")
+                                                      .resolve("other-system-1.0.0.xar")}) {
+            try {
+                new XarSender(client).send(app, path.toString(), link());
+                fail("sent " + path);
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("inside the app"));
+            }
+        }
+        assertNull("nothing was sent", method);
     }
 
     @Test
@@ -220,7 +265,7 @@ public class XarSenderTest {
         try {
             new XarSender(client).send(app, null, "https://127.0.0.1:" + closed + "/api/v1/xar-uploads/" + TOKEN);
             fail("an unreachable host was not reported");
-        } catch (IllegalStateException expected) {
+        } catch (XarSender.UploadFailedException expected) {
             assertTrue(expected.getMessage(), expected.getMessage().contains("127.0.0.1"));
             assertFalse(expected.getMessage(), expected.getMessage().contains(TOKEN));
             assertNull("a cause could carry the link", expected.getCause());
@@ -280,7 +325,7 @@ public class XarSenderTest {
         try {
             new XarSender().send(app, null, link());
             fail("an untrusted certificate was accepted");
-        } catch (IllegalStateException expected) {
+        } catch (XarSender.UploadFailedException expected) {
             assertTrue(expected.getMessage(), expected.getMessage().contains("SSLHandshakeException"));
         }
     }

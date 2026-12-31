@@ -830,20 +830,27 @@ nothing; deploying stays N5 Cloud's.
 - ⚠️ **The link IS the credential.** It travels in the request BODY, never a query string, so it stays out of URLs and
   access logs. It is never logged, returned, or put in an exception: a failure names only the link's HOST, a network
   failure only the exception's type (its message can carry the URI) and no cause, and N5 Cloud's own message has
-  the link replaced with `<upload link>` in case one ever carried it.
+  the link, its path and its last segment (the token, when 8+ characters) replaced with `<upload link>` in case one
+  ever carried any of them (`withoutLink`; review of #76: replacing only the whole link let a bare token through).
 - **https only, no user info, no redirect followed** (`Redirect.NEVER`), so the file cannot go anywhere but the host
   the link names. No `Authorization` header. `X-Content-SHA256` (lowercase hex) is always sent; N5 Cloud refuses a
   mismatch. The body is streamed from disk (`BodyPublishers.ofFile`).
 - **Which XAR:** without `xar_path`, the one `*.xar` under `<SystemArtifactId>/target`; none is refused with "run
-  `mvn -B package -DskipTests`", several with their names and "pass xar_path". `xar_path` must be absolute.
-- **Refusals are a 422** (`IllegalStateException`) giving N5 Cloud's status, code and message and the next step:
+  `mvn -B package -DskipTests`", several with their names and "pass xar_path". `xar_path` must be absolute and, after symlinks, inside the app: the
+  file goes wherever the link points, so a prompt-injected caller must not be able to send another project's XAR.
+- **Any 2xx is a success**, never a refusal: N5 Cloud kept the file and the link is used. A 2xx with no JSON reply
+  returns `status` and a `note` saying not to send again with that link.
+- ⚠️ **Refusals are a 422 `UploadFailed`** through their own type, `XarSender.UploadFailedException`, mapped before
+  the `IllegalStateException` heuristic: that reads message TEXT, so N5 Cloud saying "conflict" or "already exists"
+  turned it into a 409 (review of #76). It gives N5 Cloud's status, code and message and the next step:
   `UploadLinkExpired` (410: expired or used, call `begin_xar_upload` again), `XarTooLarge` (413), `ChecksumMismatch`,
   `InvalidRequest` (400, N5 Cloud cannot read the XAR), `NotPermitted` (403).
 - ⚠️ **Gson reads JSON numbers as doubles** unless told otherwise: `size_bytes` would come back `12.0`. The reply is
   parsed with `ToNumberPolicy.LONG_OR_DOUBLE` so it is returned unchanged.
 - `XarSenderTest` runs against a real https server (a keystore made by `keytool` at test time); the package-private
   constructor takes only the test's `SSLContext`, so redirects and timeouts are the production client's. Mutation-
-  checked: redirects followed, checksum header dropped, redaction removed, numbers as doubles, http accepted.
+  checked: redirects followed, checksum header dropped, redaction removed (link, and token), numbers as doubles,
+  http accepted, only 200/201 as success, a XAR outside the app, the mapper's 422 branch.
   `verify-mcp-end-to-end.sh` checks that `upload_url` reaches REST under the name REST reads.
 
 ## The agent service type (RUMI-554)

@@ -42,6 +42,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -59,6 +60,18 @@ import javax.net.ssl.SSLContext;
  * redirect is followed, so the file cannot be sent anywhere but the host the link names.
  */
 public final class XarSender {
+
+    /**
+     * The upload did not happen: N5 Cloud refused it or could not be reached. Its own type, so the REST layer maps it
+     * to a 422 whatever N5 Cloud's message says (a message naming a "conflict" must not turn it into a 409).
+     */
+    public static final class UploadFailedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public UploadFailedException(final String message) {
+            super(message);
+        }
+    }
 
     /** The header N5 Cloud checks against the bytes it received. */
     static final String CHECKSUM_HEADER = "X-Content-SHA256";
@@ -91,13 +104,14 @@ public final class XarSender {
      * @param xarPath   the XAR to send, or null for the one the app's build wrote under its -system module's target
      * @param uploadUrl the link from N5 Cloud's {@code begin_xar_upload}
      * @throws IllegalArgumentException when the link is not an https link, or {@code xarPath} is not a XAR file
-     * @throws IllegalStateException    when there is no single built XAR to send, or N5 Cloud refused it or could not
-     *                                  be reached; the message says what to do next
+     * @throws IllegalStateException    when there is no single built XAR to send
+     * @throws UploadFailedException    when N5 Cloud refused the upload or could not be reached; the message says what
+     *                                  to do next
      */
     public Map<String, Object> send(final Path appRoot, final String xarPath, final String uploadUrl)
         throws IOException, InterruptedException {
         final URI link = requireHttpsLink(uploadUrl);
-        final Path xar = xarPath == null || xarPath.trim().isEmpty() ? builtXar(appRoot) : requireXarFile(xarPath);
+        final Path xar = xarPath == null || xarPath.trim().isEmpty() ? builtXar(appRoot) : requireXarFile(appRoot, xarPath);
         final String digest = sha256Hex(xar);
         final HttpRequest request = HttpRequest.newBuilder(link)
             .timeout(UPLOAD_TIMEOUT)
@@ -110,7 +124,7 @@ public final class XarSender {
             response = http.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (IOException e) {
             // The cause's message can carry the URI, so only its type is reported.
-            throw new IllegalStateException("Could not send the XAR to N5 Cloud at " + link.getHost() + " ("
+            throw new UploadFailedException("Could not send the XAR to N5 Cloud at " + link.getHost() + " ("
                                             + e.getClass().getSimpleName() + "). Try again; if the link has expired or "
                                             + "was used, call N5 Cloud's begin_xar_upload for a new one.");
         }
@@ -161,10 +175,15 @@ public final class XarSender {
         return xars.get(0);
     }
 
-    private static Path requireXarFile(final String xarPath) {
+    /** A XAR the caller names must be one of this app's: the file goes to any host the link names. */
+    static Path requireXarFile(final Path appRoot, final String xarPath) throws IOException {
         final Path xar = Paths.get(xarPath.trim());
         if (!xar.isAbsolute() || !Files.isRegularFile(xar) || !xar.getFileName().toString().endsWith(".xar")) {
             throw new IllegalArgumentException("xar_path must be the absolute path of a .xar file, was " + xarPath);
+        }
+        // Real paths, so neither a symlink nor ".." can name a file outside the app.
+        if (!xar.toRealPath().startsWith(appRoot.toRealPath())) {
+            throw new IllegalArgumentException("xar_path must be inside the app (" + appRoot + "), was " + xarPath);
         }
         return xar;
     }
@@ -199,22 +218,24 @@ public final class XarSender {
     private static Map<String, Object> replyOf(final HttpResponse<String> response, final URI link, final String uploadUrl) {
         final int status = response.statusCode();
         final Map<String, Object> body = parse(response.body());
-        if (status != 200 && status != 201) {
-            throw new IllegalStateException(refusal(status, body, link, uploadUrl));
+        if (status < 200 || status >= 300) {
+            throw new UploadFailedException(refusal(status, body, link, uploadUrl));
         }
+        // Any 2xx means N5 Cloud kept the file and the link is used, so it is reported as sent, never as refused.
+        final Map<String, Object> reply = body != null ? body : new LinkedHashMap<String, Object>();
         if (body == null) {
-            throw new IllegalStateException("N5 Cloud at " + link.getHost() + " accepted the XAR (HTTP " + status
-                                            + ") but its reply was not JSON");
+            reply.put("status", status);
+            reply.put("note", "N5 Cloud accepted the XAR but sent no reply describing it. Do not send it again with "
+                              + "this link: it is used. Look for the XAR in the cloud account.");
         }
-        return body;
+        return reply;
     }
 
     /** What to tell the caller for a refusal: N5 Cloud's code and message, and the next step. */
     static String refusal(final int status, final Map<String, Object> body, final URI link, final String uploadUrl) {
         final String code = body == null || body.get("error") == null ? "" : String.valueOf(body.get("error"));
-        // N5 Cloud's messages never carry the link; this keeps that true here even if one ever did.
         final String message = body == null || body.get("message") == null
-            ? "" : String.valueOf(body.get("message")).replace(uploadUrl.trim(), "<upload link>");
+            ? "" : withoutLink(String.valueOf(body.get("message")), link, uploadUrl);
         final String next;
         if ("UploadLinkExpired".equals(code)) {
             next = "The link expired or was already used. Call N5 Cloud's begin_xar_upload for a new link, then "
@@ -236,6 +257,31 @@ public final class XarSender {
         }
         return "N5 Cloud at " + link.getHost() + " refused the upload (HTTP " + status
                + (code.isEmpty() ? "" : ", " + code) + (message.isEmpty() ? "" : ": " + message) + "). " + next;
+    }
+
+    /**
+     * N5 Cloud's messages never carry the link; this keeps that true here even if one ever did, whole, as a path, or
+     * as the bare token (the link's last path segment), percent-encoded or not.
+     */
+    static String withoutLink(final String message, final URI link, final String uploadUrl) {
+        final List<String> parts = new ArrayList<>();
+        Collections.addAll(parts, uploadUrl.trim(), link.toString(), link.getRawPath(), link.getPath());
+        final String[] segments = link.getPath() == null ? new String[0] : link.getPath().split("/");
+        final String token = segments.length == 0 ? "" : segments[segments.length - 1];
+        // Only a token long enough to be a secret: a short segment ("x") would blank out ordinary words.
+        if (token.length() >= 8) {
+            parts.add(token);
+            parts.add(link.getRawPath().substring(link.getRawPath().lastIndexOf('/') + 1));
+        }
+        // Longest first, so a whole link is replaced before the token inside it.
+        parts.sort((a, b) -> Integer.compare(b == null ? 0 : b.length(), a == null ? 0 : a.length()));
+        String out = message;
+        for (String part : parts) {
+            if (part != null && part.length() > 1) {
+                out = out.replace(part, "<upload link>");
+            }
+        }
+        return out;
     }
 
     private static Map<String, Object> parse(final String text) {
