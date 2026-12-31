@@ -702,7 +702,7 @@ Verified over the wire, not read off the source:
 | — write, idempotent | 27 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
 | — destructive | 15 | `remove_`/`delete_`/`disable_` |
 | — write, NOT idempotent | 2 | `next_factory_id` (each call reserves a new id); `send_xar` (a single-use link) |
-| Resources | **3** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593), `rumi-dev://guide/request-reply` (RUMI-643) |
+| Resources | **4** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593), `rumi-dev://guide/request-reply` (RUMI-643), `rumi-dev://guide/credentials` (RUMI-713) |
 | Prompts | **0** | RUMI-524 |
 
 - **Annotations are derived from the tool NAME**, in `_annotations_for`, not
@@ -741,6 +741,15 @@ Verified over the wire, not read off the source:
   use (own engine, webservice client, `enable_request_reply_with`, calling an agent, `ask_engine`, `ask_peer`). The
   tools that start request-reply point to it. `test_request_reply_guide.py` fails if it names a tool that does not
   exist, or a generated method the snippets do not have; keep both true when either side changes.
+- **`rumi-dev://guide/credentials` (RUMI-713)** is the one source on the credential service for coding agents (Sutra's
+  SUT-437 points at it rather than keeping a copy). `add_credential_connector`, `enable_credentials` and
+  `set_agent_connections` point to it. `test_credentials_guide.py` reads `CREDENTIAL_OPERATIONS` and
+  `CREDENTIAL_MESSAGES` out of `ServiceBuilder.java` and the `Credentials.java` snippet, so a renamed operation, field
+  or method fails it; keep the guide's table in step.
+- ⚠️ **The generated README must not contradict a guide** (RUMI-712): it said handlers could not do request-reply
+  between services for two releases after `enable_request_reply_with` shipped, and Sutra reads the README. A test in
+  `test_request_reply_guide.py` now holds it to the guide. A new capability that changes what a service can do needs
+  a look at the README template too.
 - **Serve a browser page from a JAX-RS resource at `@Path("/")`**, leaving the
   scaffolded `HttpServer.java` byte-identical. The guide's own advice to add a
   static-content registration is worse: rewriting `HttpServer` is how the

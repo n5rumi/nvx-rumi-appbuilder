@@ -154,9 +154,12 @@ adding a registration to `HttpServer`; rewriting the file loses the wiring and
 usually reintroduces a `127.0.0.1` bind, which makes the app unreachable through
 a preview.
 
-Request-reply between two services' handlers is not available: a handler
-cannot block on another service. It is for REST endpoints, on the webservice's
-own threads.
+A service's handler can also ask another service and get the answer, but it
+never blocks: a webservice client is for REST code only. Enable request-reply
+with the other service (the Dev MCP's `enable_request_reply_with`), send the
+request from the handler, and the reply arrives in a handler of its own. Which
+kind of request-reply to use, and how replies are matched to requests: the Dev
+MCP's `rumi-dev://guide/request-reply`.
 
 ## Which Rumi jar has this class?
 

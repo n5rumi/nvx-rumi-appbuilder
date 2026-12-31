@@ -590,7 +590,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
 
     @tool()
     def add_credential_connector(app_root: str, connector: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
-        """Add (or replace, by id) an external API or MCP server the app's users connect to, so the credential service sources their credentials for it. The app needs a credential service first (add_service type=credential). connector: {"id": "crm", "name": "CRM", "kind": "rest" | "mcp", "url": "https://...", "auth": {"type": ...}}. auth.type: header (with "header", its name), bearer, basic, none, oauth_client_credentials ("tokenUrl", optional "scopes", "recipe": "q2" or "tokenStyle": "svs"), oauth_user ("authorizeUrl", "tokenUrl", optional "revokeUrl", "scopes", "clientIdEnv" and "clientSecretEnv" naming the settings that hold the OAuth app's own id and secret) or oauth_dcr (an MCP server that registers apps itself; kind mcp). Never put a secret in it: users enter theirs through the credential service's API. Then enable_credentials for each service that calls it."""
+        """Add (or replace, by id) an external API or MCP server the app's users connect to, so the credential service sources their credentials for it. The app needs a credential service first (add_service type=credential). connector: {"id": "crm", "name": "CRM", "kind": "rest" | "mcp", "url": "https://...", "auth": {"type": ...}}. auth.type: header (with "header", its name), bearer, basic, none, oauth_client_credentials ("tokenUrl", optional "scopes", "recipe": "q2" or "tokenStyle": "svs"), oauth_user ("authorizeUrl", "tokenUrl", optional "revokeUrl", "scopes", "clientIdEnv" and "clientSecretEnv" naming the settings that hold the OAuth app's own id and secret) or oauth_dcr (an MCP server that registers apps itself; kind mcp). Never put a secret in it: users enter theirs through the credential service's API. Then enable_credentials for each service that calls it. See rumi-dev://guide/credentials."""
         return rest.put(
             f"/v1/credential-connectors/{connector.get('id', '')}",
             params={"app_root": app_root, "dry_run": str(dry_run).lower()},
@@ -612,7 +612,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
 
     @tool()
     def set_agent_connections(app_root: str, agent: str, connections: dict[str, list[str]], dry_run: bool = False) -> dict[str, Any]:
-        """Set exactly which connectors of the credential service an agent's turns may use, and what with each: {"crm": ["GET"], "sybill": ["search_calls"]}. A REST connector lists HTTP methods (its turn gets a call_crm tool limited to them, on the connector's own URL); an MCP connector lists its tools, or ["*"] for all. Each turn gets the connections of the user it acts for (AgentRequest.userId); a user who has not connected one has no tool for it. An empty map allows none. Rebuild the agent to take effect."""
+        """Set exactly which connectors of the credential service an agent's turns may use, and what with each: {"crm": ["GET"], "sybill": ["search_calls"]}. A REST connector lists HTTP methods (its turn gets a call_crm tool limited to them, on the connector's own URL); an MCP connector lists its tools, or ["*"] for all. Each turn gets the connections of the user it acts for (AgentRequest.userId); a user who has not connected one has no tool for it. An empty map allows none. Rebuild the agent to take effect. See rumi-dev://guide/credentials."""
         return rest.put(
             f"/v1/services/{agent}/connections",
             params={"app_root": app_root, "dry_run": str(dry_run).lower()},
@@ -626,7 +626,7 @@ def build_server(base_url: str | None = None) -> FastMCP:
 
     @tool()
     def enable_credentials(app_root: str, service: str, connectors: list[str], dry_run: bool = False) -> dict[str, Any]:
-        """Make a service receive its users' credentials for these connectors, as the credential service publishes them. Writes <service>.credentials.Credentials (in memory only, never in state) and an onCredentialUpdate handler. In a handler, Credentials.get(userId, "crm") gives the user's connection (url and headers to send), or null until the credential service has published it (every 30 s, and at once on a change). Idempotent."""
+        """Make a service receive its users' credentials for these connectors, as the credential service publishes them. Writes <service>.credentials.Credentials (in memory only, never in state) and an onCredentialUpdate handler. In a handler, Credentials.get(userId, "crm") gives the user's connection (url and headers to send), or null until the credential service has published it (every 30 s, and at once on a change). See rumi-dev://guide/credentials. Idempotent."""
         return rest.post(
             f"/v1/services/{service}/credentials",
             params={"app_root": app_root, "dry_run": str(dry_run).lower()},
@@ -1338,6 +1338,116 @@ How to use it:
 
 The generated `RequestReply.java` and `<Target>Requests.java` (their javadoc is the contract), the generated app's
 `README.md` (worked examples of the webservice kinds), and an agent's generated `Main.java` for the engine tools.
+"""
+
+    # RUMI-713: the credential service (RUMI-644), the last area a coding agent had no guide for. Sutra kept its own
+    # copy (SUT-437), which could drift; this is the one source. A summary with pointers again; tests keep the tools,
+    # operations and generated methods it names real.
+    @mcp.resource(
+        "rumi-dev://guide/credentials",
+        name="credentials",
+        title="Credentials: connecting an app's users to external APIs and MCP servers",
+        mime_type="text/markdown",
+        description=(
+            "Read before an app calls an external API or MCP server with its users' own credentials, or lets an "
+            "agent's turns do so. The credential service, connectors and their auth types, how users enter "
+            "credentials, how services and agents use them, where secrets live, and what is not covered."
+        ),
+    )
+    def guide_credentials() -> str:
+        return """# Credentials: an app's users and external APIs
+
+An app whose users connect their own accounts (a CRM, a bank API, an MCP server) keeps each user's credentials in
+one **credential service**. It sources them (a key the user enters, or an OAuth sign-in), stores them, renews
+tokens, and publishes them to the services that use them. Users are identified by a `userId` (a long).
+
+## Set it up
+
+1. `add_service` with `type=credential`: one per app, state-replicated, one partition.
+2. `add_credential_connector` for each external API or MCP server: `id`, `name`, `kind` (`rest`: a base URL, or
+   `mcp`: an MCP server URL), `url`, and `auth`. `list_credential_connectors` reads them back;
+   `remove_credential_connector` is refused while a service uses its credentials.
+3. `enable_credentials(service, [connector, ...])` for each service that calls it, or `set_agent_connections` for an
+   agent (below).
+
+**Auth types:** `header`, `bearer`, `basic` and `none` (the user enters a key, token or user and password);
+`oauth_client_credentials` (the user enters a client id and secret; the service gets and renews tokens);
+`oauth_user` (the user signs in at the provider, authorization code with PKCE); `oauth_dcr` (an MCP server that
+registers apps itself, then as `oauth_user`).
+
+**Never put a secret in a connector.** Users enter theirs through the API below. An OAuth app's own client id and
+secret are NAMED in the connector (`clientIdEnv`, `clientSecretEnv`) and read from the credential service's settings
+or environment.
+
+## How users enter credentials
+
+The credential service's api.xml operations, with their messages in ROE. Every message carries `userId` and
+`connector`. Call them from the app's admin page REST code through the webservice's client (`add_service_client`),
+or from a service with `enable_request_reply_with`.
+
+| Operation | Request | Reply |
+|---|---|---|
+| `setCredential` | `CredentialSet` (`fieldsJson`: what the user entered) | `CredentialStatus` |
+| `deleteCredential` | `CredentialDelete` | `CredentialStatus` |
+| `getCredentialStatus` | `CredentialStatusRequest` (empty connector = all) | `CredentialStatusList` |
+| `startConnect` | `CredentialConnectStart` (`redirectUri`) | `CredentialConnectUrl` (`authorizeUrl`) |
+| `finishConnect` | `CredentialConnectFinish` (`code`, `oauthState`) | `CredentialStatus` |
+
+No reply carries a secret: a status says whether a credential is set, its auth type, when it expires, its scopes and
+the last error. An operation that calls the provider (a token exchange) answers from a later transaction.
+
+## How a service uses them
+
+`enable_credentials` joins the service to each connector's channel and writes `<service>.credentials.Credentials`
+and an `onCredentialUpdate` handler in Main. In a handler:
+
+```java
+final Credentials.Connection crm = Credentials.get(userId, "crm");
+if (crm != null) {
+    // call crm.url with crm.headers; send them only to that URL, never log them
+}
+```
+
+- **Soft state.** The credential service publishes every credential every 30 seconds, at once on a change, and as a
+  revocation on a delete or a failed renewal. Each copy has an age limit (three periods, never past the token's
+  expiry); `get` drops an aged-out one.
+- **`get` returns null** when the user has not connected, the credential was revoked or aged out, and also **just
+  after the service starts or fails over**, until the next publish (up to 30 seconds). Treat null as "not
+  connected yet", not as an error to retry in a loop.
+- The cache is **in memory only**, never in the service's state or transaction log.
+
+## Agents
+
+`set_agent_connections(agent, {"crm": ["GET"], "notes": ["search", "read"]})` says which connectors an agent's turns
+may use, and how: HTTP methods for a `rest` connector, tool names (or `["*"]`) for an `mcp` one. It also enables
+the credentials. Each turn gets the connections of the user it acts for (`userId` on the request), added by the
+agent's connector from the in-memory cache, so no Rumi message carries a secret. A `rest` connection becomes a
+`call_<connector>` tool limited to the allowed methods and to the connector's own URL; an `mcp` connection becomes
+an MCP server with the allowed tools. A user who has not connected has no tool for it. `get_agent_connections`
+reads it back. See `rumi-dev://guide/agents` for turns and `userId`.
+
+## Where secrets are
+
+- The credential service's store, transaction log and retained outbound messages: protect them with disk
+  encryption.
+- **The caller's outbound messages, for what a user enters**: `CredentialSet` is an ordinary request, so the
+  service that sends it may keep it until it is acknowledged. Send it from the admin page's webservice and protect
+  that disk the same way.
+- Never in a log line, an exception, a `toString`, a status reply, or the agent's messages.
+
+## What it does not cover
+
+- **The app's login, users, roles and admin page**: the app's own (`userId` is whatever the app uses). So is
+  carrying the user on the app's own messages.
+- **Encrypting stored credentials with an app key**: planned (RUMI-649).
+- **Event-sourced services cannot use credentials** (they log every inbound message); `enable_credentials` refuses
+  them.
+- **A blocking read in a handler:** there is none; `Credentials.get` reads the local cache.
+
+## Where the detail is
+
+The generated `Credentials.java` (its javadoc is the contract), the credential service's generated `Main.java` and
+`api.xml`, and `connectors.json` in the credential service's resources.
 """
 
     return mcp
