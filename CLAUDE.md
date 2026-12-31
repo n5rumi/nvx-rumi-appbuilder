@@ -697,11 +697,11 @@ Verified over the wire, not read off the source:
 
 | Primitive | Count | Notes |
 |---|---|---|
-| Tools | **77** | all 77 annotated |
+| Tools | **78** | all 78 annotated |
 | — read-only | 34 | `list_`/`get_`/`inspect_`/`validate_`/`describe_`, plus `tool_usage_report` |
 | — write, idempotent | 27 | `add_`/`apply_`/`create_`/`update_`/`set_`/`rename_`/`deprecate_`/`snap_`/`compile_`/`enable_` |
 | — destructive | 15 | `remove_`/`delete_`/`disable_` |
-| — write, NOT idempotent | 1 | `next_factory_id`, correctly: each call reserves a new id |
+| — write, NOT idempotent | 2 | `next_factory_id` (each call reserves a new id); `send_xar` (a single-use link) |
 | Resources | **3** | `rumi-dev://guide/web-tier`, `rumi-dev://guide/agents` (RUMI-593), `rumi-dev://guide/request-reply` (RUMI-643) |
 | Prompts | **0** | RUMI-524 |
 
@@ -712,8 +712,10 @@ Verified over the wire, not read off the source:
   prefix lists (`server.py` and that test) — neither can derive itself. A tool
   outside the convention gets the conservative answer (not read-only, not
   idempotent): a wrong `readOnlyHint` invites a client to freely call something
-  that writes to the user's app. `openWorldHint` is `False` throughout — every
-  tool acts on one app directory on this machine.
+  that writes to the user's app. `openWorldHint` is `False` for every derived
+  annotation: those tools act on one app directory on this machine. `send_xar`
+  (RUMI-711) is the one that reaches beyond it, annotated by hand and named in
+  `OPEN_WORLD_TOOLS`.
 - ⚠️ **Annotations, prompts and resources are different kinds of thing.** This is
   easy to get wrong. Annotations are **per-tool** metadata. Prompts and resources
   are **server-level primitives**, listed through `prompts/list` and
@@ -812,6 +814,44 @@ or `$RUMI_APPBUILDER_MVN`.
 - ⚠️ **`/v1/compile` runs Maven, and so runs the plugins of whatever pom.xml it is pointed at.** That is
   acceptable only because the REST service listens on loopback by default (RUMI-532, above). Do not widen
   the listener without access control in front of it.
+
+## Sending a built app to N5 Cloud (RUMI-711)
+
+`send_xar` (MCP) → `POST /v1/xar-uploads` (REST) → `XarSender` (SDK) PUTs an app's built XAR to a one-time N5 Cloud
+upload link, so an app built here with the Dev MCP can be deployed with the N5 Cloud connector: a XAR cannot pass
+through the model as a tool argument. The link comes from the N5 Cloud connector's `begin_xar_upload(cloudAccountId)`
+(SUT-489, n5-accounts-developer, N5 Accounts 1.0.99): 15 minutes, single use, an upload must START before it expires.
+N5 Cloud's reply (`xar` = `sha256:<hex>`, `system`, `version`, `size_bytes`) is returned unchanged.
+
+It is the one place App Builder talks to another system, which the scope above otherwise rules out. It is a
+transient call (the process rule): started and finished inside the request, owning nothing afterwards. It deploys
+nothing; deploying stays N5 Cloud's.
+
+- ⚠️ **The link IS the credential.** It travels in the request BODY, never a query string, so it stays out of URLs and
+  access logs. It is never logged, returned, or put in an exception: a failure names only the link's HOST, a network
+  failure only the exception's type (its message can carry the URI) and no cause, and N5 Cloud's own message has
+  the link, its path and its last segment (the token, when 8+ characters) replaced with `<upload link>` in case one
+  ever carried any of them (`withoutLink`; review of #76: replacing only the whole link let a bare token through).
+- **https only, no user info, no redirect followed** (`Redirect.NEVER`), so the file cannot go anywhere but the host
+  the link names. No `Authorization` header. `X-Content-SHA256` (lowercase hex) is always sent; N5 Cloud refuses a
+  mismatch. The body is streamed from disk (`BodyPublishers.ofFile`).
+- **Which XAR:** without `xar_path`, the one `*.xar` under `<SystemArtifactId>/target`; none is refused with "run
+  `mvn -B package -DskipTests`", several with their names and "pass xar_path". `xar_path` must be absolute and, after symlinks, inside the app: the
+  file goes wherever the link points, so a prompt-injected caller must not be able to send another project's XAR.
+- **Any 2xx is a success**, never a refusal: N5 Cloud kept the file and the link is used. A 2xx with no JSON reply
+  returns `status` and a `note` saying not to send again with that link.
+- ⚠️ **Refusals are a 422 `UploadFailed`** through their own type, `XarSender.UploadFailedException`, mapped before
+  the `IllegalStateException` heuristic: that reads message TEXT, so N5 Cloud saying "conflict" or "already exists"
+  turned it into a 409 (review of #76). It gives N5 Cloud's status, code and message and the next step:
+  `UploadLinkExpired` (410: expired or used, call `begin_xar_upload` again), `XarTooLarge` (413), `ChecksumMismatch`,
+  `InvalidRequest` (400, N5 Cloud cannot read the XAR), `NotPermitted` (403).
+- ⚠️ **Gson reads JSON numbers as doubles** unless told otherwise: `size_bytes` would come back `12.0`. The reply is
+  parsed with `ToNumberPolicy.LONG_OR_DOUBLE` so it is returned unchanged.
+- `XarSenderTest` runs against a real https server (a keystore made by `keytool` at test time); the package-private
+  constructor takes only the test's `SSLContext`, so redirects and timeouts are the production client's. Mutation-
+  checked: redirects followed, checksum header dropped, redaction removed (link, and token), numbers as doubles,
+  http accepted, only 200/201 as success, a XAR outside the app, the mapper's 422 branch.
+  `verify-mcp-end-to-end.sh` checks that `upload_url` reaches REST under the name REST reads.
 
 ## The agent service type (RUMI-554)
 

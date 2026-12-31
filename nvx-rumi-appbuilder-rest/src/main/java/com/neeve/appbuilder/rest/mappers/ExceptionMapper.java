@@ -21,6 +21,7 @@
  */
 package com.neeve.appbuilder.rest.mappers;
 
+import com.neeve.appbuilder.XarSender;
 import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonMappingException;
@@ -106,6 +107,10 @@ public class ExceptionMapper implements jakarta.ws.rs.ext.ExceptionMapper<Throwa
         }
         if (t instanceof FileAlreadyExistsException) {
             return new Mapping(409, "Conflict", messageOr(t, "Resource already exists"));
+        }
+        if (t instanceof XarSender.UploadFailedException) {
+            // RUMI-711: always 422, whatever N5 Cloud's message says; the heuristic below reads message text.
+            return new Mapping(422, "UploadFailed", messageOr(t, "The upload to N5 Cloud failed"));
         }
         if (t instanceof IllegalStateException) {
             // Conflict vs. unprocessable: the SDK uses IllegalStateException for both

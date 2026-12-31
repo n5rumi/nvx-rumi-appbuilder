@@ -54,6 +54,17 @@ public class ExceptionMapperTest {
     }
 
     @Test
+    public void aFailedUploadIs422WhateverN5CloudSaid() {
+        // RUMI-711, review of #76: N5 Cloud's message must not steer the status through the IllegalStateException
+        // heuristic ("conflict" or "already exists" made it a 409).
+        Response r = mapOf(new com.neeve.appbuilder.XarSender.UploadFailedException(
+            "N5 Cloud refused the upload (HTTP 409: upload conflict, already exists)."));
+        assertEquals(422, r.getStatus());
+        assertEquals("UploadFailed", body(r).getCode());
+        assertTrue(body(r).getDescription(), body(r).getDescription().contains("upload conflict"));
+    }
+
+    @Test
     public void anUnknownPropertyIs400AndNamesTheProperty() throws Exception {
         Throwable bind = null;
         try {

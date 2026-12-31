@@ -557,3 +557,16 @@ async def test_agent_config_tools_route_to_the_services_agent_resource(mcp) -> N
         "model": "claude-haiku-5-5", "maxTurns": 3, "allowedTools": ["Read"],
         "purpose": None, "systemPrompt": None,
     }
+
+
+@respx.mock
+async def test_send_xar_puts_the_link_in_the_body_never_the_url(mcp) -> None:
+    """RUMI-711: the upload link is a credential, so it must not appear in the URL (or an access log)."""
+    link = "https://cloud.example/api/v1/xar-uploads/opaque-secret"
+    reply = {"xar": "sha256:ab", "system": "demo", "version": "1.0.0", "size_bytes": 12}
+    route = respx.post(f"{BASE}/v1/xar-uploads").mock(return_value=httpx.Response(200, json=reply))
+    await _call(mcp, "send_xar", app_root="/ws/t", upload_url=link)
+    request = route.calls.last.request
+    assert "opaque-secret" not in str(request.url)
+    assert "app_root=/ws/t" in _query(request)
+    assert json.loads(request.content) == {"upload_url": link, "xar_path": None}
