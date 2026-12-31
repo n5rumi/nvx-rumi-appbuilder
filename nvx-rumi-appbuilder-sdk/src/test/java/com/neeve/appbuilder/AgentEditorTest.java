@@ -231,4 +231,23 @@ public class AgentEditorTest {
         assertEquals("Old layout.\n", AgentEditor.getAgentConfig(app, "assistant").getSystemPrompt());
         assertFalse("no new-layout copy is made beside it", Files.exists(dir.resolve("assistant")));
     }
+
+    @Test
+    public void aHalfMovedAgentIsEditedWhereItsConnectorReads() throws Exception {
+        // Review of #78: the layout follows the script, never each file on its own. Script still at the old path, prompt
+        // moved: the old connector reads agent/system_prompt.md, so that is the file meant; it is missing, and the
+        // read says so rather than editing a prompt the agent would never load.
+        final Path dir = agentResources("assistant");
+        Files.move(dir.resolve("assistant/agent_process.py"), dir.resolve("agent_process.py"));
+        assertEquals(ServiceBuilder.ServiceType.AGENT, AppIntrospector.resolveServiceType(app, "assistant"));
+        try {
+            AgentEditor.updateAgentConfig(app, "assistant", null, null, null, null, "Edited.\n", false);
+            fail("edited the moved prompt, which the agent's connector does not read");
+        }
+        catch (java.nio.file.NoSuchFileException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().endsWith("agent/system_prompt.md"));
+        }
+        assertFalse("the moved prompt was not changed", Files.readString(dir.resolve("assistant/system_prompt.md"),
+                                                                          StandardCharsets.UTF_8).contains("Edited."));
+    }
 }

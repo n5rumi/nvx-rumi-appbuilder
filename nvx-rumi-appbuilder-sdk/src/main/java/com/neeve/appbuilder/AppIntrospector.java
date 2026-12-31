@@ -221,6 +221,27 @@ public final class AppIntrospector {
                 .resolve("messages.xml");
     }
 
+    /** Where an agent service's script and prompt are in its module: under the agent's own name since RUMI-671. */
+    static final String AGENT_RESOURCES_DIR = "src/main/resources/agent";
+    /** The agent process script an agent service ships (RUMI-557); its presence marks the agent type. */
+    static final String AGENT_PROCESS_SCRIPT = "agent_process.py";
+    /** RUMI-644: where a credential service keeps its connector catalog, {@code <dir>/<service>/connectors.json}. */
+    static final String CREDENTIAL_CATALOG_DIR = "src/main/resources/credentials";
+
+    /**
+     * One of an agent's own resources ({@code agent_process.py}, {@code system_prompt.md}) in its module. The layout
+     * is chosen once, from where the script is, because the connector reads every file from one directory:
+     * {@code agent/<agent>/} (RUMI-671), or {@code agent/} for an agent generated before 1.0.38 whose script is still
+     * there (its connector reads it there). The new layout when there is no script yet. Choosing per file could edit
+     * a prompt the connector never reads, in an agent moved over by halves (review of #78).
+     */
+    static Path agentResource(final Path moduleDir, final String serviceName, final String file) {
+        final Path dir = moduleDir.resolve(AGENT_RESOURCES_DIR);
+        final Path own = dir.resolve(TokenUtils.toKebabCase(serviceName));
+        final boolean shared = !Files.exists(own.resolve(AGENT_PROCESS_SCRIPT)) && Files.exists(dir.resolve(AGENT_PROCESS_SCRIPT));
+        return (shared ? dir : own).resolve(file);
+    }
+
     /**
      * Infer a service's type from its on-disk structure.
      *
@@ -252,24 +273,6 @@ public final class AppIntrospector {
      * @throws IllegalArgumentException if the service module directory does
      *         not exist.
      */
-    /** Where an agent service's script and prompt are in its module: under the agent's own name since RUMI-671. */
-    static final String AGENT_RESOURCES_DIR = "src/main/resources/agent";
-    /** The agent process script an agent service ships (RUMI-557); its presence marks the agent type. */
-    static final String AGENT_PROCESS_SCRIPT = "agent_process.py";
-
-    /**
-     * One of an agent's own resources ({@code agent_process.py}, {@code system_prompt.md}) in its module:
-     * {@code agent/<agent>/<file>} (RUMI-671), or {@code agent/<file>} in an agent generated before 1.0.38, whose own
-     * connector still reads it there. The new place when neither exists.
-     */
-    static Path agentResource(final Path moduleDir, final String serviceName, final String file) {
-        final Path dir = moduleDir.resolve(AGENT_RESOURCES_DIR);
-        final Path own = dir.resolve(TokenUtils.toKebabCase(serviceName)).resolve(file);
-        final Path shared = dir.resolve(file);
-        return !Files.exists(own) && Files.exists(shared) ? shared : own;
-    }
-    /** RUMI-644: where a credential service keeps its connector catalog, {@code <dir>/<service>/connectors.json}. */
-    static final String CREDENTIAL_CATALOG_DIR = "src/main/resources/credentials";
 
     public static ServiceBuilder.ServiceType resolveServiceType(Path appRoot, String serviceName) throws IOException {
         Path moduleDir = resolveServiceModuleDir(appRoot, serviceName);
